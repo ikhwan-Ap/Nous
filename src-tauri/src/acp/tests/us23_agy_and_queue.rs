@@ -8,6 +8,8 @@
 //! - G5: Client-side follow-up queue while a turn runs (DTO visibility, FIFO drain, clear on Stop, capacity bound)
 
 use super::*;
+use crate::acp::agy_turn_outcome::{classify_agy_turn_outcome, AgyTurnEvidence};
+use crate::acp::protocol::{sanitize_visible_error_text, MAX_VISIBLE_ERROR_CHARS};
 use crate::acp::resume::merge_resumed_config_options;
 #[cfg(unix)]
 use fixtures::spawn_wp12_admission_server;
@@ -185,18 +187,37 @@ rl.on('line', (line) => {{
     }}
     sessionCount += 1;
     const sid = mode + '-sess-' + sessionCount;
-    const opts = [
-      {{
-        id: 'model', name: 'Model', category: 'model', type: 'select',
-        currentValue: 'gemini-4-neon',
-        options: [{{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }}]
-      }},
-      {{
-        id: 'mode', name: 'Mode', category: 'mode', type: 'select',
-        currentValue: 'auto',
-        options: [{{ value: 'default', name: 'Default' }}, {{ value: 'auto', name: 'Auto' }}]
-      }}
-    ];
+    const opts = mode === 'cursor_options'
+      ? [
+          {{
+            id: 'model', name: 'Model', category: 'model', type: 'select',
+            currentValue: 'gemini-4-neon',
+            options: [
+              {{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }},
+              {{ value: 'gpt-5-pro', name: 'GPT-5 Pro' }}
+            ]
+          }},
+          {{
+            id: 'thought_level', name: 'Thinking', category: 'thought_level', type: 'select',
+            currentValue: 'medium',
+            options: [
+              {{ value: 'medium', name: 'Medium' }},
+              {{ value: 'high', name: 'High' }}
+            ]
+          }}
+        ]
+      : [
+          {{
+            id: 'model', name: 'Model', category: 'model', type: 'select',
+            currentValue: 'gemini-4-neon',
+            options: [{{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }}]
+          }},
+          {{
+            id: 'mode', name: 'Mode', category: 'mode', type: 'select',
+            currentValue: 'auto',
+            options: [{{ value: 'default', name: 'Default' }}, {{ value: 'auto', name: 'Auto' }}]
+          }}
+        ];
     send({{ jsonrpc: '2.0', id: msg.id, result: {{ sessionId: sid, configOptions: opts }} }});
   }} else if (method === 'session/resume') {{
     const sid = (msg.params && msg.params.sessionId) || 'resumed';
@@ -244,6 +265,34 @@ rl.on('line', (line) => {{
           }}
         }}
       }});
+    }}
+    if (mode === 'cursor_options') {{
+      send({{
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {{
+          sessionId: sid,
+          configOptions: [
+            {{
+              id: 'model', name: 'Model', category: 'model', type: 'select',
+              currentValue: 'gemini-4-neon',
+              options: [
+                {{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }},
+                {{ value: 'gpt-5-pro', name: 'GPT-5 Pro' }}
+              ]
+            }},
+            {{
+              id: 'thought_level', name: 'Thinking', category: 'thought_level', type: 'select',
+              currentValue: 'medium',
+              options: [
+                {{ value: 'medium', name: 'Medium' }},
+                {{ value: 'high', name: 'High' }}
+              ]
+            }}
+          ]
+        }}
+      }});
+      return;
     }}
     send({{ jsonrpc: '2.0', id: msg.id, result: {{ sessionId: sid }} }});
   }} else if (method === 'session/cancel') {{
@@ -345,6 +394,9 @@ rl.on('line', (line) => {{
         }});
         send({{ jsonrpc: '2.0', id: pid, result: {{ stopReason: 'end_turn' }} }});
       }}, delay);
+    }} else if (mode === 'agy_empty_end_turn') {{
+      activePromptId = null;
+      send({{ jsonrpc: '2.0', id: msg.id, result: {{ stopReason: 'end_turn' }} }});
     }} else if (mode === 'hold_until_cancel') {{
       send({{
         jsonrpc: '2.0',
@@ -993,4 +1045,335 @@ fn dogfood4_recovery_replay_renders_before_new_user_prompt_without_duplicates() 
         "both recoveries must have run session/load:\n{log_text}"
     );
     assert!(runtime.shutdown(Duration::from_secs(2)));
+}
+
+fn agy_evidence_from_failed_tool(text: &str) -> AgyTurnEvidence {
+    let mut ev = AgyTurnEvidence::default();
+    ev.record_tool_update(
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call-err-1",
+            "status": "failed",
+            "rawOutput": { "error": text }
+        }),
+        "failed",
+    );
+    ev
+}
+
+#[test]
+fn agy_classifier_quota_refusal_and_non_ascii_reset_timestamp() {
+    assert_eq!(
+        classify_agy_turn_outcome("cancelled", &AgyTurnEvidence::default()),
+        None
+    );
+
+    let refusal =
+        classify_agy_turn_outcome("refusal", &AgyTurnEvidence::default()).expect("refusal");
+    assert_eq!(refusal.reason, "rate_limit");
+    assert_eq!(refusal.code.as_deref(), Some("QUOTA_EXHAUSTED"));
+    assert_eq!(refusal.reset_at, None);
+    assert!(!refusal.thread_broken);
+
+    let quota_go = "Agent execution terminated due to error. Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2026-11-09T01:05:00Z] reason:QUOTA_EXHAUSTED]]";
+    let res = classify_agy_turn_outcome("end_turn", &agy_evidence_from_failed_tool(quota_go))
+        .expect("quota error");
+    assert_eq!(res.reason, "rate_limit");
+    assert_eq!(res.code.as_deref(), Some("RESOURCE_EXHAUSTED"));
+    assert_eq!(res.reset_at.as_deref(), Some("2026-11-09T01:05:00Z"));
+
+    let quota_json = r#"RESOURCE_EXHAUSTED (code 429): {"error":{"code":429,"details":[{"reason":"QUOTA_EXHAUSTED","metadata":{"quotaResetTimeStamp":"2026-11-09T01:05:00.250+07:00"}}],"status":"RESOURCE_EXHAUSTED"}}"#;
+    let res_json =
+        classify_agy_turn_outcome("end_turn", &agy_evidence_from_failed_tool(quota_json))
+            .expect("json quota");
+    assert_eq!(res_json.reason, "rate_limit");
+    assert_eq!(
+        res_json.reset_at.as_deref(),
+        Some("2026-11-09T01:05:00.250+07:00")
+    );
+
+    // I-1: multi-byte UTF-8 and non-digit signs inside quotaResetTimeStamp must never panic.
+    for malformed in [
+        "Error 429, Status: RESOURCE_EXHAUSTED, quotaResetTimeStamp:2026-11-09T01:05:0\u{00E9}Z",
+        "Error 429, Status: RESOURCE_EXHAUSTED, quotaResetTimeStamp:2026-11-09T01:05:0\u{FFFD}Z",
+        "Error 429, Status: RESOURCE_EXHAUSTED, quotaResetTimeStamp:2026-+1-+1T+0:+5:+0Z",
+    ] {
+        let out = classify_agy_turn_outcome("end_turn", &agy_evidence_from_failed_tool(malformed))
+            .expect("malformed timestamp still classifies rate_limit without panic");
+        assert_eq!(out.reason, "rate_limit");
+        assert_eq!(out.reset_at, None, "must reject non-ASCII/malformed ts: {malformed}");
+    }
+}
+
+#[test]
+fn agy_classifier_thinking_signature_provider_errors_empty_turn_and_non_reply_gate() {
+    for sig in [
+        r#"Error 400, Message: {"error":{"message":"messages.1.content.0.thinking.signature: Field required"}}, Status: INVALID_ARGUMENT"#,
+        r#"Error 400, Message: {"error":{"message":"messages.3.content.0: Invalid `signature` in `thinking` block"}}, Status: INVALID_ARGUMENT"#,
+        "Agent execution terminated due to error. INVALID_THINKING_SIGNATURE",
+    ] {
+        let out = classify_agy_turn_outcome("end_turn", &agy_evidence_from_failed_tool(sig))
+            .expect("thinking signature error");
+        assert_eq!(out.reason, "provider_error");
+        assert_eq!(out.code.as_deref(), Some("INVALID_THINKING_SIGNATURE"));
+        assert!(out.thread_broken);
+    }
+
+    let bad_gw = "Agent execution terminated due to error. Error 502, Message: Bad Gateway: Failed to connect to backend API, Status: 502 Bad Gateway, Details: []";
+    let gw = classify_agy_turn_outcome("end_turn", &agy_evidence_from_failed_tool(bad_gw))
+        .expect("502 error");
+    assert_eq!(gw.reason, "provider_error");
+    assert_eq!(gw.message, "Bad Gateway: Failed to connect to backend API");
+    assert!(!gw.thread_broken);
+
+    // M-4: leading whitespace chunk before termination prefix still coalesces and classifies.
+    let mut chunked = AgyTurnEvidence::default();
+    chunked.record_agent_chunk("\n  ", Some("m-err"));
+    chunked.record_agent_chunk("Agent execution ", Some("m-err"));
+    chunked.record_agent_chunk(
+        "terminated due to error. Error 429, Status: RESOURCE_EXHAUSTED, quotaResetTimeStamp:2026-11-09T01:05:00Z",
+        Some("m-err"),
+    );
+    let chunked_res =
+        classify_agy_turn_outcome("end_turn", &chunked).expect("chunked prefix classifies");
+    assert_eq!(chunked_res.reason, "rate_limit");
+    assert_eq!(chunked_res.reset_at.as_deref(), Some("2026-11-09T01:05:00Z"));
+
+    // 0-byte end_turn -> provider_error (EMPTY_TURN); once activity recorded -> None.
+    let empty = classify_agy_turn_outcome("end_turn", &AgyTurnEvidence::default())
+        .expect("0-byte end_turn must fail");
+    assert_eq!(empty.reason, "provider_error");
+    assert_eq!(empty.code.as_deref(), Some("EMPTY_TURN"));
+    let mut active = AgyTurnEvidence::default();
+    active.mark_activity();
+    assert_eq!(classify_agy_turn_outcome("end_turn", &active), None);
+
+    // Ordinary reply text and normal failed tools must never trigger false positives.
+    let mut quoted = AgyTurnEvidence::default();
+    quoted.record_agent_chunk(
+        "When agy fails it prints: Agent execution terminated due to error. Error 429, Status: RESOURCE_EXHAUSTED",
+        Some("m-q"),
+    );
+    assert_eq!(classify_agy_turn_outcome("end_turn", &quoted), None);
+    let normal_fail = agy_evidence_from_failed_tool("test result: FAILED. 1 passed; 1 failed");
+    assert_eq!(classify_agy_turn_outcome("end_turn", &normal_fail), None);
+}
+
+#[test]
+fn sanitize_visible_error_text_clips_and_redacts_secrets() {
+    let fake_jwt = ["eyJhbGciOiJIUzI1NiJ9", "payload", "sig"].join(".");
+    let fake_aiza = ["AIzaSy", "DummyKeyValue1234567890"].concat();
+    let fake_sk = ["sk", "live", "dummytest1234567890"].join("-");
+    let raw = format!(
+        "Upstream failed with Bearer {fake_jwt} and api_key={fake_aiza} and {fake_sk}"
+    );
+    let sanitized = sanitize_visible_error_text(&raw).expect("sanitized");
+    assert!(!sanitized.contains(&fake_jwt));
+    assert!(!sanitized.contains(&fake_aiza));
+    assert!(!sanitized.contains(&fake_sk));
+    assert!(sanitized.contains("[REDACTED_SECRET]"));
+
+    let long = "x".repeat(500);
+    let clipped = sanitize_visible_error_text(&long).expect("clipped");
+    assert_eq!(clipped.chars().count(), MAX_VISIBLE_ERROR_CHARS);
+}
+
+#[test]
+fn m3_warm_recovery_allows_session_meta_while_suppressing_replay_updates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let runtime = AcpRuntime::with_stores(
+        SettingsStore::new(dir.path().join("settings.json")),
+        ThreadIndexStore::new(dir.path().join("index.json")),
+        Arc::new(InMemoryKeychain::new()),
+    );
+    let mut rt = runtime.shared.lock_runtime().unwrap();
+    let ts = rt
+        .turn_states
+        .entry("exec.m3".into())
+        .or_default();
+    ts.suppress_recovery_updates = true;
+    ts.accepting_updates = false;
+
+    for meta_kind in [
+        "config_option_update",
+        "current_mode_update",
+        "session_info_update",
+    ] {
+        assert!(
+            allow_and_touch_session_update(&mut rt, "exec.m3", false, meta_kind, &json!({})),
+            "{meta_kind} must pass during warm recovery"
+        );
+    }
+    for replay_kind in ["agent_message_chunk", "user_message_chunk", "tool_call"] {
+        assert!(
+            !allow_and_touch_session_update(&mut rt, "exec.m3", false, replay_kind, &json!({})),
+            "{replay_kind} must stay suppressed during warm recovery"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn g1_agy_zero_byte_end_turn_fails_with_empty_turn_provider_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (agy_empty, _) = write_us23_mock_script(dir.path(), "mock-agy-empty", "agy_empty_end_turn");
+    let (runtime, _srv) = build_us23_runtime(dir.path(), "agy", Some(&agy_empty), None, false);
+
+    let opened = runtime.open("sess-empty");
+    assert!(opened.ok, "open failed: {opened:?}");
+    let exec_id = opened.execution_id.expect("exec_id");
+
+    let reply = runtime.prompt(&exec_id, "Hello");
+    assert!(!reply.ok, "0-byte agy end_turn must fail: {reply:?}");
+    assert_eq!(reply.reason.as_deref(), Some("provider_error"));
+
+    let emitted = runtime.shared.emitted_for_test.lock().unwrap().clone();
+    let err_event = emitted
+        .iter()
+        .find(|e| e.get("kind").and_then(Value::as_str) == Some("error"))
+        .expect("must emit kind:error for EMPTY_TURN");
+    assert_eq!(err_event["providerCode"], "EMPTY_TURN");
+    assert!(runtime.shutdown(Duration::from_secs(2)));
+}
+
+#[cfg(unix)]
+#[test]
+fn harness_switch_recovers_cursor_thread_and_reapplies_us18_options() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (cursor_bin, cursor_log) =
+        write_us23_mock_script(dir.path(), "mock-cursor-opts", "cursor_options");
+    let (agy_bin, _) = write_us23_mock_script(dir.path(), "mock-agy-switch", "agy_ok");
+    let (runtime, _srv) = build_us23_runtime(
+        dir.path(),
+        "cursor-agent",
+        Some(&agy_bin),
+        Some(&cursor_bin),
+        false,
+    );
+
+    let opened = runtime.open("sess-switch");
+    assert!(opened.ok, "open cursor thread failed: {opened:?}");
+    let exec_id = opened.execution_id.expect("exec_id");
+
+    let set_model = runtime.set_option(&exec_id, "model", "gpt-5-pro");
+    assert!(set_model.ok, "set model failed: {set_model:?}");
+    let set_thought = runtime.set_option(&exec_id, "thought_level", "high");
+    assert!(set_thought.ok, "set thought_level failed: {set_thought:?}");
+
+    let r1 = runtime.prompt(&exec_id, "First prompt on cursor");
+    assert!(r1.ok, "turn 1 failed: {r1:?}");
+
+    // Switch active harness to agy; this stops the cursor child and marks live threads for recovery.
+    let sel = runtime.select("agy");
+    assert!(sel.ok, "select agy failed: {sel:?}");
+
+    // Prompting the prior cursor-agent thread must recover onto cursor-agent and reapply persisted options.
+    let r2 = runtime.prompt(&exec_id, "Second prompt after harness switch");
+    assert!(r2.ok, "turn 2 after harness switch failed: {r2:?}");
+    assert_eq!(r2.harness.as_deref(), Some("cursor-agent"));
+
+    let snap = runtime
+        .threads()
+        .into_iter()
+        .find(|t| t.execution_id == exec_id)
+        .expect("cursor thread snapshot");
+    let user_turns: Vec<u32> = snap
+        .messages
+        .iter()
+        .filter(|m| m.role == "user")
+        .map(|m| m.turn_index)
+        .collect();
+    assert_eq!(user_turns, vec![1, 2]);
+
+    let log_text = std::fs::read_to_string(&cursor_log).expect("read cursor log");
+    let load_pos = log_text
+        .find("session/load:")
+        .expect("cursor recovery must invoke session/load");
+    let after_load = &log_text[load_pos..];
+    assert!(
+        after_load.contains(r#""configId":"model","value":"gpt-5-pro""#)
+            || after_load.contains(r#""value":"gpt-5-pro""#),
+        "persisted model must be reapplied after recovery:\n{after_load}"
+    );
+    assert!(
+        after_load.contains(r#""configId":"thought_level","value":"high""#)
+            || after_load.contains(r#""value":"high""#),
+        "persisted thought_level must be reapplied after recovery:\n{after_load}"
+    );
+    assert!(runtime.shutdown(Duration::from_secs(2)));
+}
+
+#[cfg(unix)]
+#[test]
+fn observed_agy_auth_retained_across_harness_switch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (agy_ok, _) = write_us23_mock_script(dir.path(), "mock-agy-auth-ok", "agy_ok");
+    let (cursor_ok, _) = write_us23_mock_script(dir.path(), "mock-cursor-auth-ok", "cursor_ok");
+    let (runtime, _srv) = build_us23_runtime(
+        dir.path(),
+        "agy",
+        Some(&agy_ok),
+        Some(&cursor_ok),
+        true,
+    );
+    // Remove synthetic signed-in override for agy so passive check_signed_in returns None
+    // (simulating real cli_login without GEMINI_API_KEY env var).
+    runtime
+        .shared
+        .signed_in_overrides_for_test
+        .lock()
+        .unwrap()
+        .insert("agy".into(), None);
+
+    let global = runtime.shared.settings_store.load().unwrap_or_default();
+    let before = runtime.harness_readiness_entries(&global, None);
+    assert_eq!(
+        before.get("agy").and_then(|e| e.signed_in),
+        None,
+        "before ensure(), passive agy auth without GEMINI_API_KEY should be None"
+    );
+
+    let opened = runtime.open("sess-obs-auth");
+    assert!(opened.ok, "open agy failed: {opened:?}");
+
+    // Switch to cursor-agent; agy is no longer active/ready, yet observed auth must stay Some(true).
+    let sel = runtime.select("cursor-agent");
+    assert!(sel.ok, "select cursor-agent failed: {sel:?}");
+
+    let after_switch = runtime.harness_readiness_entries(&global, None);
+    assert_eq!(
+        after_switch.get("agy").and_then(|e| e.signed_in),
+        Some(true),
+        "observed agy auth must survive select(cursor-agent)"
+    );
+    assert!(runtime.shutdown(Duration::from_secs(2)));
+
+    // Verify observed auth_required = Some(false) also survives harness switch.
+    let dir2 = tempfile::tempdir().expect("tempdir 2");
+    let (agy_no_browser, _) =
+        write_us23_mock_script(dir2.path(), "mock-agy-nb", "auth_no_browser");
+    let (rt2, _srv2) = build_us23_runtime(
+        dir2.path(),
+        "agy",
+        Some(&agy_no_browser),
+        Some(&cursor_ok),
+        true,
+    );
+    rt2.shared
+        .signed_in_overrides_for_test
+        .lock()
+        .unwrap()
+        .insert("agy".into(), None);
+    let failed_open = rt2.open("sess-obs-auth-fail");
+    assert!(!failed_open.ok);
+    assert_eq!(failed_open.reason.as_deref(), Some("auth_required"));
+    assert!(rt2.select("cursor-agent").ok);
+    let global2 = rt2.shared.settings_store.load().unwrap_or_default();
+    let after_fail_switch = rt2.harness_readiness_entries(&global2, None);
+    assert_eq!(
+        after_fail_switch.get("agy").and_then(|e| e.signed_in),
+        Some(false),
+        "observed agy auth_required must remain Some(false) across harness switch"
+    );
+    assert!(rt2.shutdown(Duration::from_secs(2)));
 }

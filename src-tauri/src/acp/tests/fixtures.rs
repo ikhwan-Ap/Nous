@@ -306,7 +306,7 @@ if (mode === 'fail_always') {{
       sessionId: sid,
       update: {{
         sessionUpdate: 'agent_message_chunk',
-        messageId: 'm-' + mode,
+        messageId: 'm-' + mode + '-' + promptCount,
         content: {{ type: 'text', text: 'reply-from-' + mode }}
       }}
     }}

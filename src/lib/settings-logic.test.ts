@@ -880,3 +880,35 @@ test('XSS and consent-toggle source guards hold across all US-08 UI components',
     assert.equal(/crossVendorFallbackConsent/.test(src), false, `${rel} must never reference crossVendorFallbackConsent`);
   }
 });
+
+test('US-23 I-2: acp_resume and acp_continue_thread surface harness_error errorMessage', async () => {
+  const resumed = await resumeThreadViaHost({
+    executionId: 'desktop.exec.r1',
+    harness: 'agy',
+    invokeFn: async () => ({
+      ok: false,
+      reason: 'harness_error',
+      harness: 'agy',
+      errorCode: -32603,
+      errorMessage: 'Internal error: invalid MCP config',
+    }),
+  });
+  assert.equal(resumed.ok, false);
+  assert.equal(resumed.reason, 'harness_error');
+  assert.equal(resumed.errorMessage, 'Agy: Internal error: invalid MCP config');
+
+  const continued = await continueThreadViaHost({
+    priorExecutionId: 'desktop.exec.p1',
+    targetHarness: 'agy',
+    invokeFn: async () => ({
+      ok: false,
+      reason: 'harness_error',
+      harness: 'agy',
+      errorCode: -32602,
+      errorMessage: 'Invalid params: workspace config broken',
+    }),
+  });
+  assert.equal(continued.ok, false);
+  assert.equal(continued.reason, 'harness_error');
+  assert.equal(continued.errorMessage, 'Agy: Invalid params: workspace config broken');
+});

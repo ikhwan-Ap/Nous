@@ -672,16 +672,16 @@ pub(in crate::acp) fn allow_and_touch_session_update(
         // tests pushing a synthetic `Thread` and calling `apply_update`).
         return true;
     };
-    if ts.suppress_recovery_updates {
+    let is_session_meta = matches!(
+        kind,
+        "config_option_update" | "current_mode_update" | "session_info_update"
+    );
+    if ts.suppress_recovery_updates && !is_session_meta {
         return false;
     }
     if loading_session {
         return true;
     }
-    let is_session_meta = matches!(
-        kind,
-        "config_option_update" | "current_mode_update" | "session_info_update"
-    );
     if !is_session_meta {
         if !ts.accepting_updates {
             return false;
@@ -717,10 +717,14 @@ pub(in crate::acp) fn mark_all_threads_for_session_recovery_in_rt(rt: &mut Runti
         .map(|t| t.execution_id.clone())
         .collect();
     for exec_id in exec_ids {
-        rt.turn_states
+        let entry = rt
+            .turn_states
             .entry(exec_id)
-            .or_default()
-            .needs_session_recovery = true;
+            .or_insert_with(|| ThreadTurnState {
+                accepting_updates: true,
+                ..ThreadTurnState::default()
+            });
+        entry.needs_session_recovery = true;
     }
 }
 
@@ -954,6 +958,7 @@ impl AcpRuntime {
                 .shared
                 .lock_runtime()
                 .map_err(RpcError::reason_only)?;
+            mark_all_threads_for_session_recovery_in_rt(&mut rt);
             rt.meta.harness = thread_harness.to_string();
             rt.meta.model = initial_model_for_harness(thread_harness);
             if thread_harness == "agy" && is_third_party_agy_model_id(&rt.meta.model) {

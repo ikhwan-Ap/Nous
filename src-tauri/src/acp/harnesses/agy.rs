@@ -19,6 +19,7 @@ use super::super::{parse_session_config_options, ConfigOptionDto, ModelChoice};
 use super::{AuthChoice, HarnessDriver, PostCreateSessionOutcome};
 use crate::settings_store::AuthMode;
 use serde_json::{json, Value};
+use std::path::Path;
 use std::time::Duration;
 
 pub(crate) struct AgyDriver;
@@ -231,6 +232,23 @@ impl AgyDriver {
         }
         AuthChoice::Required
     }
+
+    /// Passive sign-in check for `agy` (zero `agy` subprocess spawn, zero
+    /// `~/.gemini` reads): returns `Some(true)` only when the binary file exists
+    /// and a non-empty `GEMINI_API_KEY` override is present; otherwise `None`.
+    pub(crate) fn check_signed_in_with_env(
+        &self,
+        binary: &Path,
+        api_key: Option<&str>,
+    ) -> Option<bool> {
+        if !binary.is_file() {
+            return None;
+        }
+        api_key
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|_| true)
+    }
 }
 
 impl HarnessDriver for AgyDriver {
@@ -265,6 +283,11 @@ impl HarnessDriver for AgyDriver {
 
     fn api_key_env(&self) -> Option<&'static str> {
         Some("GEMINI_API_KEY")
+    }
+
+    fn check_signed_in(&self, binary: &Path) -> Option<bool> {
+        let api_key = std::env::var("GEMINI_API_KEY").ok();
+        self.check_signed_in_with_env(binary, api_key.as_deref())
     }
 
     fn post_create_session(
@@ -692,5 +715,28 @@ mod tests {
             .iter()
             .all(|c| !is_third_party_agy_model_id(&c.id)));
         assert_eq!(hidden_model.current_value.as_deref(), Some("gemini-4-neon"));
+    }
+
+    #[test]
+    fn agy_check_signed_in_with_env_is_passive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing-agy");
+        assert_eq!(
+            AgyDriver.check_signed_in_with_env(&missing, Some("dummy-key-value")),
+            None,
+            "missing binary must return None even when env key is set"
+        );
+
+        let fake_bin = dir.path().join("agy");
+        std::fs::write(&fake_bin, b"").expect("write fake binary");
+        assert_eq!(AgyDriver.check_signed_in_with_env(&fake_bin, None), None);
+        assert_eq!(
+            AgyDriver.check_signed_in_with_env(&fake_bin, Some("   \t\n  ")),
+            None
+        );
+        assert_eq!(
+            AgyDriver.check_signed_in_with_env(&fake_bin, Some("  dummy-key-value  ")),
+            Some(true)
+        );
     }
 }

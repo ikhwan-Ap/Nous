@@ -1,8 +1,9 @@
 //! ACP JSON-RPC framing, path normalization, tool classification, and prompt updates.
 
-use super::agy_turn_outcome::sanitize_visible_error_text;
+use super::stderr_ring::sanitize_stderr_excerpt;
 use super::turn_watchdog::close_accepting_updates_for_rpc_in_rt;
 use super::{AcpRuntime, Message, HOST_STATE_POISONED};
+use crate::settings_store::looks_like_raw_secret_token;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::Path;
@@ -12,6 +13,63 @@ use std::time::Duration;
 
 pub(in crate::acp) const MESSAGE_LIMIT: usize = 48;
 pub(in crate::acp) const TEXT_LIMIT: usize = 64_000;
+pub(in crate::acp) const MAX_VISIBLE_ERROR_CHARS: usize = 200;
+
+/// Sanitize and redact an error message for Channel-1 IPC/UI display:
+/// strips control/format characters, collapses whitespace, runs `sanitize_stderr_excerpt`
+/// plus PEM / `key=val` / `looks_like_raw_secret_token` redaction, and clips to 200 chars.
+pub(in crate::acp) fn sanitize_visible_error_text(raw: &str) -> Option<String> {
+    let mut cleaned = String::with_capacity(raw.len().min(256));
+    let mut prev_space = true;
+    for ch in raw.chars().take(2048) {
+        if ch.is_whitespace() {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else if !is_forbidden_control_or_format_char(ch) {
+            cleaned.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("-----BEGIN ") && trimmed.contains("PRIVATE KEY-----") {
+        return Some("[REDACTED_SECRET]".into());
+    }
+    let base = sanitize_stderr_excerpt(trimmed, &[]).replace("[redacted]", "[REDACTED_SECRET]");
+    let redacted = base
+        .split(' ')
+        .map(|tok| {
+            if let Some((lhs, rhs)) = tok.split_once('=') {
+                let key = lhs
+                    .trim_matches(['"', '\'', '(', '{', '['])
+                    .to_ascii_lowercase();
+                let val = rhs.trim_matches(['"', '\'', ',', ';', ')']);
+                let sensitive = matches!(
+                    key.as_str(),
+                    "api_key" | "apikey" | "x-api-key" | "authorization" | "access_token"
+                        | "refresh_token" | "auth_token" | "token" | "secret" | "client_secret"
+                        | "password" | "passwd" | "private_key"
+                );
+                if (!val.is_empty() && sensitive) || looks_like_raw_secret_token(val) {
+                    return format!("{lhs}=[REDACTED_SECRET]");
+                }
+            }
+            let unq = tok.trim_matches(['"', '\'', '`', '(', ')', '[', ']', '{', '}', ',', ';', ':']);
+            if looks_like_raw_secret_token(unq) || unq.starts_with("ya29.") {
+                "[REDACTED_SECRET]".into()
+            } else {
+                tok.into()
+            }
+        })
+        .collect::<Vec<String>>()
+        .join(" ");
+    let final_trimmed = redacted.trim();
+    (!final_trimmed.is_empty()).then(|| clip(final_trimmed, MAX_VISIBLE_ERROR_CHARS))
+}
 
 /// Exact prefix returned by `agy` 1.5 with JSON-RPC `-32603` when running
 /// headless/without browser and not signed in (matches T3 `antigravityAuthSupport.ts`).

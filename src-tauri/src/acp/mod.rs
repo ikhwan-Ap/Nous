@@ -57,7 +57,7 @@ pub(in crate::acp) use types::{
     ContinuityHandoffMetadata, GrokWatchdogState, Meta, PendingFallbackReplayEntry, ReapOutcome,
     Thread, ThreadFallbackState, TranscriptHold,
 };
-use agy_turn_outcome::{classify_agy_turn_outcome, current_epoch_ms};
+use agy_turn_outcome::classify_agy_turn_outcome;
 use fallback::FallbackAttemptOutcome;
 use turn_watchdog::{
     allow_and_touch_session_update, begin_prompt_turn_in_rt, is_terminal_tool_status,
@@ -404,6 +404,10 @@ pub(in crate::acp) struct RuntimeState {
     /// True when the active child's `initialize` response advertised
     /// `loadSession` / `sessionCapabilities.load`. Reset on child stop/respawn.
     pub(in crate::acp) agent_supports_load_session: bool,
+    /// Per-harness observed ACP auth state (`true` on `ensure()` ready, `false`
+    /// on `auth_required` failure) so readiness and fallback eligibility survive
+    /// harness switches without probing or spawning `agy`.
+    pub(in crate::acp) observed_auth: BTreeMap<String, bool>,
     #[cfg(test)]
     pub(in crate::acp) session_load_timeout: Duration,
 }
@@ -602,6 +606,7 @@ impl AcpRuntime {
                     turn_clock: Arc::new(SystemTurnClock::new()),
                     agent_supports_session_resume: false,
                     agent_supports_load_session: false,
+                    observed_auth: BTreeMap::new(),
                     #[cfg(test)]
                     session_load_timeout: Duration::ZERO,
                 }),
@@ -992,9 +997,19 @@ impl AcpRuntime {
         if self.shared.is_poisoned() {
             return BTreeMap::new();
         }
-        let (active, ready, reason) = match self.shared.lock_runtime() {
-            Ok(rt) => (rt.meta.harness.clone(), rt.meta.ready, rt.meta.reason.clone()),
-            Err(_) => (String::new(), false, Some(HOST_STATE_POISONED.to_string())),
+        let (active, ready, reason, observed_auth) = match self.shared.lock_runtime() {
+            Ok(rt) => (
+                rt.meta.harness.clone(),
+                rt.meta.ready,
+                rt.meta.reason.clone(),
+                rt.observed_auth.clone(),
+            ),
+            Err(_) => (
+                String::new(),
+                false,
+                Some(HOST_STATE_POISONED.to_string()),
+                BTreeMap::new(),
+            ),
         };
         let empty_map = BTreeMap::new();
         let prelim =
@@ -1021,8 +1036,12 @@ impl AcpRuntime {
                 Some(false)
             } else if (cred.has_secret() && binary.is_some()) || (active == kind && ready) {
                 Some(true)
-            } else {
+            } else if cli_signed_in.is_some() {
                 cli_signed_in
+            } else if binary.is_some() {
+                observed_auth.get(kind).copied()
+            } else {
+                None
             };
             out.insert(
                 kind.to_string(),
@@ -1691,7 +1710,8 @@ impl AcpRuntime {
                 thread.watchdog_tripped = false;
                 let sid = thread.acp_session_id.clone();
                 let harness = thread.harness.clone();
-                let needs_recovery = begin_prompt_turn_in_rt(&mut rt, execution_id);
+                let needs_recovery =
+                    begin_prompt_turn_in_rt(&mut rt, execution_id) || rt.meta.harness != harness;
                 PromptAcquire::Run {
                     acp_session_id: sid,
                     thread_harness: harness,
@@ -1955,9 +1975,7 @@ impl AcpRuntime {
                         .map(|ts| std::mem::take(&mut ts.agy_evidence))
                         .unwrap_or_default()
                 };
-                if let Some(failure) =
-                    classify_agy_turn_outcome(stop_reason, &evidence, Some(current_epoch_ms()))
-                {
+                if let Some(failure) = classify_agy_turn_outcome(stop_reason, &evidence) {
                     if failure.thread_broken
                         && let Ok(mut rt) = self.shared.lock_runtime()
                     {
@@ -2016,34 +2034,40 @@ impl AcpRuntime {
                         {
                             return AcpReply::failure(HOST_STATE_POISONED);
                         }
-                        let Ok(mut rt) = self.shared.lock_runtime() else {
-                            return AcpReply::failure(HOST_STATE_POISONED);
+                        let (next_pending_stop, post_evidence) = {
+                            let Ok(mut rt) = self.shared.lock_runtime() else {
+                                return AcpReply::failure(HOST_STATE_POISONED);
+                            };
+                            let stop = rt
+                                .threads
+                                .iter_mut()
+                                .find(|t| t.execution_id == execution_id)
+                                .and_then(|t| t.pending_stop_reason.take());
+                            let ev = if !is_user_stop && thread_harness == "agy" && result.is_ok() {
+                                rt.turn_states
+                                    .get_mut(execution_id)
+                                    .map(|ts| std::mem::take(&mut ts.agy_evidence))
+                            } else {
+                                None
+                            };
+                            (stop, ev)
                         };
-                        pending_stop = rt
-                            .threads
-                            .iter_mut()
-                            .find(|t| t.execution_id == execution_id)
-                            .and_then(|t| t.pending_stop_reason.take());
+                        pending_stop = next_pending_stop;
                         if !is_user_stop
                             && thread_harness == "agy"
                             && let Ok(ref value) = result
+                            && let Some(evidence) = post_evidence
                         {
                             let stop_reason = value
                                 .get("stopReason")
                                 .and_then(Value::as_str)
                                 .or(pending_stop.as_deref())
                                 .unwrap_or("end_turn");
-                            let evidence = rt
-                                .turn_states
-                                .get_mut(execution_id)
-                                .map(|ts| std::mem::take(&mut ts.agy_evidence))
-                                .unwrap_or_default();
-                            if let Some(failure) = classify_agy_turn_outcome(
-                                stop_reason,
-                                &evidence,
-                                Some(current_epoch_ms()),
-                            ) {
-                                if failure.thread_broken {
+                            if let Some(failure) = classify_agy_turn_outcome(stop_reason, &evidence)
+                            {
+                                if failure.thread_broken
+                                    && let Ok(mut rt) = self.shared.lock_runtime()
+                                {
                                     let ts = rt
                                         .turn_states
                                         .entry(execution_id.to_string())
@@ -2527,6 +2551,7 @@ impl AcpRuntime {
         rt.agent_supports_session_resume = supports_resume;
         rt.agent_supports_load_session = supports_load;
         rt.child_spawn_fingerprint = Some(spawn_fp);
+        rt.observed_auth.insert(kind.clone(), true);
         rt.meta.ready = true;
         Ok(())
     }
@@ -2586,6 +2611,7 @@ impl AcpRuntime {
         let Ok(mut rt) = self.shared.lock_runtime() else {
             return AcpReply::failure(HOST_STATE_POISONED);
         };
+        mark_all_threads_for_session_recovery_in_rt(&mut rt);
         rt.meta.harness = kind.to_string();
         rt.meta.model = initial_model_for_harness(kind);
         rt.meta.models.clear();
@@ -2987,6 +3013,9 @@ impl AcpRuntime {
 
     pub(in crate::acp) fn stop_child(&self, deadline: Duration) -> ReapOutcome {
         let mut child = if let Ok(mut rt) = self.shared.lock_runtime() {
+            if rt.child.is_some() {
+                mark_all_threads_for_session_recovery_in_rt(&mut rt);
+            }
             rt.generation = rt.generation.saturating_add(1);
             rt.pending.clear();
             rt.grok_watchdogs.clear();
@@ -3390,6 +3419,10 @@ impl AcpRuntime {
             rt.meta.reason = Some(reason.to_string());
             rt.meta.error_code = None;
             rt.meta.error_message = None;
+            if reason == "auth_required" {
+                let kind = rt.meta.harness.clone();
+                rt.observed_auth.insert(kind, false);
+            }
         }
         self.stop_child(Duration::from_secs(2));
     }
@@ -3400,6 +3433,10 @@ impl AcpRuntime {
             rt.meta.reason = Some(err.reason.clone());
             rt.meta.error_code = err.code;
             rt.meta.error_message = err.message.clone();
+            if err.reason == "auth_required" {
+                let kind = rt.meta.harness.clone();
+                rt.observed_auth.insert(kind, false);
+            }
         }
         self.stop_child(Duration::from_secs(2));
     }
@@ -3811,6 +3848,16 @@ impl AcpRuntime {
         let loading_session = rt.threads[thread_idx].loading_session;
         if !allow_and_touch_session_update(&mut rt, &execution_id, loading_session, kind, update) {
             return;
+        }
+        if thread_harness == "agy"
+            && !loading_session
+            && matches!(
+                kind,
+                "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan"
+            )
+            && let Some(ts) = rt.turn_states.get_mut(&execution_id)
+        {
+            ts.agy_evidence.mark_activity();
         }
         let thread = &mut rt.threads[thread_idx];
         let skip_durable_record = driver_named(&thread.harness)

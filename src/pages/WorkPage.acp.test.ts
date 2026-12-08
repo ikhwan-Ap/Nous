@@ -532,6 +532,33 @@ test('composer supports draft-first send, keeps Stop enabled during running turn
   );
   assert.deepEqual(failedOpenCalls, [{ command: 'acp_open', args: { session: 'sess-draft-2' } }]);
 
+  // I-2: Draft-first send when acp_open fails with harness_error surfaces redacted errorMessage.
+  await withMockTauriInvoke(
+    () => ({
+      ok: false,
+      reason: 'harness_error',
+      errorCode: -32603,
+      errorMessage: 'Internal error: invalid MCP schema',
+      executionId: null,
+      harness: 'agy',
+      status: null,
+    }),
+    async () => {
+      const outcome = await submitAgentPrompt({
+        selected: null,
+        draft: 'Audit auth',
+        harness: 'agy',
+        ensureSession: async () => 'sess-draft-err',
+      });
+      assert.equal(outcome.kind, 'refused');
+      assert.equal(outcome.clearDraft, false);
+      if (outcome.kind === 'refused') {
+        assert.equal(outcome.refusalReason, 'harness_error');
+        assert.equal(outcome.notice, 'Agy: Internal error: invalid MCP schema');
+      }
+    },
+  );
+
   // Refused prompt: preserves draft and surfaces refusal reason + plain-English notice (incl. US-26 reasons).
   const refusedCalls: Array<{ command: string; args: unknown }> = [];
   await withMockTauriInvoke(

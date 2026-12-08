@@ -16,6 +16,7 @@ use super::harnesses::driver_named;
 use super::protocol::{clip, is_forbidden_control_or_format_char, normalize_workspace_path};
 use super::provider_env::is_third_party_agy_model_id;
 use super::thread_index::ResumableThreadRow;
+use super::turn_watchdog::mark_all_threads_for_session_recovery_in_rt;
 use super::{
     agy_missing_non_claude_default, config_option_value_ok, initial_model_for_harness,
     parse_config_option_dto, parse_session_config_options, usable_id, AcpReply, AcpRuntime,
@@ -500,15 +501,19 @@ impl AcpRuntime {
                 return AcpReply::failure(HOST_STATE_POISONED);
             }
         }
-        let (in_ram, cwd) = {
+        let (existing_harness, cwd) = {
             let Ok(rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
             };
             (
-                rt.threads.iter().any(|t| t.execution_id == execution_id),
+                rt.threads
+                    .iter()
+                    .find(|t| t.execution_id == execution_id)
+                    .map(|t| t.harness.clone()),
                 rt.meta.cwd.clone(),
             )
         };
+        let in_ram = existing_harness.is_some();
 
         let mut inserted_from_index = false;
         if !in_ram {
@@ -534,6 +539,7 @@ impl AcpRuntime {
                 let Ok(mut rt) = self.shared.lock_runtime() else {
                     return AcpReply::failure(HOST_STATE_POISONED);
                 };
+                mark_all_threads_for_session_recovery_in_rt(&mut rt);
                 rt.meta.harness = indexed.harness.clone();
                 rt.meta.model = initial_model_for_harness(&indexed.harness);
                 if indexed.harness == "agy" && is_third_party_agy_model_id(&rt.meta.model) {
@@ -609,8 +615,48 @@ impl AcpRuntime {
                 );
             }
             inserted_from_index = true;
-        } else if let Err(err) = self.ensure() {
-            return AcpReply::failure_with_detail(&err.reason, None, err.code, err.message);
+        } else {
+            if let Some(ref target_harness) = existing_harness {
+                let (any_running, needs_switch) = {
+                    let Ok(rt) = self.shared.lock_runtime() else {
+                        return AcpReply::failure(HOST_STATE_POISONED);
+                    };
+                    (
+                        rt.threads
+                            .iter()
+                            .any(|t| t.status == "running" || t.loading_session),
+                        rt.meta.harness != *target_harness,
+                    )
+                };
+                if needs_switch {
+                    if any_running {
+                        return AcpReply::failure("busy");
+                    }
+                    self.stop_child(Duration::from_secs(2));
+                    let Ok(mut rt) = self.shared.lock_runtime() else {
+                        return AcpReply::failure(HOST_STATE_POISONED);
+                    };
+                    mark_all_threads_for_session_recovery_in_rt(&mut rt);
+                    rt.meta.harness = target_harness.clone();
+                    rt.meta.model = initial_model_for_harness(target_harness);
+                    if target_harness == "agy" && is_third_party_agy_model_id(&rt.meta.model) {
+                        rt.meta.model.clear();
+                    }
+                    rt.meta.models.clear();
+                    rt.meta.ready = false;
+                    rt.meta.reason = None;
+                    rt.meta.error_code = None;
+                    rt.meta.error_message = None;
+                }
+            }
+            if let Err(err) = self.ensure() {
+                return AcpReply::failure_with_detail(
+                    &err.reason,
+                    existing_harness.as_deref(),
+                    err.code,
+                    err.message,
+                );
+            }
         }
 
         let (
@@ -1073,6 +1119,7 @@ impl AcpRuntime {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
             };
+            mark_all_threads_for_session_recovery_in_rt(&mut rt);
             rt.meta.harness = target.to_string();
             rt.meta.model = initial_model_for_harness(target);
             if target == "agy" && is_third_party_agy_model_id(&rt.meta.model) {

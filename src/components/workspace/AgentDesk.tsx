@@ -251,6 +251,9 @@ export async function submitAgentPrompt(input: {
           refusalReason: typeof openReply.reason === 'string' ? openReply.reason : null,
           notice: describeAcpRefusal(openReply.reason ?? null, refusalHarness, {
             idleTimeoutSecs: openReply.idleTimeoutSecs,
+            resetAt: openReply.resetAt,
+            errorMessage: openReply.errorMessage,
+            errorCode: openReply.errorCode,
           }) ?? 'The host could not open a thread.',
         };
       }

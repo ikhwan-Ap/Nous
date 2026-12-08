@@ -385,6 +385,7 @@ impl AcpRuntime {
             }
             if let Some(ts) = rt.turn_states.get_mut(execution_id) {
                 ts.needs_session_recovery = false;
+                ts.force_new_session_on_recovery = false;
                 // Fresh `session/new` on the target harness has its own session
                 // ID namespace, so closed IDs from the old session cannot collide.
                 ts.closed_tool_ids.clear();
