@@ -8,12 +8,9 @@
  * Rust host emits that shape from `session/update` and `session/request_permission`.
  * A fixture can prove the timeline before a signed-in CLI is available.
  */
-import { ACP_TEXT_LIMIT } from './acp-types';
 import {
   applyAcpUpdate,
   classifyToolCategory,
-  clipCodepoints,
-  countCodepoints,
   normalizeRelativeWorkspacePath,
   parseConfigOptions,
   type AgentThread,
@@ -23,13 +20,8 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function optionalTurnIndex(value: unknown): number | undefined {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
-  return Math.trunc(value);
-}
-
 function text(value: unknown, max: number): string {
-  return typeof value === 'string' ? clipCodepoints(value, max) : '';
+  return typeof value === 'string' ? value.slice(0, max) : '';
 }
 
 function extractMessageId(update: Record<string, unknown>): string | undefined {
@@ -51,11 +43,7 @@ function extractMessageId(update: Record<string, unknown>): string | undefined {
 }
 
 /** Turn one ACP JSON-RPC line into the desk event, or null when it is not activity. */
-export function deskEventFromAcpLine(
-  line: string,
-  executionId: string,
-  turnIndex?: number,
-): Record<string, unknown> | null {
+export function deskEventFromAcpLine(line: string, executionId: string): Record<string, unknown> | null {
   let message: unknown;
   try {
     message = JSON.parse(line);
@@ -130,7 +118,6 @@ export function deskEventFromAcpLine(
   ) {
     const content = record(update.content) ? update.content : {};
     const messageId = extractMessageId(update);
-    const resolvedTurn = optionalTurnIndex(update.turnIndex) ?? optionalTurnIndex(turnIndex);
     const role = kind === 'agent_thought_chunk'
       ? 'thought'
       : kind === 'user_message_chunk'
@@ -140,9 +127,8 @@ export function deskEventFromAcpLine(
       executionId,
       kind: 'message',
       role,
-      text: text(content.text, ACP_TEXT_LIMIT),
+      text: text(content.text, 8_000),
       ...(messageId ? { messageId } : {}),
-      ...(resolvedTurn !== undefined ? { turnIndex: resolvedTurn } : {}),
       status: 'running',
     };
   }
@@ -157,11 +143,10 @@ export function deskEventFromAcpLine(
     const category = classifyToolCategory(name);
     const diff = diffText(update);
     const sha = shaText(update);
-    const resolvedTurn = optionalTurnIndex(update.turnIndex) ?? optionalTurnIndex(turnIndex);
     return {
       executionId,
       kind: 'tool',
-      toolId: text(update.toolCallId, 160) || 'tool',
+      toolId: text(update.toolCallId, 80) || 'tool',
       toolName: name,
       toolCategory: category,
       title: text(update.title, 80) || name || 'tool',
@@ -171,7 +156,6 @@ export function deskEventFromAcpLine(
       opened: category === 'read',
       diff,
       sha,
-      ...(resolvedTurn !== undefined ? { turnIndex: resolvedTurn } : {}),
     };
   }
   if (kind === 'config_option_update') {
@@ -264,73 +248,8 @@ export function replayAcpTranscript(
 ): AgentThread[] {
   const startMs = options?.startTimeMs ?? Date.now();
   const stepMs = options?.stepMs ?? 0;
-  let threads: AgentThread[] = [];
-  let turnIndex = 0;
-  let pendingPromptTurn = false;
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (line === undefined) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      parsed = null;
-    }
-    if (record(parsed) && typeof parsed.method === 'string') {
-      if (parsed.method === 'session/prompt') {
-        turnIndex += 1;
-        pendingPromptTurn = true;
-        continue;
-      }
-      if (
-        parsed.method === 'session/update'
-        && record(parsed.params)
-        && record(parsed.params.update)
-      ) {
-        const update = parsed.params.update;
-        const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : '';
-        if (kind === 'user_message_chunk') {
-          const content = record(update.content) ? update.content : {};
-          const hasText = typeof content.text === 'string' && content.text.length > 0;
-          if (hasText) {
-            if (pendingPromptTurn) {
-              pendingPromptTurn = false;
-            } else {
-              const currentThread = threads.find((t) => t.executionId === executionId);
-              const messages = currentThread?.messages ?? [];
-              const msgId = extractMessageId(update);
-              const coalescesExisting = msgId
-                ? messages.some((m) => m.role === 'user' && m.messageId === msgId)
-                : (() => {
-                    const last = messages[messages.length - 1];
-                    return Boolean(
-                      last
-                        && last.role === 'user'
-                        && !last.messageId
-                        && last.turnIndex === turnIndex
-                        && countCodepoints(last.text) < ACP_TEXT_LIMIT,
-                    );
-                  })();
-              if (!coalescesExisting) {
-                turnIndex += 1;
-              }
-            }
-          }
-        } else if (
-          kind === 'agent_message_chunk'
-          || kind === 'agent_thought_chunk'
-          || kind === 'tool_call'
-          || kind === 'tool_call_update'
-        ) {
-          pendingPromptTurn = false;
-        }
-      }
-    }
-    const event = deskEventFromAcpLine(line, executionId, turnIndex > 0 ? turnIndex : 0);
-    if (event) {
-      threads = applyAcpUpdate(threads, event, startMs + index * stepMs);
-    }
-  }
-  return threads;
+  return lines.reduce<AgentThread[]>((threads, line, index) => {
+    const event = deskEventFromAcpLine(line, executionId);
+    return event ? applyAcpUpdate(threads, event, startMs + index * stepMs) : threads;
+  }, []);
 }
