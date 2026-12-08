@@ -2207,6 +2207,7 @@ impl AcpRuntime {
             rt.meta.reason = None;
             rt.meta.error_code = None;
             rt.meta.error_message = None;
+            rt.observed_auth.remove(&fp.harness);
         } else {
             return;
         }

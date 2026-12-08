@@ -1317,7 +1317,7 @@ fn observed_agy_auth_retained_across_harness_switch() {
         true,
     );
     // Remove synthetic signed-in override for agy so passive check_signed_in returns None
-    // (simulating real cli_login without GEMINI_API_KEY env var).
+    // (simulating real cli_login without an env API key override).
     runtime
         .shared
         .signed_in_overrides_for_test
@@ -1330,7 +1330,7 @@ fn observed_agy_auth_retained_across_harness_switch() {
     assert_eq!(
         before.get("agy").and_then(|e| e.signed_in),
         None,
-        "before ensure(), passive agy auth without GEMINI_API_KEY should be None"
+        "before ensure(), passive agy auth without an env API key should be None"
     );
 
     let opened = runtime.open("sess-obs-auth");

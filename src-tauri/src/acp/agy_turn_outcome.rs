@@ -107,7 +107,7 @@ fn http_code(text: &str) -> Option<u16> {
         let mut rest = text;
         while let Some(pos) = rest.find(needle) {
             let b = &rest.as_bytes()[pos + needle.len()..];
-            if b.len() >= 3 && b[..3].iter().all(u8::is_ascii_digit) {
+            if b.len() >= 3 && b[..3].iter().all(u8::is_ascii_digit) && !b.get(3).is_some_and(u8::is_ascii_digit) {
                 let code = ((b[0] - b'0') as u16) * 100 + ((b[1] - b'0') as u16) * 10 + (b[2] - b'0') as u16;
                 if (400..=599).contains(&code) { return Some(code); }
             }
@@ -188,4 +188,17 @@ fn append_capped(dst: &mut String, src: &str) {
 fn push_cap(items: &mut Vec<String>, item: String) {
     if items.len() >= MAX_ITEMS { items.remove(0); }
     items.push(item);
+}
+
+#[cfg(test)]
+mod http_code_tests {
+    use super::http_code;
+
+    #[test]
+    fn http_code_rejects_longer_digit_runs() {
+        assert_eq!(http_code("tool failed: Error 5001 while parsing"), None);
+        assert_eq!(http_code("HTTP 4290"), None);
+        assert_eq!(http_code("Error 429, Message: Quota exhausted"), Some(429));
+        assert_eq!(http_code("HTTP 503"), Some(503));
+    }
 }
