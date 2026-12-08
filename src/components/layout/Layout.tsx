@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
-import { MotionConfig } from 'framer-motion';
 import { MonitorUp } from 'lucide-react';
 import { Sidebar } from './Sidebar';
 import { ShellWorkColumn } from './ShellWorkColumn';
@@ -37,9 +36,29 @@ function useViewportWidth(): number {
   return width;
 }
 
+function useReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const update = () => setReduced(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
+  return reduced;
+}
+
 export function Layout() {
   const location = useLocation();
   const viewportWidth = useViewportWidth();
+  const reducedMotion = useReducedMotion();
   const compact = shouldCollapseSessions(viewportWidth);
   const selection = useLayoutStore((s) => s.selection);
   const setSelection = useLayoutStore((s) => s.setSelection);
@@ -121,76 +140,77 @@ export function Layout() {
   }
 
   return (
-    <MotionConfig reducedMotion="user">
-      <div className="flex h-dvh overflow-hidden bg-background">
-        <Sidebar />
-        {/* `relative` is what the Details overlay anchors to. Without it the
-            overlay would escape to the viewport and sit over the rail. */}
-        {/* One direction at every width: compact narrows the work column to
-            the mockup's 44px rail rather than stacking it above the canvas. */}
-        <div className="relative flex min-w-0 flex-1">
-          {/* Shell chrome, not page content: the mockup keeps this column
-              beside every section, so it renders outside the outlet and
-              survives leaving Work. Focus is the one thing that removes it. */}
-          <ShellWorkColumn
-            work={panels.work}
-            onToggleCollapsed={toggleWorkCollapsed}
-            view={workView}
-          />
-          {/* The stage: one header above whatever surface is mounted, exactly
-              as the mockup composes it. The header is what the Details overlay
-              anchors to, so it has to exist on every section that can open
-              Details — not only on Work. */}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {stageIdentity && (
-              <ShellStageHeader
-                identity={stageIdentity}
-                details={{ open: detailsOpen, available: canOpenDetails(location.pathname, compact) }}
-                onToggleDetails={toggleDetails}
-                focus={{ active: panels.focus.active }}
-                onToggleFocus={toggleFocus}
-              />
-            )}
-            <main
-              data-shell-scroll-pane
-              aria-label="Workspace"
-              className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-thin"
-            >
-              {/* Details and Focus are shell state, so the shell hands the
-                  canvas the state AND the way to change it. Passing only the
-                  work collapse is what forced the stage to render two disabled
-                  buttons and a paragraph explaining why they did nothing. */}
-              <Outlet
-                context={{
-                  compact,
-                  inset: SHELL_PANE_INSET,
-                  // The shell renders the column itself now; the canvas is told
-                  // about it so its Focus control still reads the same state.
-                  work: panels.work,
-                  onToggleWork: toggleWorkCollapsed,
-                  // Same question as the shell header asks: can Details open
-                  // here at all? The canvas must not draw a control the shell
-                  // would refuse to dock a panel for.
-                  details: { open: detailsOpen, available: canOpenDetails(location.pathname, compact) },
-                  onToggleDetails: toggleDetails,
-                  focus: panels.focus,
-                  onToggleFocus: toggleFocus,
-                }}
-              />
-            </main>
-          </div>
-          {panels.inspector.visible && (
-            <InspectorPanel
-              pathname={location.pathname}
-              selection={selection}
-              activeProject={activeProject}
-              panel={panels.inspector}
-              onToggleCollapsed={toggleInspectorCollapsed}
-              onClose={() => setSelection(null)}
+    <div
+      data-reduced-motion={reducedMotion ? 'reduce' : 'no-preference'}
+      className="flex h-dvh overflow-hidden bg-background"
+    >
+      <Sidebar />
+      {/* `relative` is what the Details overlay anchors to. Without it the
+          overlay would escape to the viewport and sit over the rail. */}
+      {/* One direction at every width: compact narrows the work column to
+          the mockup's 44px rail rather than stacking it above the canvas. */}
+      <div className="relative flex min-w-0 flex-1">
+        {/* Shell chrome, not page content: the mockup keeps this column
+            beside every section, so it renders outside the outlet and
+            survives leaving Work. Focus is the one thing that removes it. */}
+        <ShellWorkColumn
+          work={panels.work}
+          onToggleCollapsed={toggleWorkCollapsed}
+          view={workView}
+        />
+        {/* The stage: one header above whatever surface is mounted, exactly
+            as the mockup composes it. The header is what the Details overlay
+            anchors to, so it has to exist on every section that can open
+            Details — not only on Work. */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {stageIdentity && (
+            <ShellStageHeader
+              identity={stageIdentity}
+              details={{ open: detailsOpen, available: canOpenDetails(location.pathname, compact) }}
+              onToggleDetails={toggleDetails}
+              focus={{ active: panels.focus.active }}
+              onToggleFocus={toggleFocus}
             />
           )}
+          <main
+            data-shell-scroll-pane
+            aria-label="Workspace"
+            className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-thin"
+          >
+            {/* Details and Focus are shell state, so the shell hands the
+                canvas the state AND the way to change it. Passing only the
+                work collapse is what forced the stage to render two disabled
+                buttons and a paragraph explaining why they did nothing. */}
+            <Outlet
+              context={{
+                compact,
+                inset: SHELL_PANE_INSET,
+                // The shell renders the column itself now; the canvas is told
+                // about it so its Focus control still reads the same state.
+                work: panels.work,
+                onToggleWork: toggleWorkCollapsed,
+                // Same question as the shell header asks: can Details open
+                // here at all? The canvas must not draw a control the shell
+                // would refuse to dock a panel for.
+                details: { open: detailsOpen, available: canOpenDetails(location.pathname, compact) },
+                onToggleDetails: toggleDetails,
+                focus: panels.focus,
+                onToggleFocus: toggleFocus,
+              }}
+            />
+          </main>
         </div>
+        {panels.inspector.visible && (
+          <InspectorPanel
+            pathname={location.pathname}
+            selection={selection}
+            activeProject={activeProject}
+            panel={panels.inspector}
+            onToggleCollapsed={toggleInspectorCollapsed}
+            onClose={() => setSelection(null)}
+          />
+        )}
       </div>
-    </MotionConfig>
+    </div>
   );
 }

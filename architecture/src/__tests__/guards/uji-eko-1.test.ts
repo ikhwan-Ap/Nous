@@ -252,7 +252,7 @@ test('UJI EKO-1 package command targets the registered real corpus', () => {
   };
   assert.equal(
     pkg.scripts['acceptance:uji-eko-1'],
-    'tsx scripts/acceptance/uji-eko-1.ts --project hermes',
+    'tsx scripts/acceptance/uji-eko-1.ts --project nous',
   );
 });
 
