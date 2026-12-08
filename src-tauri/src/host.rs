@@ -1,5 +1,9 @@
 //! The single entry point a request travels through.
 //!
+//! FROZEN terminal lane (US-25): kept for the official claude CLI in a terminal;
+//! do not extend. Claude on the desk runs over ACP via claude-agent-acp
+//! (`acp/harnesses/claude.rs`).
+//!
 //! Order is fixed here: envelope validation, ledger replay, state matrix,
 //! side effect, then record. Putting it in one
 //! place is the point; a transport that decides its own order eventually

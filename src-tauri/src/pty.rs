@@ -1,5 +1,9 @@
 //! The real PTY transport.
 //!
+//! FROZEN terminal lane (US-25): kept for the official claude CLI in a terminal;
+//! do not extend. Claude on the desk runs over ACP via claude-agent-acp
+//! (`acp/harnesses/claude.rs`).
+//!
 //! This is the only module that touches the operating system. Everything above
 //! it decided *whether* an operation may happen; this decides *how*, and reports
 //! back what it observed.

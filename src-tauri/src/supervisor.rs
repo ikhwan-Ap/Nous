@@ -1,5 +1,9 @@
 //! The observation loop: turns what the transport saw into contract events.
 //!
+//! FROZEN terminal lane (US-25): kept for the official claude CLI in a terminal;
+//! do not extend. Claude on the desk runs over ACP via claude-agent-acp
+//! (`acp/harnesses/claude.rs`).
+//!
 //! Requests travel down through [`crate::host::Host`]; observations travel back
 //! up through here. The separation matters because the two directions have
 //! different truth rules. A request can be answered the moment it is admitted.

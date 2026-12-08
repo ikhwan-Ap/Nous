@@ -2,7 +2,7 @@
 
 **A durable lifecycle, orchestration, and context control plane for agentic software work.**
 
-Nous sits beside the coding agents you already run and keeps track of what was authorized, what is actually finished, and what proof exists, so the next session can resume from a small, verifiable context instead of a chat transcript. It does not replace an agent's loop, models, tools, or permissions. The desktop app (Tauri with a Rust host) reaches installed CLIs through two separate paths: the **Agent desk**, which drives `cursor-agent` (default), `agy`, and `grok-build` over the Agent Client Protocol, and a **PTY host path** for the installed Claude Code CLI, which the Agent desk does not launch (`claude-code` is refused there). The website is a UI and contract preview, not a competing production host runtime.
+Nous sits beside the coding agents you already run and keeps track of what was authorized, what is actually finished, and what proof exists, so the next session can resume from a small, verifiable context instead of a chat transcript. It does not replace an agent's loop, models, tools, or permissions. The desktop app (Tauri with a Rust host) reaches installed CLIs through the **Agent desk**, which drives `cursor-agent` (default), `agy`, `claude-code` (via `claude-agent-acp`, mock-proven, held from auto-fallback), and `grok-build` over the Agent Client Protocol; a separate **PTY terminal lane** is kept frozen for the official `claude` CLI in a terminal (`do not extend`). The website is a UI and contract preview, not a competing production host runtime.
 
 > Leave the session, not the work. Change the agent, not the project memory.
 
@@ -42,8 +42,8 @@ Fresh start and checkpoint continuation are equal entry modes. Resume accelerate
 
 | Area | Where it stands |
 |---|---|
-| ACP Agent desk | Drives `cursor-agent` (default), `agy`, and `grok-build` in the desktop app, with harness switching, permission prompts, resume, cross-harness continuation, and a Diff Drawer. Proven with mock ACP servers; live multi-harness proof is still open. `grok-build` is `mock-proven only` and its live CLI is `UNPROVEN`; `OQ-7` was waived by Adit on 2026-12-08 (mock-only proof accepted). |
-| Claude Code PTY host path | Separate from the Agent desk. The shell binds native admission and the "Host PTY Diagnostics" pane binds the execution the server admits. PTY resume, a live Claude CLI run, and crash-recovery proof are still open. |
+| ACP Agent desk | Drives `cursor-agent` (default), `agy`, `claude-code` (via `claude-agent-acp`), and `grok-build` in the desktop app, with harness switching, permission prompts, resume, cross-harness continuation, and a Diff Drawer. Proven with mock ACP servers; live multi-harness proof is still open. `claude-code` (US-25 phase 1) is `mock-proven only`, live `UNPROVEN`, and held from auto-fallback (`bypassPermissions` and `allow_always` stripped; defaults to your own Claude Code login, or `--hide-claude-auth` when "API key only" is enabled in Settings). `grok-build` is `mock-proven only` and its live CLI is `UNPROVEN`; `OQ-7` was waived by Adit on 2026-12-08 (mock-only proof accepted). |
+| Claude Code PTY terminal lane | **FROZEN terminal lane (US-25):** kept for the official `claude` CLI in a terminal; do not extend. Claude on the desk runs over ACP via `claude-agent-acp` (`acp/harnesses/claude.rs`). The shell binds native admission and the "Host PTY Diagnostics" pane binds the execution the server admits; PTY resume, a live Claude CLI PTY run, and crash-recovery proof remain open/unproven. |
 | Lifecycle core | Durable events, projections, decision invalidation, retention, and verified resume have production paths with test evidence. Achievement stays fail-closed until a trusted producer exists. |
 | Knowledge and context | Knowledge consumers and the task-context cache are wired into production code. Measured quality on real multi-project corpora and live host consumption are still open. |
 | Delivery | `US-01`..`US-12b` are on `main` (`1e5e610`, PR #28). `US-13` (dependabot updates and the repository description) is planned. |
@@ -68,7 +68,7 @@ The product is not another AI coding CLI. It is a local orchestration and presen
 
 ## Running the desktop
 
-The Tauri host is the operator app. It shows the React workspace and, on the Work page, an Agent desk that drives one local CLI over the Agent Client Protocol. Claude Code is unchanged and is not what this desk launches.
+The Tauri host is the operator app. It shows the React workspace and, on the Work page, an Agent desk that drives one local CLI over the Agent Client Protocol (`cursor-agent`, `agy`, `claude-code` via `claude-agent-acp`, or `grok-build`). The separate Claude Code PTY terminal lane is frozen (`do not extend`).
 
 ### Install
 
@@ -85,6 +85,12 @@ The Tauri host is the operator app. It shows the React workspace and, on the Wor
 
 # Antigravity CLI (`agy acp`). Shows `claude-*` badged "third-party via agy" (never defaulted, OQ-2).
 # Sign in manually outside Nous; Nous never spawns `login`.
+
+# Claude via `claude-agent-acp` (`mock-proven only`, live `UNPROVEN`, held from auto-fallback).
+# Install the adapter (Node >= 22) and Claude Code, then sign in manually outside Nous:
+# npm i -g @agentclientprotocol/claude-agent-acp
+# claude
+# (Or turn on "API key only" in Settings to pass `--hide-claude-auth` and use an API key, Bedrock, or Vertex.)
 
 # Grok Build CLI (`grok agent stdio`; `mock-proven only` / live CLI `UNPROVEN`; OQ-7 waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](docs/carbon-plan/inputs/adit-oq7-waiver.md)).
 # curl -fsSL https://x.ai/cli/install.sh | bash
@@ -130,6 +136,7 @@ One harness per window. The backend from the commands above must already be runn
 ```bash
 NOUS_HARNESS=cursor-agent NOUS_CURSOR_MODEL=gpt-5 cargo run --manifest-path src-tauri/Cargo.toml
 NOUS_HARNESS=agy cargo run --manifest-path src-tauri/Cargo.toml
+NOUS_HARNESS=claude-code cargo run --manifest-path src-tauri/Cargo.toml
 NOUS_HARNESS=grok-build cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
@@ -139,7 +146,7 @@ Open the window. The Agent desk has a harness picker with installed, signed-in, 
 
 | Variable | Values | Effect |
 |---|---|---|
-| `NOUS_HARNESS` | `cursor-agent` (desk default), `agy`, `grok-build` | Starting harness. `cursor-agent` uses `cursor-agent acp`. `agy` uses `agy acp` (shows `claude-*` badged `"third-party via agy"`, never default or fallback per `OQ-2`). `grok-build` uses `grok agent stdio` (no `--always-approve`; `20s` watchdog; **`mock-proven only`** / live `grok` CLI **`UNPROVEN`**; `OQ-7` waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](docs/carbon-plan/inputs/adit-oq7-waiver.md)). `claude-code` is refused by this desk. Never auto-invokes `login` / `--login`. The picker can change this while no thread is running. |
+| `NOUS_HARNESS` | `cursor-agent` (desk default), `agy`, `claude-code`, `grok-build` | Starting harness. `cursor-agent` uses `cursor-agent acp`. `agy` uses `agy acp` (shows `claude-*` badged `"third-party via agy"`, never default or fallback per `OQ-2`). `claude-code` uses `claude-agent-acp` (`CLAUDE_AGENT_ACP_PROTOCOL=v1`; default uses your own Claude Code login, or `--hide-claude-auth` when "API key only" is enabled; `bypassPermissions` & `allow_always` stripped; `180s` `session/load` / `60s` `session/new` timeouts; **`mock-proven only`**, live **`UNPROVEN`**, held from auto-fallback; PTY terminal lane frozen). `grok-build` uses `grok agent stdio` (no `--always-approve`; `20s` watchdog; **`mock-proven only`** / live `grok` CLI **`UNPROVEN`**; `OQ-7` waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](docs/carbon-plan/inputs/adit-oq7-waiver.md)). Never auto-invokes `login` / `--login`. The picker can change this while no thread is running. |
 | `NOUS_CURSOR_MODEL` | one model id | Cursor only. Sent with `session/set_config_option` after the CLI advertises it. Unset leaves the provider default. An id the session did not list is not sent. |
 | `NOUS_K2_ADAPTER` | unset, `grok-build`, `cursor-agent`, `jev` | Unset leaves K2 unavailable (`agy`, empty, and unknown values fail closed). `grok-build` (`grok agent stdio`) and `cursor-agent` (`cursor-agent acp`) drive the local CLI through `architecture/src/lib/knowledge/k2-acp-adapter.ts` without `--always-approve`; the live `grok-build` run is deferred by the owner. `jev` is the System One HTTP seam. |
 | `NOUS_K2_JEV_ENDPOINT` | one `http(s)` URL | Used only when the adapter is `jev`. A list is refused. |
