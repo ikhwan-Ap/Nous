@@ -5,7 +5,8 @@
 //   - 32x32.png       (32x32 RGBA PNG)
 //   - 128x128.png     (128x128 RGBA PNG)
 //   - 128x128@2x.png  (256x256 RGBA PNG)
-//   - icon.png        (256x256 RGBA PNG — default window icon)
+//   - icon.png        (512x512 RGBA PNG — default window icon; distinct from
+//                      128x128@2x.png so no two tracked icons are byte-identical)
 //   - icon.icns       (macOS ICNS container: 16, 32, 64, 128, 256 PNG chunks)
 //   - icon.ico        (Windows multi-size ICO: 16, 32, 48 DIB + 256 PNG)
 //
@@ -220,7 +221,7 @@ const outputs = [
   ['32x32.png', pngBySize.get(32)],
   ['128x128.png', pngBySize.get(128)],
   ['128x128@2x.png', pngBySize.get(256)],
-  ['icon.png', pngBySize.get(256)],
+  ['icon.png', makePng(512)],
   ['icon.icns', makeIcns(pngBySize)],
   ['icon.ico', makeIco(pngBySize.get(256))],
 ];

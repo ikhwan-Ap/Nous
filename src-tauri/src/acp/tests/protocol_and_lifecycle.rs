@@ -660,7 +660,7 @@ fn tauri_conf_sets_canonical_identifier_and_valid_icon_set() {
         ("icons/32x32.png", 32u32),
         ("icons/128x128.png", 128u32),
         ("icons/128x128@2x.png", 256u32),
-        ("icons/icon.png", 256u32),
+        ("icons/icon.png", 512u32),
     ] {
         let bytes = std::fs::read(manifest_dir.join(rel)).expect(rel);
         assert!(bytes.len() >= 33, "{rel} too small to be a PNG");
