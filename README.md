@@ -2,9 +2,54 @@
 
 **A durable lifecycle, orchestration, and context control plane for agentic software work.**
 
-Nous presents and controls the user's installed coding harness without replacing its agent loop, models, tools, permissions, or native runtime. The target Tauri/Rust host owns the Claude Code CLI process and PTY; Nous makes that work **continuable, inspectable, governable, and portable** across sessions and time. The website is a UI and contract preview, not a competing production host runtime.
+Nous sits beside the coding agents you already run and keeps track of what was authorized, what is actually finished, and what proof exists, so the next session can resume from a small, verifiable context instead of a chat transcript. It does not replace an agent's loop, models, tools, or permissions. The desktop app (Tauri with a Rust host) reaches installed CLIs through two separate paths: the **Agent desk**, which drives `cursor-agent` (default), `agy`, and `grok-build` over the Agent Client Protocol, and a **PTY host path** for the installed Claude Code CLI, which the Agent desk does not launch (`claude-code` is refused there). The website is a UI and contract preview, not a competing production host runtime.
 
 > Leave the session, not the work. Change the agent, not the project memory.
+
+## Quick start
+
+```bash
+npm install
+npm run desktop
+```
+
+`npm run desktop` runs the local desktop supervisor (`scripts/nous-desktop.ts`): it starts a managed local PostgreSQL, applies the database schema and migrations, bootstraps the `nous` project, builds the UI if needed, starts the backend, and opens the Tauri window. You need Node `^20.19.0 || >=22.12.0`, Rust (stable), and PostgreSQL 16–18, plus one installed and signed-in harness. Prerequisites, harness sign-in, and the manual two-terminal startup are under [Running the desktop](#running-the-desktop).
+
+## How it works
+
+```mermaid
+flowchart TD
+    A["Person states an outcome<br/>and keeps final authority"] --> B["Plan validated by Nous<br/>task DAG, deps, acceptance criteria"]
+    B --> D["Harness executes natively<br/>its own models, tools, permissions"]
+    D --> E["Adapter emits bounded facts<br/>no prompts, transcripts, or raw output"]
+    E --> F[("nous_events<br/>immutable, idempotent")]
+    F --> G["Deterministic worker lanes<br/>project, invalidate, publish, reconcile"]
+    G --> H["Projected state<br/>active, blocked, stale, verified"]
+    H --> I{"Does current evidence<br/>close every required gate?"}
+    I -->|No| J["Visible blocker<br/>with reason and next action"]
+    I -->|Yes| K["Evidence-backed achievement"]
+    J --> L["Checkpoint + next safe action"]
+    K --> L
+    L --> M["Resume: revalidate repo,<br/>authority, evidence, digests"]
+    M --> B
+```
+
+Fresh start and checkpoint continuation are equal entry modes. Resume accelerates continuation but never blocks starting from orientation when no usable checkpoint exists.
+
+## Status
+
+**This is not a stable release.** Nous is under active development, and no release acceptance gate has closed.
+
+| Area | Where it stands |
+|---|---|
+| ACP Agent desk | Drives `cursor-agent` (default), `agy`, and `grok-build` in the desktop app, with harness switching, permission prompts, resume, cross-harness continuation, and a Diff Drawer. Proven with mock ACP servers; live multi-harness proof is still open. `grok-build` is `mock-proven only` and its live CLI is `UNPROVEN`; `OQ-7` was waived by Adit on 2026-12-08 (mock-only proof accepted). |
+| Claude Code PTY host path | Separate from the Agent desk. The shell binds native admission and the "Host PTY Diagnostics" pane binds the execution the server admits. PTY resume, a live Claude CLI run, and crash-recovery proof are still open. |
+| Lifecycle core | Durable events, projections, decision invalidation, retention, and verified resume have production paths with test evidence. Achievement stays fail-closed until a trusted producer exists. |
+| Knowledge and context | Knowledge consumers and the task-context cache are wired into production code. Measured quality on real multi-project corpora and live host consumption are still open. |
+| Delivery | `US-01`..`US-12b` are on `main` (`1e5e610`, PR #28). `US-13` (dependabot updates and the repository description) is planned. |
+| Desktop release | No installer or accepted native execution bridge yet; the packaged shell needs the development toolchain. |
+
+The detailed checkpoint log and the delivery-wave table are in [`docs/STATUS.md`](docs/STATUS.md).
 
 ## Why it exists
 
@@ -19,23 +64,7 @@ Nous answers the questions a transcript cannot:
 - What is the smallest context the next agent can safely resume from?
 - Does any of this survive changing the harness?
 
-The product is not another AI coding CLI. It is a local orchestration and presentation layer around the installed Claude Code CLI. The website is a UI reference/preview during development; the target operator runtime is Tauri with a Rust host adapter.
-
-## Current status
-
-**This is not a stable release.** Nous is under active development, and no release acceptance gate has closed.
-
-What that means concretely:
-
-- The packaged Tauri shell now includes bounded PTY output/reap code and a tested connection indicator in the existing UI (`d1b4c12`); `49ef2d0` adds a startup-timeout producer. `6db95bd` binds native V1 admission through a rotating user-directory endpoint, with a real-route/stub-resolver socket test. The existing terminal pane still lacks production identity binding; V2 context and resume remain refused. Native readiness, K5 consumed-byte proof and integrated desktop acceptance stay open; visual redesign remains a separate collaborator lane.
-- Core lifecycle identities, durable events, projections, decision invalidation, bounded memory/retention, and verified resume have implemented production paths with test evidence.
-- Evidence publication, Graphify structure, the knowledge lanes, the local workspace UI, and harness controls are integrated slices with acceptance still open at recorded ceilings. The Work page's Browser surface consumes the live digest-only read at `a2c881c2d8b966fb59b0b34378afff12fffedcd0`, with the screenshot choice disabled and its reason exposed because no host advertises that capability; the removed screenshot and evidence endpoints stay `410 FEATURE_REMOVED`, and no browser capability criterion is closed by that wiring.
-- Host dispatch/result v2 persists and exact-equality fences host-supplied task-context identity (`capsuleId`, capsule/dependency digests, and capsule generation) across registration, result admission, and transactional event append. Canonical host-control resolution now preserves that validated identity, and the server wires the existing mandatory task projection into the start seam behind its now default-ON flag. Explicitly disabled behavior retains the v1 identity-only intent; enabled refusal fails closed; successful projection produces a revalidated metadata-only v2 intent. The current web/dev server still binds no live host adapter; the target Tauri/Rust adapter will own the Claude CLI process and PTY without moving the model/tool loop or permission authority into Nous.
-- Knowledge lane **K4 has flag-gated production consumers** and exact descriptive P2 task composition; checkpoint `c067f8ba50edc93090526339c70602083d870e7b` makes overview, mission advisory, mandatory task, and mandatory orientation default ON for the live trial, with explicit disable retained. A scoped disposable-PostgreSQL pilot used synthetic semantic fixtures through the real production persistence/caller path and enabled the overview, mission-advisory, and mandatory-task flags across all 42 migrations: overview 6/6 and mandatory-authority 13/13 passed with zero skips; descriptive exact knowledge entered P2 while P0 remained mandatory, governed normative knowledge degraded, foreign-project knowledge was excluded, and reads stayed deterministic/read-only. The exact-HEAD Hermes pointer-metadata pilot is accepted at `7a99e0fd05a2ad30243153d2e92ac867cfe86c02`: 0/20 historical eligible pointers overlapped Git HEAD, all 20 degraded because the baseline namespace is runtime/untracked, real mandatory composition produced P0=4 and P2=0, the K4 resolver was invoked but projected no overview, and `activationEligible` remained false. These pilots prove mechanics and honest absence, not learned Hermes semantics. The code default is ON for the live trial while an explicit false or malformed value stays fail-closed; closure still requires the authorized read-only `my-monorepo`, `routersmartpos`, and `fraud-report-system` corpus, measured quality/provenance/recall/capsule-size/fallback/latency/cost thresholds, and live host delivery. The current tree carries 49 migrations including the task-scoped mandatory-context successor and the `lifecycle_events` alias view; the pilot's 42-migration receipt remains true at its recorded checkpoint.
-- K5 has pure orientation/task/expansion compilers and the exact descriptive P2 mapper. Checkpoint `a27275f` wires task-scoped mandatory authority, the exact-identity v2 L1/L2 cache, per-caller payload validation, and the bounded `compiled_context_janitor` into production code. PostgreSQL proof covers authority-outage refusal, byte parity, active-entry retention, and positive deletion. Remaining K5 work is host consumption through H0, the expansion resolver/caller/delivery, and representative K4/K5 acceptance—not rebuilding the cache. Indexing three repositories is structural evidence, not semantic quality or end-to-end delivery proof.
-- Achievement stays fail-closed: the atomic core exists, but no trusted candidate producer is wired, so verified plans remain open rather than being guessed into `achieved`.
-
-Per-capability status lives in [`docs/product/NOUS_DEFINITION_OF_DONE.md`](docs/product/NOUS_DEFINITION_OF_DONE.md); execution order lives in [`docs/plans/NOUS_MASTER_PLAN.md`](docs/plans/NOUS_MASTER_PLAN.md). Those documents are authoritative over this one.
+The product is not another AI coding CLI. It is a local orchestration and presentation layer around the coding CLIs you already have installed, reached through the ACP Agent desk or the separate Claude Code PTY host path. The website is a UI reference/preview during development; the target operator runtime is Tauri with a Rust host adapter.
 
 ## Running the desktop
 
@@ -43,7 +72,7 @@ The Tauri host is the operator app. It shows the React workspace and, on the Wor
 
 ### Install
 
-- Node 22, Rust (stable), and PostgreSQL. Apply `architecture/db/migrations/` in filename order to an empty database.
+- Node `^20.19.0 || >=22.12.0` (the range `npm run doctor` enforces for Vite 7), Rust (stable), and PostgreSQL 16–18 (the desktop supervisor manages a local PostgreSQL from the newest installed major among 18/17/16, or from `NOUS_PG_BIN`, and needs its binaries). `architecture/db/migrations/` is not self-contained on an empty database: `architecture/db/schema.sql` (which provides `uuid-ossp` and `projects`) and the code-owned `NOUS_EVENTS_SCHEMA_SQL` must be applied first, and the migration files must then run in `orderMigrations()` order, which differs from plain filename order. The desktop supervisor does all of this for you; see Start below.
 - Linux also needs the Tauri system libraries (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`). A headless machine can launch the window with `xvfb-run`.
 - Install one harness and sign in. The desk does not call a model API itself.
 
@@ -57,7 +86,7 @@ The Tauri host is the operator app. It shows the React workspace and, on the Wor
 # Antigravity CLI (`agy acp`). Shows `claude-*` badged "third-party via agy" (never defaulted, OQ-2).
 # Sign in manually outside Nous; Nous never spawns `login`.
 
-# Grok Build CLI (`grok agent stdio`; WP-05 acceptance held — `mock-proven only` / live CLI `UNPROVEN` per OQ-7).
+# Grok Build CLI (`grok agent stdio`; `mock-proven only` / live CLI `UNPROVEN`; OQ-7 waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](docs/carbon-plan/inputs/adit-oq7-waiver.md)).
 # curl -fsSL https://x.ai/cli/install.sh | bash
 # On a machine with a browser: grok login
 # On SSH or a remote VM: grok login --device-auth
@@ -66,14 +95,14 @@ The Tauri host is the operator app. It shows the React workspace and, on the Wor
 
 ### Start
 
-One-command local desktop supervisor (`scripts/nous-desktop.ts`, starts managed local PostgreSQL 17, applies all 49 migrations via `nous_schema_migrations`, bootstraps `slug='nous'`, builds `dist/` if stale, starts `architecture/src/server.ts` with post-turn projection, and launches `nous-host` with reverse-order zero-orphan teardown):
+One-command local desktop supervisor (`scripts/nous-desktop.ts`, starts a managed local PostgreSQL 16–18, choosing the newest installed major or `NOUS_PG_BIN`, and applies the base schema and all 49 migrations via `nous_schema_migrations`, bootstraps `slug='nous'`, builds `dist/` if stale, starts `architecture/src/server.ts` with post-turn projection, and launches `nous-host` with reverse-order zero-orphan teardown):
 
 ```bash
 npm install
 npm run desktop                 # persistent local PG + build-if-needed + server + nous-host
 npm run desktop:dev             # Vite dev server (:4501) + server (:4500) + nous-host
 npm run desktop:smoke           # headless supervisor boot smoke (PG + 49 migrations + /api/health + teardown)
-npm run acceptance:golden-path  # US-09 scripted PG 17 :55433 mock-ACP Golden-Path proof (holds OQ-7 gate)
+npm run acceptance:golden-path  # US-09 scripted PG 17 :55433 mock-ACP Golden-Path proof (OQ-7 waived by Adit, mock-only proof accepted)
 ```
 
 Manual two-terminal startup (against an external PostgreSQL instance) remains available:
@@ -92,6 +121,8 @@ npm run nous:v2:server
 cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
+Prepare that external database first. The commands above do not create the schema, apply migrations, or register the project in PostgreSQL. Run `NOUS_DATABASE_URL=... npm run desktop:smoke` once against it: the supervisor uses your external PostgreSQL instead of starting its own, applies `architecture/db/schema.sql` if `projects` is missing, creates `uuid-ossp`, applies `NOUS_EVENTS_SCHEMA_SQL`, runs the pending migrations in `orderMigrations()` order (recorded in `nous_schema_migrations`), registers `slug='nous'` in `projects`, checks `/api/health`, and then tears down in reverse order. It does not stop an external PostgreSQL.
+
 `NOUS_HARNESS_CWD` may be an absolute project directory. When it is unset the CLI starts in the host's current directory.
 
 One harness per window. The backend from the commands above must already be running.
@@ -108,9 +139,9 @@ Open the window. The Agent desk has a harness picker with installed, signed-in, 
 
 | Variable | Values | Effect |
 |---|---|---|
-| `NOUS_HARNESS` | `cursor-agent` (desk default), `agy`, `grok-build` | Starting harness. `cursor-agent` uses `cursor-agent acp`. `agy` uses `agy acp` (shows `claude-*` badged `"third-party via agy"`, never default or fallback per `OQ-2`). `grok-build` uses `grok agent stdio` (no `--always-approve`; `20s` watchdog; `WP-05` acceptance held — **`mock-proven only`** / live `grok` CLI **`UNPROVEN`** per `OQ-7`; `docs/carbon-plan/inputs/adit-grok-deferral.md` is a deferral and not a waiver). `claude-code` is refused by this desk. Never auto-invokes `login` / `--login`. The picker can change this while no thread is running. |
+| `NOUS_HARNESS` | `cursor-agent` (desk default), `agy`, `grok-build` | Starting harness. `cursor-agent` uses `cursor-agent acp`. `agy` uses `agy acp` (shows `claude-*` badged `"third-party via agy"`, never default or fallback per `OQ-2`). `grok-build` uses `grok agent stdio` (no `--always-approve`; `20s` watchdog; **`mock-proven only`** / live `grok` CLI **`UNPROVEN`**; `OQ-7` waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](docs/carbon-plan/inputs/adit-oq7-waiver.md)). `claude-code` is refused by this desk. Never auto-invokes `login` / `--login`. The picker can change this while no thread is running. |
 | `NOUS_CURSOR_MODEL` | one model id | Cursor only. Sent with `session/set_config_option` after the CLI advertises it. Unset leaves the provider default. An id the session did not list is not sent. |
-| `NOUS_K2_ADAPTER` | unset, `grok-build`, `cursor-agent` (planned), `jev` | Unset leaves K2 unavailable (`agy` is excluded from K2 and fails closed). `grok-build` / `cursor-agent` drive the local CLI without `--always-approve`. `jev` is the System One HTTP seam. |
+| `NOUS_K2_ADAPTER` | unset, `grok-build`, `cursor-agent`, `jev` | Unset leaves K2 unavailable (`agy`, empty, and unknown values fail closed). `grok-build` (`grok agent stdio`) and `cursor-agent` (`cursor-agent acp`) drive the local CLI through `architecture/src/lib/knowledge/k2-acp-adapter.ts` without `--always-approve`; the live `grok-build` run is deferred by the owner. `jev` is the System One HTTP seam. |
 | `NOUS_K2_JEV_ENDPOINT` | one `http(s)` URL | Used only when the adapter is `jev`. A list is refused. |
 | `NOUS_K2_MODEL` | one model id | Confined classifier id from operator settings or checked-in list; zero network discovery. |
 | `NOUS_K2_JEV_TOKEN` | bearer token | Optional override. Sent only as an authorization header, never stored in files/DB/logs. **Non-empty process env wins over the Rust-owned OS credential store** (empty/whitespace env never shadows). OS keychain custody applies strictly to Tauri-spawned K2 runs (`k2-dispatch-once.ts` / Tauri-spawned MCP child); standalone host-spawned `architecture/src/mcp-server.ts` reads `process.env` only. On headless Linux without a Secret Service daemon, env-only applies with zero file fallback (`providers.secrets.json` forbidden). |
@@ -132,28 +163,7 @@ A missing binary, a missing key, or an unset Jev endpoint fails closed. The desk
 | Structure hints | Graphify 0.17.1 supplies replaceable, digest-bound source structure plus bounded deterministic communities and verified membership drill-down that never prove acceptance |
 | Local workspace | A React app reading projected PostgreSQL state, with unavailable controls kept visibly closed |
 
-## How it works
-
-### End-to-end lifecycle
-
-```mermaid
-flowchart TD
-    A["Person states an outcome<br/>and keeps final authority"] --> B["Plan validated by Nous<br/>task DAG, deps, acceptance criteria"]
-    B --> D["Harness executes natively<br/>its own models, tools, permissions"]
-    D --> E["Adapter emits bounded facts<br/>no prompts, transcripts, or raw output"]
-    E --> F[("nous_events<br/>immutable, idempotent")]
-    F --> G["Deterministic worker lanes<br/>project, invalidate, publish, reconcile"]
-    G --> H["Projected state<br/>active, blocked, stale, verified"]
-    H --> I{"Does current evidence<br/>close every required gate?"}
-    I -->|No| J["Visible blocker<br/>with reason and next action"]
-    I -->|Yes| K["Evidence-backed achievement"]
-    J --> L["Checkpoint + next safe action"]
-    K --> L
-    L --> M["Resume: revalidate repo,<br/>authority, evidence, digests"]
-    M --> B
-```
-
-Fresh start and checkpoint continuation are equal entry modes. Resume accelerates continuation but never blocks starting from orientation when no usable checkpoint exists.
+## Authority and achievement
 
 ### Authority boundary
 
@@ -286,7 +296,7 @@ Lane order is deliberate — for example, `knowledge_reconciliation` runs after 
 | `job_status` | Default agent | Executor job lifecycle and progress |
 | `knowledge_dispatch` | Default agent | Current-session K1 claim and bounded K2 result submission under exact startup grants |
 
-## Quick start
+## Developer setup and checks
 
 Requires Node.js with npm and a reachable PostgreSQL instance.
 
@@ -315,6 +325,8 @@ Configure trusted startup values. Never put secrets in the browser.
 cp .env.example .env
 ```
 
+Every `/api` route except health requires the bearer token. The per-minute request limit defaults to 120 in code (`NOUS_V2_RATE_LIMIT_PER_MINUTE`; mutating routes default to 20 via `NOUS_V2_MUTATION_RATE_LIMIT_PER_MINUTE`), but `.env.example` ships `NOUS_V2_RATE_LIMIT_PER_MINUTE=60`, which overrides the default once copied.
+
 At minimum set `NOUS_ROOT`, `NOUS_PROJECT_SLUG`, `NOUS_PROJECT_ID`, `NOUS_DATABASE_URL`, and a random `NOUS_V2_API_TOKEN` of at least 32 characters. `.env.example` documents the common startup variables, including the separate worker and hook database URLs; bounded server limits also have safe defaults in runtime configuration.
 
 ```bash
@@ -327,6 +339,12 @@ npm run dev
 
 # Production build
 npm run build
+
+# Repository security scan (exits non-zero only on high-severity findings)
+npm run security:audit
+
+# Rust host tests
+cargo test --manifest-path src-tauri/Cargo.toml
 
 # Typecheck, build, and test in one pass
 npm run smoke:prod
@@ -341,8 +359,8 @@ npm run nous:mcp
 # Run one deterministic worker lane once
 npm run nous:worker -- --lane projection
 
-# Register a project
-npm run project:bootstrap
+# Scaffold the local projects/<slug>/ workspace files (needs a slug; creates no PostgreSQL row)
+npm run project:bootstrap -- nous
 ```
 
 The local workspace serves `/` for active work, `/evidence` for proof artifacts, and `/structure` for source structure, with `/health`, `/alerts`, and `/checks` retained as deep-linkable secondary surfaces. Controls whose backing seam is not connected stay visibly disabled rather than pretending to work. [`docs/design/mockups/nous-product-workspace.html`](docs/design/mockups/nous-product-workspace.html) is the approved product UI target; the current React implementation is partial and does not yet satisfy that mockup or D0 website acceptance.
@@ -370,17 +388,18 @@ Stated plainly, because overstating them is the failure mode this project exists
 
 **Not available today**
 
-- **No admitted Tauri execution yet.** `src-tauri/` now contains the transport library and a packaged desktop shell serving the existing React UI, with local operator IPC and navigation containment. The shell deliberately returns `authority_unavailable` for start/resume until the trusted TypeScript bridge is bound. Desktop terminal output/reap, bounded buffering, native controls and K5 consumption remain open; the web service's `stop`, `liveInput`, and `nativeResume` stay `false`. [Local shell build/proof procedure](docs/plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md#7a-local-desktop-development-and-shell-proof).
+- **No proven live Tauri PTY execution yet.** (The ACP desk is separate: it drives admitted local sessions and has a mock-ACP Golden-Path proof, see [docs/STATUS.md](docs/STATUS.md).) `src-tauri/` contains the transport library, the bounded PTY reader/output queue and output/reap handling, and a packaged desktop shell serving the existing React UI, with local operator IPC and navigation containment. The shell's `LocalAdmissionAuthority` calls the authenticated TypeScript native-admission routes and returns `authority_unavailable` only when that local handoff or server cannot be reached. A V2 start can be admitted, while `/admission/resume` always returns `resume_unavailable`. The "Host PTY Diagnostics" pane binds the server-admitted execution and sends controls. Still open: PTY resume, a live Claude CLI PTY run with consumed-byte proof, process-tree crash recovery, and integrated desktop acceptance. The unbound web `HostControlService` still reports all four controls (`start`, `stop`, `liveInput`, and `nativeResume`) as `false`. [Local shell build/proof procedure](docs/plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md#7a-local-desktop-development-and-shell-proof).
 - **No accepted semantic intelligence.** K4 truth resolution, the bounded knowledge overview, its production orientation caller, and the read-only mission-advisory consumers exist and now default ON in code at `c067f8ba50edc93090526339c70602083d870e7b` for the live trial, with explicit false/malformed values retaining the fail-closed path. That code default is not acceptance: a single-repository project-derived corpus remains a mechanically classified bounded ceiling with a lane-declared P0 floor and historical `activationEligible: false`, and multi-project corpus proof plus measured quality/provenance/recall/capsule-size/fallback/latency/cost thresholds remain open.
-- **No Tauri task-context delivery yet.** The pure frozen `task` compiler has a default-ON mandatory-authority caller at the canonical host-control start seam, with explicit disable retained. It can form a bounded metadata-only v2 start intent, and the production cache path is wired, but the Tauri/Rust host and PTY have not yet consumed that intent. The pure capped `expansion` compiler remains without a delivery caller. The deleted legacy builder must not be restored.
+- **No proven live Tauri task-context consumption yet.** The pure frozen `task` compiler has a default-ON mandatory-authority caller at the canonical host-control start seam, with explicit disable retained. It can form a bounded metadata-only v2 start intent, and the production cache path is wired. A V2 start is admitted when the active project root is resolved, and the started CLI's `SessionStart` hook collects that context from `GET /api/host-control/start-context`; admission only checks that delivery is reachable, so live consumed-byte proof on the PTY path is still open. The pure capped `expansion` compiler remains without a delivery caller. The deleted legacy builder must not be restored.
 - **No automatic achievement.** Blocked until a trusted producer supplies current dependency fingerprints.
 - **No automatic knowledge ratification.** Publication, lineage retirement, and alias acceptance each require a reviewer identity that database constraints refuse to let a worker mint for itself. These stay human-driven by design.
-- **No wired three-purpose context compiler.** Pure compiler cores now exist for all three output purposes — orientation, frozen `task`, and capped `expansion` — plus a pure overview-v2 record mapper; the mapper translates only ungoverned `explicit_fact` items into P2 metadata and cannot satisfy mandatory P0 by itself. The compiled-context cache is production-wired: the task composer consumes it authority-first through the forward-only v2 store with exact-identity keys and payload-schema validation, and the registered `compiled_context_janitor` lane bounds its lifetime — but no live outbound host delivery exists. The task compiler has synthetic and single-repository project-derived measurements, neither of which closes representative sampling or activation.
-- **No multi-harness proof.** Claude Code is the only proven reference adapter. A second heterogeneous adapter is deferred until lifecycle acceptance closes.
+- **No wired three-purpose context compiler.** Pure compiler cores now exist for all three output purposes — orientation, frozen `task`, and capped `expansion` — plus a pure overview-v2 record mapper; the mapper translates only ungoverned `explicit_fact` items into P2 metadata and cannot satisfy mandatory P0 by itself. The compiled-context cache is production-wired: the task composer consumes it authority-first through the forward-only v2 store with exact-identity keys and payload-schema validation, and the registered `compiled_context_janitor` lane bounds its lifetime. Task context is picked up by the CLI's `SessionStart` hook from `GET /api/host-control/start-context`, but live PTY consumed-byte proof and `expansion` delivery remain open. The task compiler has synthetic and single-repository project-derived measurements, neither of which closes representative sampling or activation.
+- **Multi-harness proof is mock-only.** Claude Code remains the reference PTY harness. `cursor-agent` and `agy` ACP drivers exist and are exercised against mock ACP servers by the Golden-Path proof; a headless real-turn smoke for Cursor exists (`scripts/acceptance/cursor-acp-real-turn-smoke.ts`), but this README does not claim it passed. `grok-build` is `mock-proven only` and its live CLI is `UNPROVEN`; `OQ-7` was waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](docs/carbon-plan/inputs/adit-oq7-waiver.md).
 - **No standalone desktop release yet.** The local packaged shell requires the installed development toolchain/runtime and has no installer or accepted native execution bridge. The website remains a visual and contract preview, not a competing host runtime.
 
 **In progress**
 
+- **US-13** — dependabot updates and repository description (planned).
 - **K4** — bounded truth resolution and consumers on top of the accepted K3 resolver.
 - **H0** — local harness controls, the seam that would make launch, input, resume, and cancel real.
 - **Website acceptance** — the local workspace is integrated with its acceptance gate still open.
@@ -390,17 +409,46 @@ Stated plainly, because overstating them is the failure mode this project exists
 
 Nous does not become an OS, terminal emulator, model provider, account manager, general credential vault, model-routing gateway, or universal autonomous agent. Provider and model gateway scope was deliberately removed rather than retained. The narrow exception is BYOK: Rust (Tauri host) stores declared K2 Jev and optional harness keys in the OS credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service — never in a plaintext file such as `providers.secrets.json`, with headless Linux falling back strictly to non-empty `process.env` and UI/API exposing only `configured` + source metadata) and injects the K2 secret strictly into Tauri-spawned K2 runs, leaving standalone `architecture/src/mcp-server.ts` env-only.
 
+### Recorded K4 pilot receipt
+
+Kept here as the recorded pilot receipt. The full checkpoint log is in [`docs/STATUS.md`](docs/STATUS.md).
+
+- Knowledge lane **K4 has flag-gated production consumers** and exact descriptive P2 task composition; checkpoint `c067f8ba50edc93090526339c70602083d870e7b` makes overview, mission advisory, mandatory task, and mandatory orientation default ON for the live trial, with explicit disable retained. A scoped disposable-PostgreSQL pilot used synthetic semantic fixtures through the real production persistence/caller path and enabled the overview, mission-advisory, and mandatory-task flags across all 42 migrations: overview 6/6 and mandatory-authority 13/13 passed with zero skips; descriptive exact knowledge entered P2 while P0 remained mandatory, governed normative knowledge degraded, foreign-project knowledge was excluded, and reads stayed deterministic/read-only. The exact-HEAD Hermes pointer-metadata pilot is accepted at `7a99e0fd05a2ad30243153d2e92ac867cfe86c02`: 0/20 historical eligible pointers overlapped Git HEAD, all 20 degraded because the baseline namespace is runtime/untracked, real mandatory composition produced P0=4 and P2=0, the K4 resolver was invoked but projected no overview, and `activationEligible` remained false. These pilots prove mechanics and honest absence, not learned Hermes semantics. The code default is ON for the live trial while an explicit false or malformed value stays fail-closed; closure still requires the authorized read-only `my-monorepo`, `routersmartpos`, and `fraud-report-system` corpus, measured quality/provenance/recall/capsule-size/fallback/latency/cost thresholds, and live host delivery. The current tree carries 49 migrations including the task-scoped mandatory-context successor and the `lifecycle_events` alias view; the pilot's 42-migration receipt remains true at its recorded checkpoint.
+
 ## Delivery and future service boundary
 
 Reviewed work lands as exact-SHA checkpoints. A later slice reuses accepted proof only after demonstrating that its changed paths do not intersect the proof's bounded coverage; schema, authority/security, and toolchain changes deliberately invalidate broader gates. Independent lanes may run in parallel, but semantic fan-in is serial and each reviewed green slice is committed and pushed immediately instead of waiting for the entire roadmap.
 
 Nous currently remains one local product. After stability, a possible open-core/hosted split must preserve a fully useful account-free local core: lifecycle authority, harness execution, deterministic context, evidence identity, and private project data stay local. A hosted tier may synchronize or manage bounded pointers, hashes, receipts, and projections, but never becomes lifecycle authority, permission enforcement, a provider/model gateway, or the default recipient of raw source, prompts, transcripts, output, credentials, or secrets. The product license is the GNU AGPL v3 (see [License](#license)). No repository split is selected yet.
 
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `architecture/src/` | TypeScript server, MCP surface (`mcp/`), lifecycle/context/knowledge libraries (`lib/`), worker CLIs (`cli/`), routes, and guard tests |
+| `architecture/db/` | `schema.sql` and the 49 SQL migrations in `migrations/` |
+| `src/` | React operator UI (`App.tsx`, `components/`, `pages/`, `lib/`) |
+| `src-tauri/` | Rust/Tauri host: PTY, ACP runtime and drivers (`src/acp/`), OS keychain custody (`keychain.rs`), settings store, and `tests/` |
+| `scripts/` | Desktop supervisor, local doctor, security audit, project bootstrap, and `acceptance/` harnesses |
+| `config/graphify-presets/` | Graphify ignore presets per stack |
+| `docs/` | Product, architecture, plans, contracts, and the Carbon plan (see Documentation) |
+| `.claude/skills/` | Claude Code skills for the Nous lifecycle |
+
+## Security posture
+
+- **Network surface:** the backend binds `127.0.0.1` by default (`NOUS_V2_BIND`), requires a bearer token of at least 32 characters, and denies every `/api` route except health by default. Rate limits are bounded per client.
+- **Secrets:** provider and K2 credentials live in the Rust OS credential store or a non-empty environment override, never in plaintext files, database rows, logs, or API responses. Native OS keychain backends are `UNPROVEN` outside the headless-Linux env-only path.
+- **Permissions:** the Tauri/Rust ACP client decides tool permissions: workspace paths auto-allow when enabled, outside-workspace paths are denied, and sensitive or pathless requests ask the operator (60 s timeout, then cancel). Nous core and MCP never enforce host permissions.
+- **Durable data:** no raw prompts, transcripts, stdout/stderr, source bodies, or secrets in PostgreSQL, memory, or Git; lifecycle event payloads are capped at 10 KiB.
+- **Scanning:** `npm run security:audit` scans tracked text, dotfiles, and Rust/TOML sources for secret patterns. Never commit `.env`.
+- **Disclosure policy:** the repository has no `SECURITY.md` yet.
+
 ## Documentation
 
 | Document | Purpose |
 |---|---|
 | [`docs/README.md`](docs/README.md) | Documentation index |
+| [`docs/STATUS.md`](docs/STATUS.md) | Detailed checkpoint/SHA status log and delivery-wave record |
 | [`docs/product/NOUS_LIVING_PRD.md`](docs/product/NOUS_LIVING_PRD.md) | Product intent, boundaries, and success measures |
 | [`docs/product/NOUS_DEFINITION_OF_DONE.md`](docs/product/NOUS_DEFINITION_OF_DONE.md) | Acceptance contract and evidence ladder |
 | [`docs/plans/NOUS_MASTER_PLAN.md`](docs/plans/NOUS_MASTER_PLAN.md) | Authoritative implementation sequence and lane status |
@@ -410,7 +458,10 @@ Nous currently remains one local product. After stability, a possible open-core/
 | [`docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md) | Typed knowledge identity, freshness, and decision authority |
 | [`docs/architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md`](docs/architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md) | Deterministic context compiler and compiled-context cache |
 | [`docs/mcp/MCP_LAYER_FOLDERS.md`](docs/mcp/MCP_LAYER_FOLDERS.md) | Agent-owned workspace folder layout |
-| [`docs/plans/contracts/`](docs/plans/contracts/) | Versioned host, lifecycle, and artifact contracts |
+| [`docs/plans/contracts/`](docs/plans/contracts/) | Versioned host, lifecycle, and artifact contracts, including the ACP desk vs. host-control ADR |
+| [`docs/carbon-plan/`](docs/carbon-plan/PLAN.md) | The Carbon work-package plan (WP-01..WP-18), schedule, and owner decisions in `inputs/` |
+| [`docs/plans/archive/`](docs/plans/archive/NOUS_MASTER_PLAN_HISTORY_2026.md) | Read-only 2026 execution history |
+| [`docs/t3-comparison.md`](docs/t3-comparison.md) | Comparison notes against t3code |
 | [`scripts/acceptance/README.md`](scripts/acceptance/README.md) | Guarded disposable PostgreSQL acceptance |
 | [`AGENTS.md`](AGENTS.md) | Product, authority, data-safety, workspace, and delivery governance |
 | [`SUBAGENTS.md`](SUBAGENTS.md) | Coordinator/subagent dispatch, review, fan-in, checkpoint, and documentation protocol |

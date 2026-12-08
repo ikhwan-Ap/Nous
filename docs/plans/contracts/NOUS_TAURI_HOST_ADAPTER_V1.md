@@ -369,6 +369,15 @@ V1 admission is wired; V2 context refuses `context_incomplete`, resume refuses
 `resume_unavailable`, and the pane identity binder remains open. The socket
 fixture uses a stub resolver, not production PostgreSQL.
 
+Later on `main` (through `1e5e610`): the pane binds the server-admitted execution
+(see "Which execution a pane may address" above), and a `schemaVersion` `2` start
+is admitted on `/api/host-control/admission/start` when the active project root is
+resolved, with the CLI's `SessionStart` hook collecting the task context from
+`GET /api/host-control/start-context`. The Rust host polls start readiness and
+promotes the launch with `startup_ready`. Still open on the PTY path: resume
+(`/admission/resume` returns `resume_unavailable`), live Claude CLI PTY
+consumed-byte proof, process-tree crash-recovery proof, and expansion delivery.
+
 On Windows with installed rustup/Cargo and WebView2, run from the primary checkout:
 
 ```powershell
@@ -413,7 +422,7 @@ Applies only to the ACP client (`grok-build`, `cursor-agent`, `agy`); `claude-co
 | Target outside the root (including any outside-workspace sensitive file), a `..` escape, a symlink/junction leaving the root, a UNC/other-drive path, or a Windows short-name alias escaping the root | deny (permanently non-overridable `outside_workspace` / `path_escape`) |
 | In-workspace sensitive files (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credentials*`, `.git/hooks/*`, `.git/config`, `.npmrc`, `.pypirc`, `.netrc`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`) | never auto-allowed (`OQ-3` final + `US-05p` `SEC-07`: interactive `AskUser` with `60s` timeout -> `cancelled`; outside-workspace sensitive files remain permanently `Denied`) |
 | Target cannot be resolved to a path (for example an opaque/pathless shell command such as `cat .env`) | ask the user via non-blocking interactive `permission_pending` (`Decision 5`; `60s` timeout -> `cancelled`) |
-| Harness flag or mode that suppresses permission requests (such as `--always-approve`) | forbidden (`Decision 6`); policy is not in force if suppressed (`grok-build` / `WP-05` stays acceptance held — **`mock-proven only`**, live approval parity **`UNPROVEN`** — with bounded `20s` tool-turn watchdog `"grok_not_honoring_permissions"` while `grok` 1.0.104 is unsigned and deferred; per `OQ-7`, `docs/carbon-plan/inputs/adit-grok-deferral.md` is a deferral and not a waiver) |
+| Harness flag or mode that suppresses permission requests (such as `--always-approve`) | forbidden (`Decision 6`); policy is not in force if suppressed (`grok-build` / `WP-05` was acceptance held until Adit's 2026-12-08 waiver — **`mock-proven only`**, live approval parity **`UNPROVEN`** — with bounded `20s` tool-turn watchdog `"grok_not_honoring_permissions"` while `grok` 1.0.104 is unsigned and deferred; per `OQ-7`, `docs/carbon-plan/inputs/adit-grok-deferral.md` was a deferral and not a waiver) Update 2026-12-08: OQ-7 waived by Adit (mock-only proof accepted; live grok smoke deferred), see [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](../../carbon-plan/inputs/adit-oq7-waiver.md). |
 
 Durable output is a bounded fact only: harness, closed `toolKind`, `decision` (`allowed`\|`denied`), closed `reasonCode` (`inside_workspace`, `outside_workspace`, `path_escape`, `unresolved_target`, `sensitive_file`, `thread_allow_granted`/`used`/`expired`, `permission_timeout`, `workspace_auto_allow_changed`), optional `activeSource` kind enum (`env`\|`keychain`\|`cli_login`\|`none`) on session/fallback facts, and an `observationId` carried by `acp_activity/v1`. Paths, commands, tool titles, `rawInput`, `optionId`, message text, and secret values stay in the local operator window and are never persisted to PostgreSQL.
 
