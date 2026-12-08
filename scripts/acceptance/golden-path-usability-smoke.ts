@@ -40,15 +40,13 @@
  * OQ-7 gate: NEVER spawns live `grok` or live `agy`. Stops short of WP-05/US-09
  * final acceptance (owner must confirm live grok smoke or OQ-7 waiver).
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   mkdtempSync,
   readdirSync,
-  readFileSync,
   rmSync,
   statSync,
 } from 'node:fs';
@@ -61,7 +59,8 @@ import { ACCEPTANCE_URL_EXAMPLE } from './guard.js';
 import { pgBinDir } from './local-pg.js';
 import { verifyAppliedSchema } from './applied-schema.js';
 import { orderMigrations } from './run-acceptance.js';
-import { countPayloadLeaks, leakedPids, listProcessCommands, redactCargoTail, type ProcessRow } from './cursor-acp-real-turn-smoke.js';
+import { countPayloadLeaks, redactCargoTail, type ProcessRow } from './cursor-acp-real-turn-smoke.js';
+import { runWebkitGuiSmoke, type WebkitSmokeRunResult } from './webkit-smoke.js';
 import {
   checkDistFreshness,
   createDesktopLogger,
@@ -70,7 +69,6 @@ import {
   MIGRATIONS_TABLE,
   runDesktopMigrations,
   spawnManagedProcess,
-  stopChildProcessTree,
   waitForHttpHealth,
   type ManagedProcessHandle,
 } from '../nous-desktop.js';
@@ -362,12 +360,6 @@ async function getFreeLoopbackPort(): Promise<number> {
   });
 }
 
-function whichBinary(name: string): string | null {
-  const res = spawnSync('which', [name], { encoding: 'utf8' });
-  const out = (res.stdout ?? '').trim();
-  return res.status === 0 && out ? out : null;
-}
-
 function runLocalPg(command: 'start' | 'stop', pgDataDir: string): void {
   const res = spawnSync(
     process.execPath,
@@ -389,100 +381,13 @@ async function runXvfbHostSmoke(opts: {
   binaryPath: string;
   localAppData: string;
   serverPort: number;
-}): Promise<{ spawnedPid: number; survivingHostPids: number; survivingHarnessPids: number }> {
-  if (process.platform !== 'linux') {
-    throw new Error(`xvfb-run nous-host smoke requires linux, got ${process.platform}`);
-  }
-  const xvfbBin = whichBinary('xvfb-run');
-  if (!xvfbBin) {
-    throw new Error('xvfb-run is missing on PATH (required for A.3 step 4 window reap check)');
-  }
-
-  const xvfbHome = mkdtempSync(join(tmpdir(), 'nous-golden-xvfb-home-'));
-  const xvfbCwd = mkdtempSync(join(tmpdir(), 'nous-golden-xvfb-cwd-'));
-  const beforeHost = nousHostPids(listProcessCommands());
-  const beforeHarness = mockHarnessPids(listProcessCommands());
-
-  const child = spawn(xvfbBin, ['-a', opts.binaryPath], {
-    cwd: REPO_ROOT,
-    detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      HOME: xvfbHome,
-      LOCALAPPDATA: opts.localAppData,
-      NOUS_HARNESS: 'cursor-agent',
-      NOUS_HARNESS_CWD: xvfbCwd,
-    },
+}): Promise<WebkitSmokeRunResult> {
+  return runWebkitGuiSmoke({
+    binaryPath: opts.binaryPath,
+    localAppData: opts.localAppData,
+    serverPort: opts.serverPort,
+    requireWorkspace: true,
   });
-
-  let stderrBuf = '';
-  child.stderr?.on('data', (chunk: Buffer) => {
-    if (stderrBuf.length < 4096) stderrBuf += chunk.toString('utf8');
-  });
-
-  try {
-    // Wait up to 10s for the owned nous-host process to appear.
-    let spawnedPid: number | null = null;
-    const appearDeadline = Date.now() + 10_000;
-    while (Date.now() < appearDeadline) {
-      if (child.exitCode !== null) {
-        throw new Error(`xvfb-run nous-host exited early (code=${child.exitCode}): ${stderrBuf.trim()}`);
-      }
-      const newHosts = leakedPids(beforeHost, nousHostPids(listProcessCommands()));
-      if (newHosts.length > 0) {
-        spawnedPid = newHosts[0]!;
-        break;
-      }
-      await delay(100);
-    }
-    if (spawnedPid === null) {
-      throw new Error(`nous-host process did not appear under xvfb-run within 10s: ${stderrBuf.trim()}`);
-    }
-
-    // Confirm alive briefly while server /api/health remains 200.
-    await delay(1_500);
-    const health = await fetch(`http://127.0.0.1:${opts.serverPort}/api/health`);
-    if (health.status !== 200) {
-      throw new Error(`server /api/health returned ${health.status} while nous-host running`);
-    }
-
-    // Send SIGTERM directly to nous-host, then ensure xvfb-run group tears down.
-    try {
-      process.kill(spawnedPid, 'SIGTERM');
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ESRCH') throw err;
-    }
-
-    const exitDeadline = Date.now() + 10_000;
-    while (Date.now() < exitDeadline) {
-      const stillAlive = leakedPids(beforeHost, nousHostPids(listProcessCommands()));
-      if (stillAlive.length === 0) break;
-      await delay(100);
-    }
-
-    await stopChildProcessTree(child, { graceMs: 5_000 });
-    await delay(250);
-
-    const survivingHost = leakedPids(beforeHost, nousHostPids(listProcessCommands()));
-    const survivingHarness = leakedPids(beforeHarness, mockHarnessPids(listProcessCommands()));
-    if (survivingHost.length !== 0) {
-      throw new Error(`surviving nous-host PIDs after SIGTERM: ${survivingHost.join(', ')}`);
-    }
-    if (survivingHarness.length !== 0) {
-      throw new Error(`surviving harness child PIDs after SIGTERM: ${survivingHarness.join(', ')}`);
-    }
-
-    return {
-      spawnedPid,
-      survivingHostPids: survivingHost.length,
-      survivingHarnessPids: survivingHarness.length,
-    };
-  } finally {
-    await stopChildProcessTree(child, { graceMs: 3_000 }).catch(() => undefined);
-    rmSync(xvfbHome, { recursive: true, force: true });
-    rmSync(xvfbCwd, { recursive: true, force: true });
-  }
 }
 
 export async function runGoldenPathSmoke(opts: { confirmLiveCursor?: boolean } = {}): Promise<number> {
@@ -763,12 +668,22 @@ export async function runGoldenPathSmoke(opts: { confirmLiveCursor?: boolean } =
       env: hostBuildEnv,
       log,
     });
-    log.info('host', `running xvfb-run nous-host SIGTERM reap check (${hostBin.binaryPath})`);
+    log.info('host', `running xvfb-run nous-host WebKit GUI mount + SIGTERM reap check (${hostBin.binaryPath})`);
     const xvfbResult = await runXvfbHostSmoke({
       binaryPath: hostBin.binaryPath,
       localAppData: liveAppData,
       serverPort: livePort,
     });
+    if (xvfbResult.status === 'skipped') {
+      log.info('host', xvfbResult.message);
+    } else {
+      log.info(
+        'host',
+        `WebKit GUI smoke passed: #root children=${xvfbResult.probe.rootChildren}, `
+        + `prototypeFrozen=${xvfbResult.probe.prototypeFrozen}, jsErrors=${xvfbResult.probe.errorCount}, `
+        + `workspaceReady=${xvfbResult.probe.workspaceReady}, agentDesk=${xvfbResult.probe.agentDeskMounted}`,
+      );
+    }
 
     // Optional explicit live cursor opt-in (NEVER invoked in automated default runs).
     let liveCursorOptIn: 'skipped_default_mock' | 'passed' = 'skipped_default_mock';

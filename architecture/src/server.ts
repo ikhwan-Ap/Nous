@@ -34,6 +34,7 @@ import { requestGraphifyRebuild, resolveRegisteredProjectIdOrThrow } from './lib
 import { readLifecycleOverview } from './lib/lifecycle/overview.js';
 import { readLifecycleDecisions } from './lib/lifecycle/decision-ledger-read.js';
 import { readRecentWork } from './lib/lifecycle/recent-work.js';
+import { readKnowledgeK3Overview } from './lib/knowledge/k3-overview-read.js';
 import { appendNousEvent, ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger, withNousEventClient } from './lib/events/index.js';
 import { ensureBrowserSelectionsTable, cleanupOldSelections } from './lib/browser/index.js';
 import { ensureBrowserTasksTable, reconcileStaleLocks } from './lib/browser-tasks/index.js';
@@ -287,6 +288,7 @@ const routeHandlers: readonly RouteHandler[] = [
     readOverview: (input) => readLifecycleOverview(input, { databaseUrl: env.NOUS_DATABASE_URL }),
     readRecentWork: (input) => readRecentWork(input, { databaseUrl: env.NOUS_DATABASE_URL }),
     readDecisions: (input) => readLifecycleDecisions(input, { databaseUrl: env.NOUS_DATABASE_URL }),
+    readKnowledgeOverview: (input) => readKnowledgeK3Overview(input, { databaseUrl: env.NOUS_DATABASE_URL }),
   }),
   (req, res, { requestSession, requestProject }) => routeHostControlDispatch(req, res, {
     env,

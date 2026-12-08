@@ -27,6 +27,7 @@ import { LoadingSkeleton } from '@/components/shared/LoadingSkeleton';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { KnowledgeOverviewCard } from './KnowledgeOverviewCard';
 import {
   DASH,
   EVIDENCE_VIEWS,
@@ -102,6 +103,7 @@ export function ArtifactsPage() {
   const [filterType, setFilterType] = useState(ALL);
   const [filterState, setFilterState] = useState(ALL);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
   // Which projection of the SAME fetched rows is on screen. Switching a view
   // never refetches: all three must agree about what evidence exists.
   const [view, setView] = useState<EvidenceViewKey>('ledger');
@@ -299,7 +301,14 @@ export function ArtifactsPage() {
                 </SelectContent>
               </Select>
             </div>
-            <Button variant="outline" size="sm" onClick={loadArtifacts}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setReloadSeq((n) => n + 1);
+                void loadArtifacts();
+              }}
+            >
               Reload
             </Button>
             <p className="ml-auto max-w-[26rem] text-[11px] leading-relaxed text-muted-foreground">
@@ -551,6 +560,9 @@ export function ArtifactsPage() {
         </div>
       </Card>
       )}
+
+      {/* K3 read-only knowledge overview (published count + held candidates). */}
+      <KnowledgeOverviewCard activeProject={activeProject} reloadSeq={reloadSeq} />
 
       {/* Capabilities an evidence surface is expected to offer, and the exact
           contract reason each is absent. Declared rather than omitted so an

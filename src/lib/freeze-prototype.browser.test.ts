@@ -164,7 +164,21 @@ function serveDist(): Promise<TestServer> {
                     ? { artifacts: [], count: 0 }
                     : path === '/api/alerts'
                       ? { alerts: [], count: 0 }
-                      : {};
+                      : path === '/api/knowledge/overview'
+                        ? {
+                          state: 'ready',
+                          contractVersion: 'knowledge_k3_overview/v1',
+                          projectSlug: 'nous',
+                          projectId: '00000000-0000-4000-8000-000000000001',
+                          publishedCount: 0,
+                          publishedByTier: { A: 0, B: 0, C: 0 },
+                          heldCount: 0,
+                          discussionRequiredCount: 0,
+                          heldCandidates: [],
+                          limit: 50,
+                          truncated: false,
+                        }
+                        : {};
 
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
