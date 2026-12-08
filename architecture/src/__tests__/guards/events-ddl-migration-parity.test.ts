@@ -230,21 +230,90 @@ function extractIndexedColumnIdentifiers(index: ParsedIndex): string[] {
   return cols;
 }
 
+/**
+ * Exact pre-migration baseline columns owned by `NOUS_EVENTS_SCHEMA_SQL`
+ * (`CREATE TABLE IF NOT EXISTS nous_events`). Every other column on
+ * `nous_events` MUST come from a forward-only SQL migration in
+ * `architecture/db/migrations/*.sql` (10 baseline + 11 migrated = 21 total).
+ */
+const BASELINE_NOUS_EVENTS_COLUMNS: Readonly<Record<string, string>> = {
+  id: 'bigserial primary key',
+  event_type: 'varchar(80) not null',
+  source: 'varchar(80) not null',
+  subject_type: 'varchar(40)',
+  subject_id: 'varchar(160)',
+  task_id: 'text',
+  session_id: 'varchar(160)',
+  payload: 'jsonb not null',
+  created_at: 'timestamptz default now()',
+  consumed_at: 'timestamptz',
+};
+
+/**
+ * Exact pre-migration baseline indexes owned by `NOUS_EVENTS_SCHEMA_SQL`.
+ * Every other index on `nous_events` MUST come from a SQL migration
+ * (4 baseline + 2 migrated = 6 total).
+ */
+const BASELINE_NOUS_EVENTS_INDEXES: Readonly<Record<string, ParsedIndex>> = {
+  idx_events_unconsumed: {
+    name: 'idx_events_unconsumed',
+    unique: false,
+    columns: 'created_at',
+    where: 'consumed_at is null',
+  },
+  idx_events_type_created: {
+    name: 'idx_events_type_created',
+    unique: false,
+    columns: 'event_type, created_at desc',
+    where: null,
+  },
+  idx_events_subject: {
+    name: 'idx_events_subject',
+    unique: false,
+    columns: 'subject_type, subject_id, created_at desc',
+    where: null,
+  },
+  idx_events_task: {
+    name: 'idx_events_task',
+    unique: false,
+    columns: 'task_id, created_at desc',
+    where: 'task_id is not null',
+  },
+};
+
 const SCHEMA_DDL = parseNousEventsDdl(NOUS_EVENTS_SCHEMA_SQL);
 const MIGRATIONS = loadAllMigrationsDdl();
 
-test('DDL parity guard scans all 49 migrations and parses a populated nous_events schema', () => {
+test('DDL parity guard scans all 49 migrations and pins exact baseline plus migrated nous_events shape', () => {
   assert.ok(
     MIGRATIONS.files.length >= 49,
     `expected at least 49 migration files, got ${MIGRATIONS.files.length}`,
   );
-  assert.ok(
-    SCHEMA_DDL.createColumns.size >= 21,
-    `expected >= 21 CREATE TABLE columns in NOUS_EVENTS_SCHEMA_SQL, got ${SCHEMA_DDL.createColumns.size}`,
+  const expectedColumns = [
+    ...Object.keys(BASELINE_NOUS_EVENTS_COLUMNS),
+    ...MIGRATIONS.parsed.addColumns.keys(),
+  ].sort();
+  assert.deepEqual(
+    [...SCHEMA_DDL.createColumns.keys()].sort(),
+    expectedColumns,
+    'CREATE TABLE nous_events columns must equal exact baseline columns union migration ADD COLUMN set',
   );
-  assert.ok(
-    SCHEMA_DDL.addColumns.size >= 11,
-    `expected >= 11 ALTER ADD COLUMN clauses in NOUS_EVENTS_SCHEMA_SQL, got ${SCHEMA_DDL.addColumns.size}`,
+  for (const [col, expectedDef] of Object.entries(BASELINE_NOUS_EVENTS_COLUMNS)) {
+    assert.equal(
+      MIGRATIONS.parsed.addColumns.has(col),
+      false,
+      `baseline column ${col} must not overlap migration ADD COLUMN set`,
+    );
+    assert.equal(
+      SCHEMA_DDL.createColumns.get(col),
+      expectedDef,
+      `baseline column ${col} definition drifted in NOUS_EVENTS_SCHEMA_SQL`,
+    );
+  }
+  assert.equal(
+    SCHEMA_DDL.addColumns.size,
+    MIGRATIONS.parsed.addColumns.size,
+    'ALTER ADD COLUMN count must match migrations exactly',
   );
   assert.ok(
     MIGRATIONS.parsed.addColumns.size >= 11,
@@ -254,10 +323,28 @@ test('DDL parity guard scans all 49 migrations and parses a populated nous_event
     MIGRATIONS.parsed.alterTypes.size >= 3,
     `expected >= 3 ALTER COLUMN TYPE clauses across migrations, got ${MIGRATIONS.parsed.alterTypes.size}`,
   );
-  assert.ok(
-    SCHEMA_DDL.indexes.size >= 6,
-    `expected >= 6 indexes in NOUS_EVENTS_SCHEMA_SQL, got ${SCHEMA_DDL.indexes.size}`,
+
+  const expectedIndexes = [
+    ...Object.keys(BASELINE_NOUS_EVENTS_INDEXES),
+    ...MIGRATIONS.parsed.indexes.keys(),
+  ].sort();
+  assert.deepEqual(
+    [...SCHEMA_DDL.indexes.keys()].sort(),
+    expectedIndexes,
+    'NOUS_EVENTS_SCHEMA_SQL indexes must equal exact baseline indexes union migration index set',
   );
+  for (const [name, expectedIndex] of Object.entries(BASELINE_NOUS_EVENTS_INDEXES)) {
+    assert.equal(
+      MIGRATIONS.parsed.indexes.has(name),
+      false,
+      `baseline index ${name} must not overlap migration index set`,
+    );
+    assert.deepEqual(
+      SCHEMA_DDL.indexes.get(name),
+      expectedIndex,
+      `baseline index ${name} definition drifted in NOUS_EVENTS_SCHEMA_SQL`,
+    );
+  }
   assert.ok(
     MIGRATIONS.parsed.indexes.size >= 2,
     `expected >= 2 nous_events indexes across migrations, got ${MIGRATIONS.parsed.indexes.size}`,
