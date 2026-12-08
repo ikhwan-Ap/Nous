@@ -10,13 +10,15 @@
 //! Strictly an interactive ACP desk harness (never a K2 adapter) and never
 //! spawns interactive login or touches private CLI auth files.
 
+pub(crate) mod policy;
 pub(in crate::acp) mod turn_outcome;
 
-use super::super::protocol::clip;
-use super::super::provider_env::{
+use policy::{
     agy_auth_mode_from_env, apply_agy_third_party_model_policy, badge_agy_third_party_label,
-    is_third_party_agy_model_id, HarnessPolicy,
+    is_third_party_agy_model_id,
 };
+use super::super::protocol::clip;
+use super::super::provider_env::HarnessPolicy;
 use super::super::{parse_session_config_options, ConfigOptionDto, ModelChoice};
 use super::{AuthChoice, HarnessDriver, PostCreateSessionOutcome};
 use crate::settings_store::AuthMode;
@@ -413,7 +415,7 @@ impl HarnessDriver for AgyDriver {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::provider_env::THIRD_PARTY_AGY_BADGE;
+    use super::policy::THIRD_PARTY_AGY_BADGE;
     use super::*;
     use std::path::Path;
 
