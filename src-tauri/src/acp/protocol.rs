@@ -1,5 +1,6 @@
 //! ACP JSON-RPC framing, path normalization, tool classification, and prompt updates.
 
+use super::turn_watchdog::close_accepting_updates_for_rpc_in_rt;
 use super::{AcpRuntime, Message, HOST_STATE_POISONED};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -67,6 +68,7 @@ impl AcpRuntime {
         self.request_inner(None, method, params, timeout)
     }
 
+    #[allow(dead_code)]
     pub(in crate::acp) fn request_for_thread(
         self: &Arc<Self>,
         execution_id: &str,
@@ -184,6 +186,7 @@ impl AcpRuntime {
                 return false;
             };
             if let Some(sender) = rt.pending.remove(&id) {
+                close_accepting_updates_for_rpc_in_rt(&mut rt, id);
                 drop(rt);
                 let _ = sender.send(message);
             }

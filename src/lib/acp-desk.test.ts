@@ -94,6 +94,37 @@ test('auth and a missing binary name the owner action', () => {
   assert.equal(describeHarnessLoginHint('agy'), 'agy acp --login');
 });
 
+test('turn idle timeout and cancel-kill reasons render honest plain sentences', () => {
+  assert.equal(
+    describeAcpRefusal('turn_idle_timeout', 'cursor-agent'),
+    'Cursor stopped responding for 15 minutes; the turn was cancelled.',
+  );
+  assert.equal(
+    describeAcpRefusal('turn_idle_timeout', 'agy'),
+    'Agy stopped responding for 15 minutes; the turn was cancelled.',
+  );
+  assert.equal(
+    describeAcpRefusal('harness_killed_after_cancel', 'cursor-agent'),
+    'Cursor did not finish cancelling and its process was stopped. Send another message to continue.',
+  );
+  assert.equal(
+    describeAcpRefusal('turn_max_duration_exceeded', 'claude-code'),
+    'Claude reached the configured maximum turn duration; the turn was cancelled.',
+  );
+  assert.equal(
+    describeAcpRefusal('harness_timeout', 'grok-build'),
+    'Grok Build timed out before completing the request.',
+  );
+  assert.doesNotMatch(
+    describeAcpRefusal('turn_idle_timeout', 'cursor-agent') ?? '',
+    /did not accept/i,
+  );
+  assert.doesNotMatch(
+    describeAcpRefusal('harness_killed_after_cancel', 'cursor-agent') ?? '',
+    /did not accept/i,
+  );
+});
+
 test('refresh keeps client permissions and snapshot thinking, files, and config', () => {
   let prior: AgentThread[] = applyAcpUpdate([], {
     executionId: 'desktop.exec.keep',

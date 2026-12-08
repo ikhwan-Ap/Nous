@@ -21,9 +21,15 @@ pub mod stderr_ring;
 pub mod thread_index;
 pub(crate) mod fallback;
 pub(crate) mod resume;
+pub mod turn_watchdog;
 pub mod types;
 
 pub use fallback::FALLBACK_REPLAY_CONFIRM_TIMEOUT;
+pub use turn_watchdog::{
+    SystemTurnClock, TurnClock, TurnWatchdogConfig, DEFAULT_CANCEL_WAIT_TIMEOUT,
+    DEFAULT_TURN_IDLE_TIMEOUT, DEFAULT_WATCHDOG_POLL_INTERVAL, REASON_HARNESS_KILLED_AFTER_CANCEL,
+    REASON_TURN_IDLE_TIMEOUT, REASON_TURN_MAX_DURATION_EXCEEDED,
+};
 pub use resume::{
     contains_reserved_host_context_delimiter, is_continuity_handoff_echo,
     CONTINUITY_HANDOFF_FOOTER, CONTINUITY_HANDOFF_HEADER, MAX_CONTINUITY_HANDOFF_BYTES,
@@ -44,6 +50,11 @@ pub(in crate::acp) use types::{
     Thread, ThreadFallbackState, TranscriptHold,
 };
 use fallback::FallbackAttemptOutcome;
+use turn_watchdog::{
+    allow_and_touch_session_update, begin_prompt_turn_in_rt, is_terminal_tool_status,
+    merge_tool_call_update, should_reject_permission_for_inactive_turn, touch_turn_activity_in_rt,
+    ActiveTurnGuard, PromptOutcome, ThreadTurnState,
+};
 
 use crate::endpoint::LocalAdmissionAuthority;
 #[cfg(test)]
@@ -71,8 +82,7 @@ use permissions::{
     ThreadGrantMap, PERMISSION_PROMPT_TIMEOUT,
 };
 use protocol::{
-    classify_tool_category, clip, extract_message_id, push_message, push_message_with_id,
-    relative_location, tool_diff, tool_sha, tool_target, TEXT_LIMIT,
+    clip, extract_message_id, push_message, push_message_with_id, relative_location, TEXT_LIMIT,
 };
 use provider_env::{
     build_harness_spawn_spec, is_third_party_agy_model_id, resolve_provider_credential,
@@ -331,6 +341,9 @@ pub(in crate::acp) struct RuntimeState {
     pub(in crate::acp) next_watchdog_token: u64,
     pub(in crate::acp) grok_watchdog_timeout: Duration,
     pub(in crate::acp) k5_context_timeout: Duration,
+    pub(in crate::acp) turn_states: HashMap<String, ThreadTurnState>,
+    pub(in crate::acp) turn_watchdog_config: TurnWatchdogConfig,
+    pub(in crate::acp) turn_clock: Arc<dyn TurnClock>,
     #[cfg(test)]
     pub(in crate::acp) session_load_timeout: Duration,
 }
@@ -390,6 +403,8 @@ pub(in crate::acp) struct Shared {
     pub(in crate::acp) signed_in_overrides_for_test: Mutex<HashMap<String, Option<bool>>>,
     #[cfg(test)]
     pub(in crate::acp) max_stdout_buf_cap_for_test: AtomicUsize,
+    #[cfg(test)]
+    pub(in crate::acp) before_prompt_write_hook_for_test: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Shared {
@@ -587,6 +602,9 @@ impl AcpRuntime {
                     next_watchdog_token: 1,
                     grok_watchdog_timeout: Duration::from_secs(GROK_PERMISSION_WATCHDOG_SECS),
                     k5_context_timeout: K5_START_CONTEXT_TIMEOUT,
+                    turn_states: HashMap::new(),
+                    turn_watchdog_config: TurnWatchdogConfig::from_env(),
+                    turn_clock: Arc::new(SystemTurnClock::new()),
                     #[cfg(test)]
                     session_load_timeout: Duration::ZERO,
                 }),
@@ -617,6 +635,8 @@ impl AcpRuntime {
                 signed_in_overrides_for_test: Mutex::new(HashMap::new()),
                 #[cfg(test)]
                 max_stdout_buf_cap_for_test: AtomicUsize::new(0),
+                #[cfg(test)]
+                before_prompt_write_hook_for_test: Mutex::new(None),
             },
         })
     }
@@ -1174,6 +1194,7 @@ impl AcpRuntime {
         };
         let execution_id = entry.execution_id.clone();
         let harness = entry.harness.clone();
+        self.touch_turn_activity(&execution_id);
         let _ = entry.sender.send(resolution);
         AcpReply::success(Some(execution_id), &harness, status)
     }
@@ -1511,28 +1532,36 @@ impl AcpRuntime {
         }
         let user_text = text.trim();
         let (
-            acp_session_id,
+            mut acp_session_id,
             mut thread_harness,
             is_first_prompt,
             continuity_handoff,
             session_token,
             k5_timeout,
+            needs_recovery,
         ) = {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
             };
             let session_token = rt.meta.session_token.clone();
             let k5_timeout = rt.k5_context_timeout;
-            let Some(thread) = rt
+            let Some(thread_idx) = rt
                 .threads
-                .iter_mut()
-                .find(|thread| thread.execution_id == execution_id)
+                .iter()
+                .position(|thread| thread.execution_id == execution_id)
             else {
                 return AcpReply::failure("unknown_thread");
             };
-            if thread.status == "running" || thread.loading_session {
+            if rt.threads[thread_idx].status == "running"
+                || rt.threads[thread_idx].loading_session
+                || rt
+                    .turn_states
+                    .get(execution_id)
+                    .is_some_and(|ts| ts.active.is_some())
+            {
                 return AcpReply::failure("busy");
             }
+            let thread = &mut rt.threads[thread_idx];
             let first = !thread.first_prompt_dispatched;
             thread.first_prompt_dispatched = true;
             let handoff = if first {
@@ -1550,15 +1579,20 @@ impl AcpRuntime {
                 thread.title = title;
             }
             push_message(&mut thread.messages, "user", user_text);
+            let sid = thread.acp_session_id.clone();
+            let harness = thread.harness.clone();
+            let needs_recovery = begin_prompt_turn_in_rt(&mut rt, execution_id);
             (
-                thread.acp_session_id.clone(),
-                thread.harness.clone(),
+                sid,
+                harness,
                 first,
                 handoff,
                 session_token,
                 k5_timeout,
+                needs_recovery,
             )
         };
+        let mut turn_guard = ActiveTurnGuard::new(self, execution_id);
         self.emit(json!({
             "executionId": execution_id,
             "kind": "message",
@@ -1566,6 +1600,13 @@ impl AcpRuntime {
             "text": user_text,
             "status": "running",
         }));
+        let mut recovery_error: Option<String> = None;
+        if needs_recovery && !self.has_pre_write_user_cancel(execution_id) {
+            match self.recover_session_after_kill(execution_id, &thread_harness, &acp_session_id) {
+                Ok(recovered_sid) => acp_session_id = recovered_sid,
+                Err(err) => recovery_error = Some(err),
+            }
+        }
         let mut prompt_blocks = Vec::with_capacity(3);
         let mut current_k5_block: Option<String> = None;
         if is_first_prompt {
@@ -1612,28 +1653,30 @@ impl AcpRuntime {
                 .and_then(|s| s.last_k5_context_block.clone());
         }
         prompt_blocks.push(json!({ "type": "text", "text": user_text }));
-        let mut result = self
-            .request_for_thread(
-                execution_id,
-                "session/prompt",
-                json!({
-                    "sessionId": acp_session_id,
-                    "prompt": prompt_blocks,
-                }),
-                Duration::from_secs(600),
-            )
-            .map_err(|err| {
-                if err == HOST_STATE_POISONED {
-                    return err;
+        let prompt_outcome = if self.has_pre_write_user_cancel(execution_id) {
+            PromptOutcome::UserCancelled
+        } else if let Some(err) = recovery_error {
+            if err == HOST_STATE_POISONED {
+                PromptOutcome::Poisoned
+            } else {
+                PromptOutcome::RpcError(err)
+            }
+        } else {
+            self.run_prompt_with_watchdog(execution_id, &acp_session_id, prompt_blocks)
+        };
+        let mut is_user_stop = prompt_outcome.is_user_stop();
+        let mut result = prompt_outcome.into_result().map_err(|err| {
+            if err == HOST_STATE_POISONED {
+                return err;
+            }
+            match self.shared.lock_runtime() {
+                Ok(rt) if rt.meta.reason.as_deref() == Some("protocol_frame_too_large") => {
+                    "protocol_frame_too_large".to_string()
                 }
-                match self.shared.lock_runtime() {
-                    Ok(rt) if rt.meta.reason.as_deref() == Some("protocol_frame_too_large") => {
-                        "protocol_frame_too_large".to_string()
-                    }
-                    Ok(_) => err,
-                    Err(reason) => reason.to_string(),
-                }
-            });
+                Ok(_) => err,
+                Err(reason) => reason.to_string(),
+            }
+        });
         self.disarm_grok_watchdog(execution_id);
         if matches!(&result, Err(reason) if reason == HOST_STATE_POISONED)
             || self.shared.is_poisoned()
@@ -1657,185 +1700,77 @@ impl AcpRuntime {
         if already_tripped
             || matches!(&result, Err(reason) if reason == "grok_not_honoring_permissions")
         {
-            {
-                let Ok(mut rt) = self.shared.lock_runtime() else {
-                    return AcpReply::failure(HOST_STATE_POISONED);
-                };
-                if let Some(thread) = rt
-                    .threads
-                    .iter_mut()
-                    .find(|thread| thread.execution_id == execution_id)
-                {
-                    thread.status = "interrupted".into();
-                }
-            }
+            turn_guard.disarm();
+            let reply = self.finalize_early_turn_exit(
+                execution_id,
+                "interrupted",
+                AcpReply::failure("grok_not_honoring_permissions"),
+            );
             self.persist_thread_index_row(execution_id);
-            return AcpReply::failure("grok_not_honoring_permissions");
+            return reply;
         }
 
         // Guarded 1-hop ACP desk auto-fallback (`OQ-1`, `OQ-2`, `OQ-4`, `OQ-7` / v2.4 `H4`).
-        if let Err(ref err_reason) = result {
-            match self.try_auto_fallback_turn(
-                execution_id,
-                &thread_harness,
-                err_reason,
-                user_text,
-                current_k5_block.as_deref(),
-                continuity_handoff.as_deref(),
-            ) {
-                FallbackAttemptOutcome::NotEligible => {}
-                FallbackAttemptOutcome::CancelledConsentRequired => {
-                    return AcpReply::failure("consent_required");
-                }
-                FallbackAttemptOutcome::Poisoned => {
-                    return AcpReply::failure(HOST_STATE_POISONED);
-                }
-                FallbackAttemptOutcome::Replayed {
-                    to_harness,
-                    result: replay_result,
-                } => {
-                    thread_harness = to_harness;
-                    result = replay_result;
-                    if matches!(&result, Err(reason) if reason == HOST_STATE_POISONED)
-                        || self.shared.is_poisoned()
-                    {
+        // A user Stop is never eligible for auto-fallback.
+        if !is_user_stop {
+            if let Err(ref err_reason) = result {
+                match self.try_auto_fallback_turn(
+                    execution_id,
+                    &thread_harness,
+                    err_reason,
+                    user_text,
+                    current_k5_block.as_deref(),
+                    continuity_handoff.as_deref(),
+                ) {
+                    FallbackAttemptOutcome::NotEligible => {}
+                    FallbackAttemptOutcome::CancelledConsentRequired => {
+                        turn_guard.disarm();
+                        return self.finalize_early_turn_exit(
+                            execution_id,
+                            "interrupted",
+                            AcpReply::failure("consent_required"),
+                        );
+                    }
+                    FallbackAttemptOutcome::Poisoned => {
                         return AcpReply::failure(HOST_STATE_POISONED);
                     }
-                    let Ok(mut rt) = self.shared.lock_runtime() else {
-                        return AcpReply::failure(HOST_STATE_POISONED);
-                    };
-                    pending_stop = rt
-                        .threads
-                        .iter_mut()
-                        .find(|t| t.execution_id == execution_id)
-                        .and_then(|t| t.pending_stop_reason.take());
+                    FallbackAttemptOutcome::Replayed {
+                        to_harness,
+                        outcome: replay_outcome,
+                    } => {
+                        thread_harness = to_harness;
+                        is_user_stop = replay_outcome.is_user_stop();
+                        result = replay_outcome.into_result();
+                        if matches!(&result, Err(reason) if reason == HOST_STATE_POISONED)
+                            || self.shared.is_poisoned()
+                        {
+                            return AcpReply::failure(HOST_STATE_POISONED);
+                        }
+                        let Ok(mut rt) = self.shared.lock_runtime() else {
+                            return AcpReply::failure(HOST_STATE_POISONED);
+                        };
+                        pending_stop = rt
+                            .threads
+                            .iter_mut()
+                            .find(|t| t.execution_id == execution_id)
+                            .and_then(|t| t.pending_stop_reason.take());
+                    }
                 }
             }
         }
 
-        let (status, outcome, activity) = match &result {
-            Ok(value) => {
-                let stop = value
-                    .get("stopReason")
-                    .and_then(|item| item.as_str())
-                    .or(pending_stop.as_deref())
-                    .unwrap_or("end_turn");
-                if stop == "cancelled" {
-                    ("interrupted", "cancelled", "turn_cancelled")
-                } else {
-                    ("waiting", "succeeded", "turn_completed")
-                }
-            }
-            Err(_) => ("done", "failed", "turn_completed"),
-        };
-        let bytes = {
-            let Ok(mut rt) = self.shared.lock_runtime() else {
-                return AcpReply::failure(HOST_STATE_POISONED);
-            };
-            if matches!(&result, Err(reason) if reason == "auth_required")
-                && rt.meta.harness == thread_harness
-            {
-                rt.meta.reason = Some("auth_required".into());
-            } else if result.is_ok()
-                && rt.meta.harness == thread_harness
-                && rt.meta.reason.as_deref() == Some("auth_required")
-            {
-                rt.meta.reason = None;
-            }
-            if let Some(thread) = rt
-                .threads
-                .iter_mut()
-                .find(|thread| thread.execution_id == execution_id)
-            {
-                thread.status = status.into();
-                if thread.thinking_active {
-                    if let Some(started) = thread.thinking_started_at.take() {
-                        thread.thinking_ms = thread
-                            .thinking_ms
-                            .saturating_add(started.elapsed().as_millis() as u64);
-                    }
-                    thread.thinking_active = false;
-                }
-                thread.agent_bytes
-            } else {
-                0
-            }
-        };
-        self.persist_thread_index_row(execution_id);
-        self.record(
+        turn_guard.disarm();
+        self.finalize_prompt_turn(
             execution_id,
-            activity,
-            json!({
-                "label": if activity == "turn_cancelled" { "Turn cancelled" } else { "Agent reply" },
-                "status": if status == "waiting" { "completed" } else { status },
-                "outcome": outcome,
-                "byteCount": bytes,
-                "harness": thread_harness,
-            }),
-        );
-        self.emit(json!({
-            "executionId": execution_id,
-            "kind": "status",
-            "status": status,
-        }));
-        match result {
-            Ok(_) => AcpReply::success(Some(execution_id.to_string()), &thread_harness, status),
-            Err(reason) => AcpReply::failure(&reason),
-        }
+            &thread_harness,
+            &result,
+            pending_stop.as_deref(),
+            is_user_stop,
+        )
     }
 
     pub fn interrupt(self: &Arc<Self>, execution_id: &str) -> AcpReply {
-        if self.shared.is_poisoned() {
-            return AcpReply::failure(HOST_STATE_POISONED);
-        }
-        let (acp_session_id, thread_harness) = {
-            let Ok(rt) = self.shared.lock_runtime() else {
-                return AcpReply::failure(HOST_STATE_POISONED);
-            };
-            match rt
-                .threads
-                .iter()
-                .find(|thread| thread.execution_id == execution_id)
-            {
-                Some(thread) => (thread.acp_session_id.clone(), thread.harness.clone()),
-                None => return AcpReply::failure("unknown_thread"),
-            }
-        };
-        self.disarm_grok_watchdog(execution_id);
-        self.clear_thread_grants_and_pending(execution_id);
-        if let Err(reason) = self.notify("session/cancel", json!({ "sessionId": acp_session_id })) {
-            return AcpReply::failure(reason);
-        }
-        {
-            let Ok(mut rt) = self.shared.lock_runtime() else {
-                return AcpReply::failure(HOST_STATE_POISONED);
-            };
-            if let Some(thread) = rt
-                .threads
-                .iter_mut()
-                .find(|thread| thread.execution_id == execution_id)
-            {
-                thread.status = "interrupted".into();
-                if thread.thinking_active {
-                    if let Some(started) = thread.thinking_started_at.take() {
-                        thread.thinking_ms = thread
-                            .thinking_ms
-                            .saturating_add(started.elapsed().as_millis() as u64);
-                    }
-                    thread.thinking_active = false;
-                }
-            }
-        }
-        self.emit(json!({
-            "executionId": execution_id,
-            "kind": "status",
-            "status": "interrupted",
-        }));
-        AcpReply::success(
-            Some(execution_id.to_string()),
-            &thread_harness,
-            "interrupted",
-        )
+        self.interrupt_turn(execution_id)
     }
 
     /// Stop an already-ready child when its effective spawn configuration
@@ -2152,6 +2087,7 @@ impl AcpRuntime {
             }
             rt.meta.ready = false;
             rt.meta.reason = Some("harness_exited".into());
+            rt.pending.clear();
         });
         let init = self
             .request(
@@ -2763,7 +2699,13 @@ impl AcpRuntime {
                 .find(|thread| thread.acp_session_id == session_id)
                 .map(|thread| (thread.execution_id.clone(), thread.harness.clone()));
             if let Some((ref exec_id, _)) = found {
+                if should_reject_permission_for_inactive_turn(&rt, exec_id) {
+                    drop(rt);
+                    cancel_reply();
+                    return;
+                }
                 rt.grok_watchdogs.remove(exec_id);
+                touch_turn_activity_in_rt(&mut rt, exec_id);
             }
             found.map(|(exec_id, harness)| (exec_id, harness, rt.meta.cwd.clone(), rt.generation))
         };
@@ -2943,6 +2885,7 @@ impl AcpRuntime {
             return;
         }
         drop(rt);
+        self.touch_turn_activity(&execution_id);
         match resolution {
             PermissionResolution::Resolved {
                 outcome_json,
@@ -3306,6 +3249,7 @@ impl AcpRuntime {
             if let Some(entry) = rt.grok_watchdogs.get_mut(&exec_id) {
                 entry.last_activity_at = Instant::now();
             }
+            touch_turn_activity_in_rt(&mut rt, &exec_id);
             (exec_id, status)
         };
         self.emit(json!({
@@ -3429,6 +3373,7 @@ impl AcpRuntime {
                 if let Some(entry) = rt.grok_watchdogs.get_mut(&id) {
                     entry.last_activity_at = Instant::now();
                 }
+                touch_turn_activity_in_rt(&mut rt, &id);
             }
             for id in disarm_ids {
                 rt.grok_watchdogs.remove(&id);
@@ -3448,15 +3393,20 @@ impl AcpRuntime {
             return;
         };
         let cwd = rt.meta.cwd.clone();
-        let Some(thread) = rt
+        let Some(thread_idx) = rt
             .threads
-            .iter_mut()
-            .find(|thread| thread.acp_session_id == session_id)
+            .iter()
+            .position(|thread| thread.acp_session_id == session_id)
         else {
             return;
         };
-        let execution_id = thread.execution_id.clone();
-        let thread_harness = thread.harness.clone();
+        let execution_id = rt.threads[thread_idx].execution_id.clone();
+        let thread_harness = rt.threads[thread_idx].harness.clone();
+        let loading_session = rt.threads[thread_idx].loading_session;
+        if !allow_and_touch_session_update(&mut rt, &execution_id, loading_session, kind, update) {
+            return;
+        }
+        let thread = &mut rt.threads[thread_idx];
         let skip_durable_record = driver_named(&thread.harness)
             .map(|driver| {
                 HarnessDriver::is_replay_update(driver, update, thread.loading_session)
@@ -3610,54 +3560,10 @@ impl AcpRuntime {
                     }
                     thread.thinking_active = false;
                 }
-                let id = update
-                    .get("toolCallId")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("tool");
-                let name = update
-                    .get("kind")
-                    .or_else(|| update.get("title"))
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("tool");
-                let category = classify_tool_category(name);
-                let title = update
-                    .get("title")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or(name);
-                let status = update
-                    .get("status")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("running");
-                let target = tool_target(update, &cwd);
-                let diff = tool_diff(update, &cwd);
-                let sha = tool_sha(update);
-                let opened = category == "read";
-                if let Some(existing) = thread.tools.iter_mut().find(|tool| tool.id == id) {
-                    existing.status = status.to_string();
-                    existing.title = clip(title, 80);
-                    if !target.is_empty() {
-                        existing.target = target.clone();
-                    }
-                    if !diff.is_empty() {
-                        existing.diff = diff.clone();
-                    }
-                    if !sha.is_empty() {
-                        existing.sha = sha.clone();
-                    }
-                } else {
-                    thread.tools.push(ToolRow {
-                        id: clip(id, 80),
-                        name: clip(name, 40),
-                        category: category.to_string(),
-                        title: clip(title, 80),
-                        status: status.to_string(),
-                        target: target.clone(),
-                        diff: diff.clone(),
-                        sha: sha.clone(),
-                    });
-                }
+                let merged = merge_tool_call_update(&mut thread.tools, update, &cwd);
+                let opened = merged.category == "read";
                 let path = relative_location(update, &cwd);
-                let file_status = if opened { "opened" } else { status };
+                let file_status = if opened { "opened" } else { merged.status.as_str() };
                 if let Some(path) = path.clone() {
                     if let Some(existing) = thread.files.iter_mut().find(|file| file.path == path) {
                         if existing.status != "opened" {
@@ -3669,65 +3575,63 @@ impl AcpRuntime {
                             status: file_status.to_string(),
                         });
                     }
-                    if category == "read" {
+                    if merged.category == "read" {
                         if !thread.opened_files.iter().any(|file| file.path == path) {
                             thread.opened_files.push(FileRow {
                                 path: path.clone(),
                                 status: "opened".into(),
                             });
                         }
-                    } else if category == "write" {
+                    } else if merged.category == "write" {
                         if let Some(existing) = thread
                             .edited_files
                             .iter_mut()
                             .find(|file| file.path == path)
                         {
-                            existing.status = status.to_string();
+                            existing.status = merged.status.clone();
                         } else {
                             thread.edited_files.push(FileRow {
                                 path: path.clone(),
-                                status: status.to_string(),
+                                status: merged.status.clone(),
                             });
                         }
                     }
                 }
-                let raw_kind_lower = name.trim().to_ascii_lowercase();
-                let mutating_or_exec = matches!(category, "write" | "command")
+                let raw_kind_lower = merged.name.trim().to_ascii_lowercase();
+                let mutating_or_exec = matches!(merged.category.as_str(), "write" | "command")
                     || matches!(
                         raw_kind_lower.as_str(),
                         "create" | "patch" | "replace" | "run" | "exec"
                     );
-                let status_lower = status.trim().to_ascii_lowercase();
-                let terminal_tool_status = matches!(
-                    status_lower.as_str(),
-                    "completed" | "failed" | "declined" | "stopped" | "cancelled"
-                );
+                let terminal_tool_status = is_terminal_tool_status(&merged.status);
                 let any_active_mutating = thread.tools.iter().any(|tool| {
-                    let t_status = tool.status.trim().to_ascii_lowercase();
                     let t_name = tool.name.trim().to_ascii_lowercase();
-                    !matches!(
-                        t_status.as_str(),
-                        "completed" | "failed" | "declined" | "stopped" | "cancelled"
-                    ) && (matches!(tool.category.as_str(), "write" | "command")
-                        || matches!(t_name.as_str(), "create" | "patch" | "replace" | "run" | "exec"))
+                    !is_terminal_tool_status(&tool.status)
+                        && (matches!(tool.category.as_str(), "write" | "command")
+                            || matches!(
+                                t_name.as_str(),
+                                "create" | "patch" | "replace" | "run" | "exec"
+                            ))
                 });
                 let watchdog_tripped = thread.watchdog_tripped;
-                let tool_name = clip(name, 40);
+                let tool_name = merged.name.clone();
                 let file_path = path.clone();
-                let edits_files = category == "write";
+                let edits_files = merged.category == "write";
+                let status = merged.status.clone();
+                let title = merged.title.clone();
                 let payload = json!({
                     "executionId": execution_id,
                     "kind": "tool",
-                    "toolId": id,
-                    "toolName": tool_name,
-                    "toolCategory": category,
-                    "title": clip(title, 80),
-                    "status": status,
-                    "target": target,
+                    "toolId": merged.id,
+                    "toolName": merged.name,
+                    "toolCategory": merged.category,
+                    "title": merged.title,
+                    "status": merged.status,
+                    "target": merged.target,
                     "path": path,
                     "opened": opened,
-                    "diff": diff,
-                    "sha": sha,
+                    "diff": merged.diff,
+                    "sha": merged.sha,
                 });
                 drop(rt);
                 if thread_harness == "grok-build" && !watchdog_tripped {
@@ -3745,7 +3649,7 @@ impl AcpRuntime {
                         &execution_id,
                         "tool_completed",
                         json!({
-                            "label": clip(title, 60),
+                            "label": clip(&title, 60),
                             "toolName": tool_name,
                             "outcome": if status == "completed" { "succeeded" } else { "failed" },
                             "status": "completed",

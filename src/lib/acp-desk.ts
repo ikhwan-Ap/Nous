@@ -1607,6 +1607,14 @@ export function recordedForExecution(
   return entries.filter((entry) => entry.executionId === executionId);
 }
 
+function refusalHarnessLabel(harness: string): string {
+  if (harness === 'cursor-agent') return 'Cursor';
+  if (harness === 'agy') return 'Agy';
+  if (harness === 'claude-code') return 'Claude';
+  if (harness === 'grok-build') return 'Grok Build';
+  return 'The harness';
+}
+
 export function describeAcpRefusal(reason: string | null, harness: string): string | null {
   if (!reason) return null;
   if (reason === 'auth_required' && harness === 'cursor-agent') {
@@ -1658,6 +1666,21 @@ export function describeAcpRefusal(reason: string | null, harness: string): stri
   if (reason === 'resume_unavailable') return 'This harness did not resume the session. You can continue it in another harness instead.';
   if (reason === 'consent_required') return 'Cross-harness replay requires explicit confirmation and was cancelled.';
   if (reason === 'protocol_frame_too_large') return 'The harness returned a response frame that exceeded the safety bound.';
+  if (reason === 'turn_idle_timeout') {
+    return `${refusalHarnessLabel(harness)} stopped responding for 15 minutes; the turn was cancelled.`;
+  }
+  if (reason === 'turn_max_duration_exceeded') {
+    return `${refusalHarnessLabel(harness)} reached the configured maximum turn duration; the turn was cancelled.`;
+  }
+  if (reason === 'harness_killed_after_cancel') {
+    return `${refusalHarnessLabel(harness)} did not finish cancelling and its process was stopped. Send another message to continue.`;
+  }
+  if (reason === 'harness_timeout') {
+    return `${refusalHarnessLabel(harness)} timed out before completing the request.`;
+  }
+  if (reason === 'cancel_pending') {
+    return `${refusalHarnessLabel(harness)} is still cancelling the current turn.`;
+  }
   if (reason === 'harness_refused') return 'The harness refused to open or resume the session.';
   if (reason === 'host_unavailable' || reason === 'not_running') return 'This window cannot reach the desktop host.';
   if (reason === 'busy') return 'This thread is already running.';

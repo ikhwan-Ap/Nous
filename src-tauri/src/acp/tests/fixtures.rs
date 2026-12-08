@@ -120,6 +120,16 @@ function send(obj) {{
 }}
 const rl = readline.createInterface({{ input: process.stdin, crlfDelay: Infinity }});
 let sessionCount = 0;
+let promptCount = 0;
+let activePromptId = null;
+let activePromptSid = null;
+const runCountPath = logPath + '.runs';
+let runNumber = 1;
+try {{
+  runNumber = Number(fs.readFileSync(runCountPath, 'utf8') || '0') + 1;
+}} catch {{}}
+fs.writeFileSync(runCountPath, String(runNumber));
+
 rl.on('line', (line) => {{
   if (!line.trim()) return;
   let msg;
@@ -127,6 +137,8 @@ rl.on('line', (line) => {{
   const method = msg.method;
   if (typeof method === 'string') {{
 fs.appendFileSync(logPath, method + ':' + JSON.stringify(msg.params || {{}}) + '\n');
+  }} else if (msg.id !== undefined && msg.result) {{
+fs.appendFileSync(logPath, 'reply:' + msg.id + ':' + JSON.stringify(msg.result) + '\n');
   }}
   if (method === 'initialize') {{
 send({{ jsonrpc: '2.0', id: msg.id, result: {{ protocolVersion: 1, authMethods: [{{ id: 'cursor_login' }}, {{ id: 'oauth-personal' }}, {{ id: 'cached_token' }}] }} }});
@@ -154,14 +166,88 @@ const opts = mode.startsWith('agy')
 send({{ jsonrpc: '2.0', id: msg.id, result: {{ sessionId: sid, configOptions: opts }} }});
   }} else if (method === 'session/load') {{
 const sid = (msg.params && msg.params.sessionId) || 'loaded-sess';
-send({{ jsonrpc: '2.0', id: msg.id, result: {{ sessionId: sid }} }});
+if (mode === 'ignore_cancel_new_only') {{
+  send({{ jsonrpc: '2.0', id: msg.id, error: {{ code: -32601, message: 'method_not_found' }} }});
+}} else {{
+  send({{ jsonrpc: '2.0', id: msg.id, result: {{ sessionId: sid }} }});
+}}
   }} else if (method === 'session/set_config_option') {{
 send({{ jsonrpc: '2.0', id: msg.id, result: {{}} }});
+  }} else if (method === 'session/cancel') {{
+if (mode === 'idle_honor_cancel' && activePromptId !== null) {{
+  const pid = activePromptId;
+  activePromptId = null;
+  send({{ jsonrpc: '2.0', id: pid, result: {{ stopReason: 'cancelled' }} }});
+}} else if (mode === 'cancel_with_late_leaks' && activePromptId !== null) {{
+  const pid = activePromptId;
+  const sid = activePromptSid;
+  activePromptId = null;
+  send({{ jsonrpc: '2.0', id: pid, result: {{ stopReason: 'cancelled' }} }});
+  // Emit late updates immediately after cancelled response to test isolation.
+  send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'agent_thought_chunk', messageId: 'm1-thought', content: {{ type: 'text', text: ' LATE-THOUGHT-LEAK' }} }} }} }});
+  send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'agent_message_chunk', messageId: 'm1-msg', content: {{ type: 'text', text: 'LATE-MSG-LEAK' }} }} }} }});
+  send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call', toolCallId: 't1-late', kind: 'execute', title: 'Zombie tool', status: 'running' }} }} }});
+}} else if (mode === 'permission_then_cancel' && activePromptId !== null) {{
+  const pid = activePromptId;
+  activePromptId = null;
+  setTimeout(() => {{
+    send({{ jsonrpc: '2.0', id: pid, result: {{ stopReason: 'cancelled' }} }});
+  }}, 60);
+}} else if (mode === 'queued_cancel_honor' && activePromptId !== null) {{
+  const pid = activePromptId;
+  activePromptId = null;
+  send({{ jsonrpc: '2.0', id: pid, result: {{ stopReason: 'cancelled' }} }});
+}}
   }} else if (method === 'session/prompt') {{
+promptCount += 1;
+const sid = (msg.params && msg.params.sessionId) || 'sess';
+activePromptId = msg.id;
+activePromptSid = sid;
 if (mode === 'fail_always') {{
+  activePromptId = null;
   send({{ jsonrpc: '2.0', id: msg.id, error: {{ code: -32001, message: 'rate_limit' }} }});
+}} else if (mode === 'progress_multi_step') {{
+  const steps = [
+    () => send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'agent_thought_chunk', messageId: 'th-1', content: {{ type: 'text', text: 'Thinking step 1...' }} }} }} }}),
+    () => send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call', toolCallId: 'tool-build', kind: 'execute', title: 'Run cargo test', status: 'in_progress' }} }} }}),
+    () => send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call_update', toolCallId: 'tool-build', status: 'completed' }} }} }}),
+    () => send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'plan', entries: [{{ content: 'Verify build', status: 'in_progress' }}] }} }} }}),
+    () => send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'usage_update', used: 1200, size: 10000 }} }} }}),
+    () => send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call', toolCallId: 'tool-still-open', kind: 'read', title: 'Read src/lib.rs', status: 'running' }} }} }}),
+    () => send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'agent_message_chunk', messageId: 'm-ok', content: {{ type: 'text', text: 'Long turn succeeded' }} }} }} }}),
+    () => {{ activePromptId = null; send({{ jsonrpc: '2.0', id: msg.id, result: {{ stopReason: 'end_turn' }} }}); }},
+  ];
+  steps.forEach((fn, idx) => setTimeout(fn, 25 * (idx + 1)));
+}} else if (mode === 'idle_honor_cancel') {{
+  send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call', toolCallId: 'idle-tool-1', kind: 'execute', title: 'Stalled build', status: 'running' }} }} }});
+}} else if (mode === 'ignore_cancel_once' || mode === 'ignore_cancel_new_only') {{
+  if (runNumber === 1) {{
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call', toolCallId: 'hung-tool-1', kind: 'execute', title: 'Wedged tool', status: 'in_progress' }} }} }});
+    // Intentionally ignore session/cancel forever on run 1.
+  }} else {{
+    activePromptId = null;
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'agent_message_chunk', messageId: 'm-recovered', content: {{ type: 'text', text: 'recovered-turn-reply' }} }} }} }});
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{ stopReason: 'end_turn' }} }});
+  }}
+}} else if (mode === 'cancel_with_late_leaks') {{
+  if (promptCount === 1) {{
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'agent_thought_chunk', messageId: 'm1-thought', content: {{ type: 'text', text: 'Turn 1 thought' }} }} }} }});
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call', toolCallId: 't1-open', kind: 'edit', title: 'Edit app.rs', status: 'in_progress' }} }} }});
+  }} else {{
+    // Before sending Turn 2's real reply, attempt to inject stale updates from Turn 1.
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call_update', toolCallId: 't1-open', status: 'running' }} }} }});
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'agent_thought_chunk', messageId: 'm1-thought', content: {{ type: 'text', text: ' STALE-T1-THOUGHT' }} }} }} }});
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'agent_message_chunk', messageId: 'm2-reply', content: {{ type: 'text', text: 'clean-turn-2' }} }} }} }});
+    activePromptId = null;
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{ stopReason: 'end_turn' }} }});
+  }}
+}} else if (mode === 'permission_then_cancel') {{
+  send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call', toolCallId: 'cmd-perm-1', kind: 'command', title: 'Run cargo test', status: 'running' }} }} }});
+  send({{ jsonrpc: '2.0', id: 777, method: 'session/request_permission', params: {{ sessionId: sid, toolCall: {{ kind: 'command', title: 'Run cargo test', rawInput: {{ command: 'cargo test' }} }}, options: [{{ optionId: 'allow_once', kind: 'allow_once' }}, {{ optionId: 'reject_once', kind: 'reject_once' }}] }} }});
+}} else if (mode === 'queued_cancel_honor') {{
+  // Wait for session/cancel which must arrive strictly after this session/prompt.
 }} else {{
-  const sid = (msg.params && msg.params.sessionId) || 'sess';
+  activePromptId = null;
   send({{
     jsonrpc: '2.0',
     method: 'session/update',

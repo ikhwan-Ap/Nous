@@ -91,6 +91,22 @@ impl AcpReply {
         }
     }
 
+    pub(in crate::acp) fn failure_for_thread(
+        execution_id: String,
+        harness: &str,
+        status: &str,
+        reason: &str,
+    ) -> Self {
+        Self {
+            ok: false,
+            reason: Some(reason.to_string()),
+            execution_id: Some(execution_id),
+            prior_execution_id: None,
+            harness: Some(harness.to_string()),
+            status: Some(status.to_string()),
+        }
+    }
+
     pub(in crate::acp) fn success(
         execution_id: Option<String>,
         harness: &str,

@@ -4,6 +4,10 @@
 //! Guarded 1-hop ACP desk auto-fallback and per-replay consent confirmation (`OQ-4`).
 
 use super::provider_env::is_third_party_agy_model_id;
+use super::turn_watchdog::{
+    settle_open_tools, settle_thread_thinking, PromptOutcome, REASON_HARNESS_KILLED_AFTER_CANCEL,
+    REASON_TURN_IDLE_TIMEOUT, REASON_TURN_MAX_DURATION_EXCEEDED,
+};
 use super::{
     agy_missing_non_claude_default, initial_model_for_harness, parse_session_config_options,
     usable_id, AcpReply, AcpRuntime, PendingFallbackReplayEntry, HOST_STATE_POISONED,
@@ -22,18 +26,22 @@ pub(in crate::acp) enum FallbackAttemptOutcome {
     Poisoned,
     Replayed {
         to_harness: String,
-        result: Result<Value, String>,
+        outcome: PromptOutcome,
     },
 }
 
-fn classify_fallback_reason_code(err_reason: &str) -> &'static str {
+pub(in crate::acp) fn classify_fallback_reason_code(err_reason: &str) -> &'static str {
     match err_reason {
         "rate_limit" => "rate_limit",
         "auth_required" => "auth_required",
         "not_running" | "harness_missing" | "harness_exited" | "harness_unavailable" => {
             "harness_unavailable"
         }
-        "harness_timeout" | "timeout" => "timeout",
+        REASON_TURN_IDLE_TIMEOUT
+        | REASON_TURN_MAX_DURATION_EXCEEDED
+        | REASON_HARNESS_KILLED_AFTER_CANCEL
+        | "harness_timeout"
+        | "timeout" => "timeout",
         _ => "turn_failed",
     }
 }
@@ -198,7 +206,7 @@ impl AcpRuntime {
         }
 
         if !confirmed {
-            {
+            let settled_tools = {
                 let Ok(mut rt) = self.shared.lock_runtime() else {
                     return FallbackAttemptOutcome::Poisoned;
                 };
@@ -208,15 +216,14 @@ impl AcpRuntime {
                     .find(|t| t.execution_id == execution_id)
                 {
                     thread.status = "interrupted".into();
-                    if thread.thinking_active {
-                        if let Some(started) = thread.thinking_started_at.take() {
-                            thread.thinking_ms = thread
-                                .thinking_ms
-                                .saturating_add(started.elapsed().as_millis() as u64);
-                        }
-                        thread.thinking_active = false;
-                    }
+                    settle_thread_thinking(thread);
+                    settle_open_tools(thread, false)
+                } else {
+                    Vec::new()
                 }
+            };
+            for payload in settled_tools {
+                self.emit(payload);
             }
             self.persist_thread_index_row(execution_id);
             self.emit(json!({
@@ -247,6 +254,34 @@ impl AcpRuntime {
         }
 
         // Confirmed for THIS single replay event (`OQ-4` — never saved as standing consent).
+        // Settle any open tool rows from the failed `from_harness` attempt before switching.
+        let prior_settled = {
+            let Ok(mut rt) = self.shared.lock_runtime() else {
+                return FallbackAttemptOutcome::Poisoned;
+            };
+            let rt = &mut *rt;
+            if let Some(thread) = rt
+                .threads
+                .iter_mut()
+                .find(|t| t.execution_id == execution_id)
+            {
+                let settled = settle_open_tools(thread, false);
+                if let Some(ts) = rt.turn_states.get_mut(execution_id) {
+                    for tool in &thread.tools {
+                        if ts.closed_tool_ids.len() < 512 {
+                            ts.closed_tool_ids.insert(tool.id.clone());
+                        }
+                    }
+                }
+                settled
+            } else {
+                Vec::new()
+            }
+        };
+        for payload in prior_settled {
+            self.emit(payload);
+        }
+
         // Switch child process to `to_harness`, open session, and replay max 1 hop.
         self.stop_child(Duration::from_secs(2));
         {
@@ -266,7 +301,7 @@ impl AcpRuntime {
         if let Err(err) = self.ensure() {
             return FallbackAttemptOutcome::Replayed {
                 to_harness,
-                result: Err(err),
+                outcome: PromptOutcome::RpcError(err),
             };
         }
 
@@ -285,7 +320,7 @@ impl AcpRuntime {
             Err(err) => {
                 return FallbackAttemptOutcome::Replayed {
                     to_harness,
-                    result: Err(err),
+                    outcome: PromptOutcome::RpcError(err),
                 }
             }
         };
@@ -297,7 +332,7 @@ impl AcpRuntime {
         if new_session_id.is_empty() || new_session_id.len() > 200 {
             return FallbackAttemptOutcome::Replayed {
                 to_harness,
-                result: Err("harness_refused".into()),
+                outcome: PromptOutcome::RpcError("harness_refused".into()),
             };
         }
 
@@ -325,7 +360,7 @@ impl AcpRuntime {
             }
             return FallbackAttemptOutcome::Replayed {
                 to_harness,
-                result: Err("no_default_model".into()),
+                outcome: PromptOutcome::RpcError("no_default_model".into()),
             };
         }
         outcome.config_options =
@@ -351,6 +386,9 @@ impl AcpRuntime {
                 thread.config_options = outcome.config_options;
                 thread.unconsumed_user_prompt = Some(user_text.to_string());
                 thread.consumed_prompt_message_id = None;
+            }
+            if let Some(ts) = rt.turn_states.get_mut(execution_id) {
+                ts.needs_session_recovery = false;
             }
             source
         };
@@ -400,20 +438,16 @@ impl AcpRuntime {
         }
         replay_blocks.push(json!({ "type": "text", "text": user_text }));
 
-        let replay_result = self.request_for_thread(
-            execution_id,
-            "session/prompt",
-            json!({
-                "sessionId": new_session_id,
-                "prompt": replay_blocks,
-            }),
-            Duration::from_secs(600),
-        );
+        let replay_outcome = if self.has_pre_write_user_cancel(execution_id) {
+            PromptOutcome::UserCancelled
+        } else {
+            self.run_prompt_with_watchdog(execution_id, &new_session_id, replay_blocks)
+        };
         self.disarm_grok_watchdog(execution_id);
 
         FallbackAttemptOutcome::Replayed {
             to_harness,
-            result: replay_result,
+            outcome: replay_outcome,
         }
     }
 }
