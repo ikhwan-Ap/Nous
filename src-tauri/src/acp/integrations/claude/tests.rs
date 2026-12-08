@@ -5,7 +5,8 @@
 //! `session_new_timeout_for`) and JSON-RPC auth error classification
 //! (`startupFailureReason` / `-32000`).
 
-use super::*;
+#[cfg(test)]
+use crate::acp::*;
 use crate::acp::protocol::classify_jsonrpc_error;
 
 #[test]

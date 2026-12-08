@@ -11,8 +11,8 @@ use super::handoff_capsule::{
 pub use super::handoff_capsule::{
     CONTINUITY_HANDOFF_FOOTER, CONTINUITY_HANDOFF_HEADER, MAX_CONTINUITY_HANDOFF_BYTES,
 };
-use super::harnesses::claude::is_forbidden_claude_mode;
-use super::harnesses::driver_named;
+use super::integrations::claude::is_forbidden_claude_mode;
+use super::integrations::driver_named;
 use super::protocol::{clip, is_forbidden_control_or_format_char, normalize_workspace_path};
 use super::provider_env::is_third_party_agy_model_id;
 use super::thread_index::ResumableThreadRow;

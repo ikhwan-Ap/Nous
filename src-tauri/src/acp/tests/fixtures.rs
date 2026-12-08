@@ -5,7 +5,7 @@
 use super::super::*;
 pub(super) use super::super::thread_index::test_support::spawn_wp12_admission_server;
 
-pub(super) fn push_test_thread(runtime: &Arc<AcpRuntime>, execution_id: &str, acp_session_id: &str) {
+pub(in crate::acp) fn push_test_thread(runtime: &Arc<AcpRuntime>, execution_id: &str, acp_session_id: &str) {
     runtime.shared.runtime.lock().expect("acp threads").threads.push(Thread {
         execution_id: execution_id.into(),
         prior_execution_id: None,
@@ -46,7 +46,7 @@ pub(super) fn push_test_thread(runtime: &Arc<AcpRuntime>, execution_id: &str, ac
 }
 
 #[cfg(unix)]
-pub(super) fn attach_echo_pipe(runtime: &Arc<AcpRuntime>) -> BufReader<std::process::ChildStdout> {
+pub(in crate::acp) fn attach_echo_pipe(runtime: &Arc<AcpRuntime>) -> BufReader<std::process::ChildStdout> {
     let mut child = Command::new("cat")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

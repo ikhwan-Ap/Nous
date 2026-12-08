@@ -747,7 +747,10 @@ impl HarnessDriver for ClaudeDriver {
 }
 
 #[cfg(test)]
-mod tests {
+mod tests;
+
+#[cfg(test)]
+mod driver_tests {
     use super::*;
     use crate::acp::ConfigOptionChoiceDto;
     use std::collections::BTreeSet;

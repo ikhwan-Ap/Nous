@@ -11,12 +11,11 @@
 //! Live text stays in this process and is emitted to the operator window.
 //! PostgreSQL receives only the bounded activity the TypeScript mapper accepts.
 
-pub(crate) mod agy_turn_outcome;
 pub(crate) mod cli_discovery;
 pub mod commands;
 pub mod context_bridge;
 pub(crate) mod handoff_capsule;
-pub(crate) mod harnesses;
+pub(crate) mod integrations;
 pub mod permissions;
 pub(crate) mod process_tree;
 pub(crate) mod protocol;
@@ -57,7 +56,7 @@ pub(in crate::acp) use types::{
     ContinuityHandoffMetadata, GrokWatchdogState, Meta, PendingFallbackReplayEntry, ReapOutcome,
     Thread, ThreadFallbackState, TranscriptHold,
 };
-use agy_turn_outcome::classify_agy_turn_outcome;
+use integrations::antigravity::turn_outcome::classify_agy_turn_outcome;
 use fallback::FallbackAttemptOutcome;
 use turn_watchdog::{
     allow_and_touch_session_update, begin_prompt_turn_in_rt, is_terminal_tool_status,
@@ -79,11 +78,11 @@ use crate::settings_store::{
 use context_bridge::{
     fetch_first_prompt_k5_context, is_k5_context_echo, ContextStatusDto, K5_START_CONTEXT_TIMEOUT,
 };
-use harnesses::agy::{agy_model_from_env, reported_agy_current_model, AgyDriver};
-use harnesses::claude::{claude_model_from_env, is_forbidden_claude_mode};
-use harnesses::cursor::cursor_model_from_env;
-use harnesses::grok::grok_model_from_env;
-use harnesses::{
+use integrations::antigravity::{agy_model_from_env, reported_agy_current_model, AgyDriver};
+use integrations::claude::{claude_model_from_env, is_forbidden_claude_mode};
+use integrations::cursor::cursor_model_from_env;
+use integrations::grok::grok_model_from_env;
+use integrations::{
     driver_named, initial_kind, AuthChoice, HarnessDriver, PostCreateSessionOutcome, ALL_HARNESSES,
 };
 use permissions::{

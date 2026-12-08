@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Ikhwan Aditya Putra
 
 #[cfg(test)]
-use super::super::*;
-use super::fixtures::{attach_echo_pipe, push_test_thread};
+use crate::acp::*;
+use crate::acp::tests::fixtures::{attach_echo_pipe, push_test_thread};
 
 #[test]
 fn grok_xai_extensions_and_state_update_transition_cleanly_to_idle() {

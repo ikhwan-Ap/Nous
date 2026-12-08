@@ -6,7 +6,7 @@ use super::super::*;
 use super::fixtures::{
     attach_echo_pipe, spawn_wp12_admission_server, write_mock_acp_harness_script,
 };
-use super::super::harnesses::HarnessDriver;
+use super::super::integrations::HarnessDriver;
 
 #[test]
 fn drop_in_option_and_context_commands_are_auto_registered_by_build_script() {
@@ -598,7 +598,7 @@ impl HarnessDriver for MockAgyH6Driver {
         provider_env::apply_agy_third_party_model_policy(raw, policy)
     }
     fn accept_model(&self, id: &str) -> bool {
-        // Accepts slash/colon slugs that `harnesses::cursor::accept_model` rejects!
+        // Accepts slash/colon slugs that `integrations::cursor::accept_model` rejects!
         id.is_empty()
             || id == "default"
             || id == "gemini/2.5-pro:thinking"
@@ -684,8 +684,8 @@ fn h6_driver_hooks_preserve_third_party_agy_badge_hide_policy_and_route_set_mode
     }
 
     // 1. `set_model` on a non-Cursor (`agy`) thread uses `MockAgyH6Driver::accept_model`,
-    // accepting `gemini/2.5-pro:thinking` (which `harnesses::cursor::accept_model` rejects!).
-    assert!(!harnesses::cursor::accept_model(
+    // accepting `gemini/2.5-pro:thinking` (which `integrations::cursor::accept_model` rejects!).
+    assert!(!integrations::cursor::accept_model(
         "gemini/2.5-pro:thinking",
         &[]
     ));

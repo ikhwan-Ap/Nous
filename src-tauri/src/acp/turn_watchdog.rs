@@ -25,7 +25,7 @@
 //!   rows, and isolates late updates from ended turns so they cannot leak into
 //!   subsequent turns.
 
-use super::agy_turn_outcome::{AgyTurnEvidence, AgyTurnFailure};
+use super::integrations::antigravity::turn_outcome::{AgyTurnEvidence, AgyTurnFailure};
 use super::protocol::{
     classify_tool_category, clip, extract_message_id, parse_jsonrpc_error, tool_diff, tool_sha,
     tool_target, RpcError,
