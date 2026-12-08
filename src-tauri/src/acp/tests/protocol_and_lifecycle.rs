@@ -615,3 +615,100 @@ fn tauri_conf_enables_freeze_prototype() {
         "tauri.conf.json must set app.security.freezePrototype = true"
     );
 }
+
+#[test]
+fn tauri_conf_sets_canonical_identifier_and_valid_icon_set() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let raw = std::fs::read_to_string(manifest_dir.join("tauri.conf.json"))
+        .expect("read tauri.conf.json");
+    let parsed: Value = serde_json::from_str(&raw).expect("parse tauri.conf.json");
+
+    assert_eq!(
+        parsed.pointer("/identifier"),
+        Some(&json!("io.github.ikhwanap.nous")),
+        "tauri.conf.json must use canonical app identifier io.github.ikhwanap.nous"
+    );
+    assert_eq!(
+        parsed.pointer("/bundle/active"),
+        Some(&json!(false)),
+        "tauri.conf.json must keep bundle.active = false until packaged sidecar/DB exists"
+    );
+    assert_eq!(
+        parsed.pointer("/app/withGlobalTauri"),
+        Some(&json!(false)),
+        "tauri.conf.json must keep app.withGlobalTauri = false"
+    );
+
+    let expected_icons = [
+        "icons/32x32.png",
+        "icons/128x128.png",
+        "icons/128x128@2x.png",
+        "icons/icon.icns",
+        "icons/icon.ico",
+    ];
+    let configured_icons: Vec<&str> = parsed
+        .pointer("/bundle/icon")
+        .and_then(Value::as_array)
+        .expect("bundle.icon must be an array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(configured_icons, expected_icons);
+
+    let png_sig: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    for (rel, expected_dim) in [
+        ("icons/32x32.png", 32u32),
+        ("icons/128x128.png", 128u32),
+        ("icons/128x128@2x.png", 256u32),
+        ("icons/icon.png", 512u32),
+    ] {
+        let bytes = std::fs::read(manifest_dir.join(rel)).expect(rel);
+        assert!(bytes.len() >= 33, "{rel} too small to be a PNG");
+        assert_eq!(&bytes[0..8], &png_sig, "{rel} invalid PNG signature");
+        assert_eq!(&bytes[12..16], b"IHDR", "{rel} missing IHDR chunk");
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        assert_eq!((w, h), (expected_dim, expected_dim), "{rel} wrong PNG size");
+    }
+
+    // Verify Windows multi-resolution ICO header and entry offsets.
+    let ico = std::fs::read(manifest_dir.join("icons/icon.ico")).expect("icons/icon.ico");
+    assert!(ico.len() > 6 + 4 * 16, "icon.ico too small");
+    assert_eq!(u16::from_le_bytes([ico[0], ico[1]]), 0, "ICO reserved");
+    assert_eq!(u16::from_le_bytes([ico[2], ico[3]]), 1, "ICO type");
+    let ico_count = u16::from_le_bytes([ico[4], ico[5]]);
+    assert!(ico_count >= 4, "icon.ico should carry multi-size entries");
+    for idx in 0..usize::from(ico_count) {
+        let base = 6 + idx * 16;
+        let len = u32::from_le_bytes([ico[base + 8], ico[base + 9], ico[base + 10], ico[base + 11]])
+            as usize;
+        let off = u32::from_le_bytes([
+            ico[base + 12],
+            ico[base + 13],
+            ico[base + 14],
+            ico[base + 15],
+        ]) as usize;
+        assert!(len > 0 && off + len <= ico.len(), "ICO entry {idx} out of bounds");
+    }
+
+    // Verify macOS ICNS container header and embedded PNG chunks.
+    let icns = std::fs::read(manifest_dir.join("icons/icon.icns")).expect("icons/icon.icns");
+    assert!(icns.len() > 16, "icon.icns too small");
+    assert_eq!(&icns[0..4], b"icns", "ICNS magic");
+    let declared_len = u32::from_be_bytes([icns[4], icns[5], icns[6], icns[7]]) as usize;
+    assert_eq!(declared_len, icns.len(), "ICNS length header mismatch");
+    let mut pos = 8usize;
+    let mut chunk_types = Vec::new();
+    while pos + 8 <= icns.len() {
+        let tag = &icns[pos..pos + 4];
+        let chunk_len =
+            u32::from_be_bytes([icns[pos + 4], icns[pos + 5], icns[pos + 6], icns[pos + 7]])
+                as usize;
+        assert!(chunk_len > 16 && pos + chunk_len <= icns.len(), "ICNS chunk bounds");
+        assert_eq!(&icns[pos + 8..pos + 16], &png_sig, "ICNS chunk must hold valid PNG");
+        chunk_types.push(std::str::from_utf8(tag).unwrap_or("").to_string());
+        pos += chunk_len;
+    }
+    assert_eq!(pos, icns.len(), "ICNS trailing garbage");
+    assert_eq!(chunk_types, vec!["icp4", "icp5", "icp6", "ic07", "ic08"]);
+}
