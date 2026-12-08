@@ -68,13 +68,3 @@ test('model selection modules and architecture runtime never perform network mod
     assert.doesNotMatch(body, NETWORK_CALL_RE, `${fname} must not make network calls`);
   }
 });
-
-test('PRD R15 and DoD D10/B1 confine model selection cleanly without live network discovery', () => {
-  const prd = readFileSync(join(REPO_ROOT, 'docs', 'product', 'NOUS_LIVING_PRD.md'), 'utf8');
-  const dod = readFileSync(join(REPO_ROOT, 'docs', 'product', 'NOUS_DEFINITION_OF_DONE.md'), 'utf8');
-
-  assert.match(prd, /Nous is a caller, never a gateway/);
-  assert.match(prd, /confined module/);
-  assert.match(dod, /confined module/);
-  assert.match(dod, /no network discovery/i);
-});

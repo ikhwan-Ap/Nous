@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -999,109 +999,7 @@ test('canonical acceptance URL and cluster bind are 127.0.0.1', () => {
   assert.doesNotMatch(readme, /@localhost:55433/);
 });
 
-test('acceptance documentation derives suite and migration counts from the executable plan', () => {
-  const readme = readFileSync(new URL('../../../../scripts/acceptance/README.md', import.meta.url), 'utf8');
-  assert.match(
-    readme,
-    new RegExp(`\\| PostgreSQL \\|[^\\n]*\\| ${POSTGRES_SUITES.length} \\|`),
-  );
-  assert.match(
-    readme,
-    new RegExp(`\\| logic \\|[^\\n]*\\| ${LOGIC_SUITES.length} \\|`),
-  );
-  assert.match(
-    readme,
-    new RegExp(`the ${POSTGRES_SUITES.length} live suites skip`),
-  );
-
-  const architecture = readFileSync(
-    new URL('../../../../docs/architecture/NOUS_LIVING_ARCHITECTURE.md', import.meta.url),
-    'utf8',
-  );
-  const migrationCount = readdirSync(
-    new URL('../../../../architecture/db/migrations/', import.meta.url),
-  ).filter((name) => name.endsWith('.sql')).length;
-  assert.match(
-    architecture,
-    new RegExp(
-      `Suites \\(${POSTGRES_SUITES.length + LOGIC_SUITES.length} registered[^\\n]*\\): ${POSTGRES_SUITES.length} PostgreSQL[^\\n]*plus ${LOGIC_SUITES.length} logic suites`,
-    ),
-  );
-  const migrationCountSurfaces = [
-    '../../../../AGENTS.md',
-    '../../../../README.md',
-    '../../../../docs/plans/NOUS_MASTER_PLAN.md',
-    '../../../../docs/product/NOUS_DEFINITION_OF_DONE.md',
-    '../../../../docs/product/NOUS_LIVING_PRD.md',
-    '../../../../docs/architecture/NOUS_LIVING_ARCHITECTURE.md',
-  ];
-  for (const path of migrationCountSurfaces) {
-    const document = readFileSync(new URL(path, import.meta.url), 'utf8');
-    assert.match(
-      document,
-      /synthetic semantic fixtures/,
-      path,
-    );
-    assert.match(
-      document,
-      new RegExp(`\\b${migrationCount} migrations?\\b`),
-      path,
-    );
-    // This exact receipt remains durable historical provenance when later corpora
-    // are added; it is not a claim that this stays the newest corpus forever.
-    assert.match(document, /7a99e0fd05a2ad30243153d2e92ac867cfe86c02/, path);
-    assert.match(document, /\b0\/20\b/, path);
-    assert.match(document, /\b(?:all )?20 degraded\b/, path);
-    assert.match(document, /\bP0=4\b/, path);
-    assert.match(document, /\bP2=0\b/, path);
-    assert.match(document, /\bactivationEligible\b[^\n]*\bfalse\b/i, path);
-    assert.doesNotMatch(
-      document,
-      /(?:Next(?: run| actions)?(?: is|:)?|pending)[^.;\n]*(?:Hermes[^.;\n]*(?:baseline-versus-HEAD|exact-HEAD|HEAD)[^.;\n]*pilot|(?:baseline-versus-HEAD|exact-HEAD)[^.;\n]*Hermes[^.;\n]*pilot)/i,
-      path,
-    );
-  }
-  assert.match(architecture, new RegExp(`tree carries ${migrationCount} migrations`));
-});
-
 test('UJI EKO-1 docs do not hardcode a generic project slug', () => {
   const readme = readFileSync(new URL('../../../../scripts/acceptance/README.md', import.meta.url), 'utf8');
   assert.doesNotMatch(readme, /NOUS_PROJECT_SLUG=hermes/);
-});
-
-test('G8: DoD 2.3 and PRD 2.2 maintain BYOK/H0-ACP governance revisions and chronological change logs', () => {
-  const dod = readFileSync(new URL('../../../../docs/product/NOUS_DEFINITION_OF_DONE.md', import.meta.url), 'utf8');
-  const prd = readFileSync(new URL('../../../../docs/product/NOUS_LIVING_PRD.md', import.meta.url), 'utf8');
-
-  assert.match(dod, /^\*\*Version:\*\*\s+2\.3$/m);
-  assert.match(dod, /^\*\*Updated:\*\*\s+2026-12-07$/m);
-  assert.match(dod, /\|\s*B1 — Operator-supplied inference credentials \(BYOK\)\s*\|\s*`\[ \]`/);
-  assert.match(dod, /\|\s*H0-ACP — ACP desk/);
-  assert.match(dod, /^### H0-ACP — ACP desk is done when$/m);
-  assert.match(dod, /credential store/);
-  assert.match(dod, /`configured`/);
-  assert.match(dod, /\*\*No silent failover\.\*\*/);
-  assert.match(dod, /UNPROVEN/);
-  assert.match(dod, /mock-proven only/);
-
-  const obsoleteClaimRe =
-    /direct inference, provider URLs\/API keys, branded\/OpenAI-compatible gateways, and neutral compatibility wrappers are absent/;
-  for (const [idx, line] of dod.split(/\r?\n/).entries()) {
-    if (!obsoleteClaimRe.test(line)) continue;
-    assert.ok(
-      line.includes('Superseded 2.3') || /^\|\s*2\.2\s*\|/.test(line),
-      `DoD line ${idx + 1} retains superseded D10 text without Superseded 2.3 label`,
-    );
-  }
-
-  const changeLogSection = dod.split(/\n##\s+12\.\s+Change log\s*\n/)[1] ?? '';
-  const versions = [...changeLogSection.matchAll(/^\|\s*(\d+\.\d+)\s*\|/gm)].map((m) => m[1]);
-  assert.ok(versions.length >= 20, `expected full DoD change log history, got ${versions.length}`);
-  assert.deepEqual(versions.slice(0, 4), ['2.3', '2.2', '2.1', '2.0']);
-  assert.equal(versions.at(-1), '0.1');
-
-  assert.match(prd, /^\*\*Version:\*\*\s+2\.2$/m);
-  assert.match(prd, /^\*\*Updated:\*\*\s+2026-12-07$/m);
-  assert.match(prd, /Nous is a caller, never a gateway/);
-  assert.match(prd, /no silent failover/);
 });

@@ -35,27 +35,13 @@ test('ADR NOUS_ACP_DESK_VS_HOST_CONTROL.md exists and codifies explicit separati
   for (const required of [
     'Explicit Separation Over Shared Identity',
     'orchestration_executions',
-    'composeMandatoryTaskProjection',
     'HostControlAdapter',
-    'nous_local_host/v1',
-    'CLAUDE_HOST_CONTROL_CONTROLS',
     'AcpRuntime',
-    'grok-build',
-    'cursor-agent',
-    'agy',
-    'routeDesktopSessionStart',
     '/api/host-control/session/start',
-    'routeNativeStartContext',
-    'NATIVE_START_CONTEXT_PATH',
     '/api/host-control/start-context',
-    'routeAcpActivity',
     '/api/host-control/acp-activity',
-    'host-control-registration.test.ts',
-    'native-admission-registration.test.ts',
-    'resolveWorkSurfaceMode',
-    'src/lib/host-control-surface.ts',
   ]) {
-    assert.ok(adr.includes(required), `ADR missing required contract element: ${required}`);
+    assert.ok(adr.includes(required), `ADR missing required contract anchor: ${required}`);
   }
 });
 

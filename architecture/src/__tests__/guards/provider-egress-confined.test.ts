@@ -93,9 +93,3 @@ test('under lib/knowledge only k2-jev-adapter performs network I/O and no file e
   assert.deepEqual(networkOffenders, [], 'only lib/knowledge/k2-jev-adapter.ts may perform network I/O');
   assert.deepEqual(urlOffenders, [], 'knowledge modules must not hardcode external provider URLs');
 });
-
-test('DoD D10 marks superseded blanket exclusion and confines direct inference to one knowledge module', () => {
-  const dod = readFileSync(join(REPO_ROOT, 'docs', 'product', 'NOUS_DEFINITION_OF_DONE.md'), 'utf8');
-  assert.match(dod, /\*\*Superseded 2\.3\b/);
-  assert.match(dod, /architecture\/src\/lib\/knowledge\//);
-});

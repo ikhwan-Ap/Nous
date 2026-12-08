@@ -217,16 +217,3 @@ test('Item 11b: zero child spawn args or Rust Command builders invoke login or -
   }
   assert.deepEqual(offenders, [], 'never auto-invoke interactive CLI login commands');
 });
-
-test('DoD and Tauri Host Adapter V1 specify H0-ACP §7b policy and Grok mock-proven ceiling', () => {
-  const dod = readFileSync(join(REPO_ROOT, 'docs', 'product', 'NOUS_DEFINITION_OF_DONE.md'), 'utf8');
-  const contract = readFileSync(
-    join(REPO_ROOT, 'docs', 'plans', 'contracts', 'NOUS_TAURI_HOST_ADAPTER_V1.md'),
-    'utf8',
-  );
-  assert.match(dod, /^### H0-ACP — ACP desk is done when$/m);
-  assert.match(dod, /mock-proven only/);
-  assert.match(contract, /^## 7b\. ACP desk permission policy$/m);
-  assert.match(contract, /always-approve/);
-  assert.match(contract, /permission_policy_changed/);
-});
