@@ -9,11 +9,12 @@
  * copy of the message text.
  */
 
-import type {
-  AcpConfigOption,
-  AcpConfigOptionChoice,
-  AcpPermissionOptionDto,
-  AcpToolCategory,
+import {
+  ACP_TEXT_LIMIT,
+  type AcpConfigOption,
+  type AcpConfigOptionChoice,
+  type AcpPermissionOptionDto,
+  type AcpToolCategory,
 } from './acp-types';
 import {
   ACTIVE_CREDENTIAL_SOURCES,
@@ -49,6 +50,7 @@ export interface AgentMessage {
   role: AgentRole;
   text: string;
   messageId?: string;
+  turnIndex?: number;
 }
 
 export interface AgentTool {
@@ -60,6 +62,7 @@ export interface AgentTool {
   target: string;
   diff?: string;
   sha?: string;
+  turnIndex?: number;
 }
 
 export interface AgentPermission {
@@ -112,6 +115,7 @@ export interface GitSnapshot {
   headSha: string | null;
   aheadCommits: readonly GitCommitSummary[];
   changedFiles: readonly GitChangedFile[];
+  sensitiveChangedFiles?: readonly string[];
 }
 
 /** Transient Channel-1 single-file unified diff from `acp_file_diff`. */
@@ -239,10 +243,15 @@ export interface RecentWorkEntry extends RecordedActivity {
   workerId?: string;
 }
 
-const TEXT_LIMIT = 8_000;
+const TEXT_LIMIT = ACP_TEXT_LIMIT;
 const MESSAGE_LIMIT = 48;
 const MAX_PATH_LEN = 240;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+function optionalTurnIndex(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+  return Math.trunc(value);
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -991,6 +1000,7 @@ function appendMessage(
   role: AgentRole,
   chunk: string,
   messageId?: string,
+  turnIndex?: number,
 ): AgentMessage[] {
   if (!chunk) return messages;
   const next = messages.slice();
@@ -1001,10 +1011,12 @@ function appendMessage(
       if (role !== 'user' && msg.role === 'user') break;
       if (msg.role === role && msg.messageId === messageId) {
         if (msg.text.length < TEXT_LIMIT) {
+          const resolvedTurn = msg.turnIndex ?? turnIndex;
           next[i] = {
             role,
             text: (msg.text + chunk).slice(0, TEXT_LIMIT),
             messageId,
+            ...(resolvedTurn !== undefined ? { turnIndex: resolvedTurn } : {}),
           };
         }
         return next;
@@ -1012,8 +1024,15 @@ function appendMessage(
     }
   } else {
     const last = next[next.length - 1];
-    if (last && last.role === role && !last.messageId && last.text.length < TEXT_LIMIT) {
-      next[next.length - 1] = { role, text: (last.text + chunk).slice(0, TEXT_LIMIT) };
+    const sameTurn =
+      turnIndex === undefined || last?.turnIndex === undefined || last.turnIndex === turnIndex;
+    if (last && last.role === role && !last.messageId && sameTurn && last.text.length < TEXT_LIMIT) {
+      const resolvedTurn = last.turnIndex ?? turnIndex;
+      next[next.length - 1] = {
+        role,
+        text: (last.text + chunk).slice(0, TEXT_LIMIT),
+        ...(resolvedTurn !== undefined ? { turnIndex: resolvedTurn } : {}),
+      };
       return next;
     }
   }
@@ -1021,6 +1040,7 @@ function appendMessage(
     role,
     text: chunk.slice(0, TEXT_LIMIT),
     ...(messageId ? { messageId } : {}),
+    ...(turnIndex !== undefined ? { turnIndex } : {}),
   });
   return next.length > MESSAGE_LIMIT ? next.slice(next.length - MESSAGE_LIMIT) : next;
 }
@@ -1089,9 +1109,10 @@ export function applyAcpUpdate(
   if (payload.kind === 'message') {
     const role: AgentRole = payload.role === 'user' || payload.role === 'thought' ? payload.role : 'agent';
     const messageId = optionalId(payload.messageId);
+    const turnIndex = optionalTurnIndex(payload.turnIndex);
     next = {
       ...next,
-      messages: appendMessage(next.messages, role, text(payload.text, TEXT_LIMIT), messageId),
+      messages: appendMessage(next.messages, role, text(payload.text, TEXT_LIMIT), messageId, turnIndex),
     };
     if (role === 'thought') {
       next = {
@@ -1115,6 +1136,7 @@ export function applyAcpUpdate(
     const toolName = text(payload.toolName, 40) || previous?.name || 'tool';
     const explicitCat = text(payload.toolCategory ?? payload.category, 24) || previous?.category;
     const category = classifyToolCategory(toolName, explicitCat);
+    const turnIndex = optionalTurnIndex(payload.turnIndex) ?? previous?.turnIndex;
     const tool: AgentTool = {
       id,
       name: toolName,
@@ -1124,6 +1146,7 @@ export function applyAcpUpdate(
       target: text(payload.target, 120) || previous?.target || '',
       diff: text(payload.diff, 4_000) || previous?.diff,
       sha: text(payload.sha, 40) || previous?.sha,
+      ...(turnIndex !== undefined ? { turnIndex } : {}),
     };
     if (toolIndex >= 0) tools[toolIndex] = tool;
     else tools.push(tool);
@@ -1501,7 +1524,17 @@ export function parseGitSnapshot(raw: unknown): GitSnapshot | null {
         }];
       })
     : [];
-  return { branch, baseSha, headSha, aheadCommits, changedFiles };
+  const sensitiveChangedFiles: string[] = Array.isArray(raw.sensitiveChangedFiles)
+    ? Array.from(
+        new Set(
+          raw.sensitiveChangedFiles.slice(0, 64).flatMap((item) => {
+            const path = normalizeRelativeWorkspacePath(item);
+            return path ? [path] : [];
+          }),
+        ),
+      )
+    : [];
+  return { branch, baseSha, headSha, aheadCommits, changedFiles, sensitiveChangedFiles };
 }
 
 /** Attach transient Channel-1 git snapshot and update thread base/head SHAs. */
@@ -1586,10 +1619,12 @@ export function replaceThreads(snapshots: unknown, previous: readonly AgentThrea
         ? item.messages.flatMap((message) => {
             if (!record(message) || (message.role !== 'user' && message.role !== 'agent' && message.role !== 'thought')) return [];
             const messageId = optionalId(message.messageId);
+            const turnIndex = optionalTurnIndex(message.turnIndex);
             return [{
               role: message.role,
               text: text(message.text, TEXT_LIMIT),
               ...(messageId ? { messageId } : {}),
+              ...(turnIndex !== undefined ? { turnIndex } : {}),
             }];
           })
         : (prior?.messages ?? []),
@@ -1598,6 +1633,7 @@ export function replaceThreads(snapshots: unknown, previous: readonly AgentThrea
             if (!record(tool) || typeof tool.id !== 'string') return [];
             const name = text(tool.name, 40);
             const category = classifyToolCategory(name, text(tool.category, 24) || undefined);
+            const turnIndex = optionalTurnIndex(tool.turnIndex);
             return [{
               id: tool.id,
               name,
@@ -1607,6 +1643,7 @@ export function replaceThreads(snapshots: unknown, previous: readonly AgentThrea
               target: text(tool.target, 120),
               diff: text(tool.diff, 4_000) || undefined,
               sha: text(tool.sha, 40) || undefined,
+              ...(turnIndex !== undefined ? { turnIndex } : {}),
             }];
           })
         : (prior?.tools ?? []),

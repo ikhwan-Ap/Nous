@@ -49,6 +49,7 @@ fn replay_meta_rehydrates_cursor_thread_without_durable_records() {
                 target: "README.md".into(),
                 diff: String::new(),
                 sha: String::new(),
+                turn_index: 0,
             }],
             plan: vec![PlanRow {
                 title: "Old step".into(),
@@ -63,6 +64,9 @@ fn replay_meta_rehydrates_cursor_thread_without_durable_records() {
             thinking_ms: 0,
             thinking_started_at: None,
             config_options: Vec::new(),
+            selected_model: None,
+            selected_options: BTreeMap::new(),
+            turn_index: 0,
             uses_modes: false,
             first_prompt_dispatched: false,
             k5_attached: false,
@@ -197,11 +201,13 @@ fn session_load_replay_skips_records_until_the_load_window_closes() {
                     role: "user".into(),
                     text: "old-user".into(),
                     message_id: None,
+                    turn_index: 1,
                 },
                 Message {
                     role: "agent".into(),
                     text: "old-agent".into(),
                     message_id: None,
+                    turn_index: 1,
                 },
             ],
             tools: vec![ToolRow {
@@ -213,6 +219,7 @@ fn session_load_replay_skips_records_until_the_load_window_closes() {
                 target: "README.md".into(),
                 diff: String::new(),
                 sha: String::new(),
+                turn_index: 0,
             }],
             plan: vec![PlanRow {
                 title: "Old step".into(),
@@ -227,6 +234,9 @@ fn session_load_replay_skips_records_until_the_load_window_closes() {
             thinking_ms: 0,
             thinking_started_at: None,
             config_options: Vec::new(),
+            selected_model: None,
+            selected_options: BTreeMap::new(),
+            turn_index: 1,
             uses_modes: true,
             first_prompt_dispatched: true,
             k5_attached: false,
@@ -475,6 +485,7 @@ fn push_cursor_thread(
                 role: "user".into(),
                 text: "keep-me".into(),
                 message_id: None,
+                turn_index: 1,
             }],
             tools: Vec::new(),
             plan: Vec::new(),
@@ -487,6 +498,9 @@ fn push_cursor_thread(
             thinking_ms: 0,
             thinking_started_at: None,
             config_options: Vec::new(),
+            selected_model: None,
+            selected_options: BTreeMap::new(),
+            turn_index: 0,
             uses_modes: false,
             first_prompt_dispatched: true,
             k5_attached: false,
@@ -670,7 +684,11 @@ fn h9_restart_rehydration_lists_resumable_respawns_and_loads_session_with_zero_p
         )
         .unwrap();
 
-    let prompt_sentinel = "SENTINEL_USER_PROMPT_DO_NOT_INDEX_9911";
+    let prompt_secret = concat!("sk-", "secret1234567890abcdef");
+    let prompt_tail_sentinel = "SENTINEL_USER_PROMPT_BODY_DO_NOT_INDEX_9911";
+    let full_prompt = format!(
+        "Investigate auth failure with {prompt_secret} in login handler — detailed body: {prompt_tail_sentinel}"
+    );
     let exec_id = {
         let rt1 = AcpRuntime::with_stores(
             store.clone(),
@@ -695,15 +713,25 @@ fn h9_restart_rehydration_lists_resumable_respawns_and_loads_session_with_zero_p
             ev["activity"] == "session_started" && ev["activeSource"] == "keychain"
         }));
 
-        let prompted = rt1.prompt(&eid, prompt_sentinel);
+        let prompted = rt1.prompt(&eid, &full_prompt);
         assert!(prompted.ok, "{prompted:?}");
+        let recorded_after = rt1.shared.recorded_for_test.lock().unwrap().clone();
+        let recorded_json = serde_json::to_string(&recorded_after).unwrap();
+        assert!(
+            !recorded_json.contains(prompt_secret)
+                && !recorded_json.contains(prompt_tail_sentinel)
+                && !recorded_json.contains("Investigate auth failure"),
+            "durable PG nous_events must carry zero prompt or title bytes: {recorded_json}"
+        );
         assert!(rt1.shutdown(Duration::from_secs(2)));
         eid
     };
 
-    // Verify the on-disk thread index contains ZERO prompt, message, path, or secret sentinel bytes!
+    // Verify the on-disk thread index preserves the redacted <=60-char local display title
+    // while containing ZERO secret tokens, full prompt body, assistant reply, keychain secret, or workspace path!
     let index_json = std::fs::read_to_string(&index_path).expect("index file exists");
-    assert!(!index_json.contains(prompt_sentinel));
+    assert!(!index_json.contains(prompt_secret));
+    assert!(!index_json.contains(prompt_tail_sentinel));
     assert!(!index_json.contains("reply-from-cursor_ok"));
     assert!(!index_json.contains("cursor-kc-secret-h9"));
     assert!(!index_json.contains(&ws.to_string_lossy().to_string()));

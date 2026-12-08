@@ -157,6 +157,7 @@ fn tool_id_normalization_ring_eviction_and_file_settlement_are_cross_platform() 
             "status": "in_progress"
         }),
         cwd,
+        1,
     );
     merge_tool_call_update(
         &mut tools,
@@ -165,6 +166,7 @@ fn tool_id_normalization_ring_eviction_and_file_settlement_are_cross_platform() 
             "status": "completed"
         }),
         cwd,
+        1,
     );
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].id, AGY_92_CHAR_ID_1);
@@ -245,6 +247,7 @@ fn tool_id_normalization_ring_eviction_and_file_settlement_are_cross_platform() 
             target: "src/app.rs".into(),
             diff: String::new(),
             sha: String::new(),
+            turn_index: 1,
         }],
         plan: Vec::new(),
         files: vec![
@@ -271,6 +274,9 @@ fn tool_id_normalization_ring_eviction_and_file_settlement_are_cross_platform() 
         thinking_ms: 0,
         thinking_started_at: None,
         config_options: Vec::new(),
+        selected_model: None,
+        selected_options: BTreeMap::new(),
+        turn_index: 1,
         uses_modes: false,
         first_prompt_dispatched: false,
         k5_attached: false,

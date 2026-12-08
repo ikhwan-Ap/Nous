@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub(in crate::acp) const MESSAGE_LIMIT: usize = 48;
-pub(in crate::acp) const TEXT_LIMIT: usize = 8_000;
+pub(in crate::acp) const TEXT_LIMIT: usize = 64_000;
 
 pub(in crate::acp) fn classify_jsonrpc_error(err: &Value) -> &'static str {
     let msg = err.get("message").and_then(Value::as_str).unwrap_or("");
@@ -269,19 +269,20 @@ pub(in crate::acp) fn extract_message_id(update: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn append_bounded(target: &mut String, chunk: &str, limit: usize) {
-    target.push_str(chunk);
-    if target.len() > limit {
-        let mut end = limit;
-        while !target.is_char_boundary(end) {
-            end -= 1;
-        }
-        target.truncate(end);
+fn append_bounded_chars(target: &mut String, chunk: &str, max_chars: usize) {
+    let existing_chars = target.chars().count();
+    if existing_chars >= max_chars {
+        return;
+    }
+    let remaining = max_chars - existing_chars;
+    for ch in chunk.chars().take(remaining) {
+        target.push(ch);
     }
 }
 
+#[cfg(test)]
 pub(in crate::acp) fn push_message(messages: &mut Vec<Message>, role: &str, text: &str) {
-    push_message_with_id(messages, role, text, None);
+    push_message_with_id(messages, role, text, None, 0);
 }
 
 pub(in crate::acp) fn push_message_with_id(
@@ -289,33 +290,40 @@ pub(in crate::acp) fn push_message_with_id(
     role: &str,
     text: &str,
     message_id: Option<&str>,
-) {
+    turn_index: u32,
+) -> u32 {
     if let Some(mid) = message_id {
         for msg in messages.iter_mut().rev() {
             if role != "user" && msg.role == "user" {
                 break;
             }
             if msg.role == role && msg.message_id.as_deref() == Some(mid) {
-                if msg.text.len() < TEXT_LIMIT {
-                    append_bounded(&mut msg.text, text, TEXT_LIMIT);
+                if msg.text.chars().count() < TEXT_LIMIT {
+                    append_bounded_chars(&mut msg.text, text, TEXT_LIMIT);
                 }
-                return;
+                return msg.turn_index;
             }
         }
     } else if let Some(last) = messages.last_mut()
-        && last.role == role && last.message_id.is_none() && last.text.len() < TEXT_LIMIT {
-            append_bounded(&mut last.text, text, TEXT_LIMIT);
-            return;
-        }
+        && last.role == role
+        && last.message_id.is_none()
+        && last.turn_index == turn_index
+        && last.text.chars().count() < TEXT_LIMIT
+    {
+        append_bounded_chars(&mut last.text, text, TEXT_LIMIT);
+        return last.turn_index;
+    }
     messages.push(Message {
         role: role.to_string(),
         text: clip(text, TEXT_LIMIT),
         message_id: message_id.map(str::to_string),
+        turn_index,
     });
     if messages.len() > MESSAGE_LIMIT {
         let extra = messages.len() - MESSAGE_LIMIT;
         messages.drain(0..extra);
     }
+    turn_index
 }
 
 pub(in crate::acp) fn clip(value: &str, max: usize) -> String {

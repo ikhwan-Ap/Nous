@@ -7,7 +7,7 @@ use super::handoff_capsule::{HandoffDecisionsSnapshot, HandoffTurn};
 use super::protocol::clip;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::mpsc::Sender;
@@ -158,6 +158,7 @@ pub struct Message {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+    pub turn_index: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -171,6 +172,7 @@ pub struct ToolRow {
     pub target: String,
     pub diff: String,
     pub sha: String,
+    pub turn_index: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -230,6 +232,9 @@ pub(in crate::acp) struct Thread {
     pub(in crate::acp) thinking_ms: u64,
     pub(in crate::acp) thinking_started_at: Option<Instant>,
     pub(in crate::acp) config_options: Vec<ConfigOptionDto>,
+    pub(in crate::acp) selected_model: Option<String>,
+    pub(in crate::acp) selected_options: BTreeMap<String, String>,
+    pub(in crate::acp) turn_index: u32,
     pub(in crate::acp) uses_modes: bool,
     pub(in crate::acp) first_prompt_dispatched: bool,
     pub(in crate::acp) k5_attached: bool,
@@ -470,4 +475,5 @@ pub(in crate::acp) struct TranscriptHold {
     pub(in crate::acp) agent_bytes: usize,
     pub(in crate::acp) consumed_prompt_message_id: Option<String>,
     pub(in crate::acp) unconsumed_user_prompt: Option<String>,
+    pub(in crate::acp) turn_index: u32,
 }

@@ -1264,6 +1264,8 @@ fn claude_is_held_from_auto_fallback_and_supports_cold_restart_session_load_repl
             status: "waiting".into(),
             base_sha: None,
             head_sha: None,
+            selected_model: None,
+            selected_options: std::collections::BTreeMap::new(),
             active_source: ActiveSource::CliLogin,
             updated_at: now_iso8601_utc(),
         })
@@ -1458,6 +1460,8 @@ fn claude_resume_downgrades_bypass_mode_on_wire_and_maps_auth_required() {
                 status: "waiting".into(),
                 base_sha: None,
                 head_sha: None,
+                selected_model: None,
+                selected_options: std::collections::BTreeMap::new(),
                 active_source: ActiveSource::CliLogin,
                 updated_at: now_iso8601_utc(),
             })
@@ -1518,6 +1522,8 @@ fn claude_resume_downgrades_bypass_mode_on_wire_and_maps_auth_required() {
                 status: "waiting".into(),
                 base_sha: None,
                 head_sha: None,
+                selected_model: None,
+                selected_options: std::collections::BTreeMap::new(),
                 active_source: ActiveSource::Keychain,
                 updated_at: now_iso8601_utc(),
             })

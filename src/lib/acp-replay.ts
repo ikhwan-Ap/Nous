@@ -8,6 +8,7 @@
  * Rust host emits that shape from `session/update` and `session/request_permission`.
  * A fixture can prove the timeline before a signed-in CLI is available.
  */
+import { ACP_TEXT_LIMIT } from './acp-types';
 import {
   applyAcpUpdate,
   classifyToolCategory,
@@ -127,7 +128,7 @@ export function deskEventFromAcpLine(line: string, executionId: string): Record<
       executionId,
       kind: 'message',
       role,
-      text: text(content.text, 8_000),
+      text: text(content.text, ACP_TEXT_LIMIT),
       ...(messageId ? { messageId } : {}),
       status: 'running',
     };

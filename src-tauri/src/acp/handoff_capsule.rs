@@ -1616,36 +1616,43 @@ mod tests {
                 role: "user".into(),
                 text: "First task prompt".into(),
                 message_id: None,
+                turn_index: 1,
             },
             Message {
                 role: "thought".into(),
                 text: "SECRET_INTERNAL_THOUGHT_1".into(),
                 message_id: None,
+                turn_index: 1,
             },
             Message {
                 role: "agent".into(),
                 text: "INTERMEDIATE_TOOL_PREAMBLE_DROP_ME".into(),
                 message_id: Some("m1".into()),
+                turn_index: 1,
             },
             Message {
                 role: "thought".into(),
                 text: "SECRET_INTERNAL_THOUGHT_2".into(),
                 message_id: None,
+                turn_index: 1,
             },
             Message {
                 role: "agent".into(),
                 text: "FINAL_ASSISTANT_ANSWER_TURN_1".into(),
                 message_id: Some("m2".into()),
+                turn_index: 1,
             },
             Message {
                 role: "user".into(),
                 text: "Second follow-up".into(),
                 message_id: None,
+                turn_index: 2,
             },
             Message {
                 role: "agent".into(),
                 text: "FINAL_ASSISTANT_ANSWER_TURN_2".into(),
                 message_id: Some("m3".into()),
+                turn_index: 2,
             },
         ];
 
@@ -1968,33 +1975,39 @@ mod tests {
                 role: "user".into(),
                 text: user_head,
                 message_id: None,
+                turn_index: 1,
             },
             Message {
                 role: "user".into(),
                 text: user_tail.into(),
                 message_id: None,
+                turn_index: 1,
             },
             // Pre-thought preamble separated from final reply by a thought MUST still be dropped.
             Message {
                 role: "agent".into(),
                 text: "PRE_THOUGHT_PREAMBLE_DROP_ME".into(),
                 message_id: None,
+                turn_index: 1,
             },
             Message {
                 role: "thought".into(),
                 text: "INTERNAL_THOUGHT_DROP_ME".into(),
                 message_id: None,
+                turn_index: 1,
             },
             // Long ACP v1 final reply split across two adjacent `message_id: None` chunks.
             Message {
                 role: "agent".into(),
                 text: reply_head,
                 message_id: None,
+                turn_index: 1,
             },
             Message {
                 role: "agent".into(),
                 text: reply_tail.into(),
                 message_id: None,
+                turn_index: 1,
             },
         ];
 

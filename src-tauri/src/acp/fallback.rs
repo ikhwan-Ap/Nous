@@ -373,6 +373,8 @@ impl AcpRuntime {
                 thread.harness = to_harness.clone();
                 thread.uses_modes = uses_modes;
                 thread.config_options = outcome.config_options;
+                thread.selected_model = None;
+                thread.selected_options.clear();
                 thread.unconsumed_user_prompt = Some(user_text.to_string());
                 thread.consumed_prompt_message_id = None;
             }

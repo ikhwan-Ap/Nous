@@ -357,12 +357,14 @@ pub(in crate::acp) struct MergedToolRow {
     pub(in crate::acp) target: String,
     pub(in crate::acp) diff: String,
     pub(in crate::acp) sha: String,
+    pub(in crate::acp) turn_index: u32,
 }
 
 pub(in crate::acp) fn merge_tool_call_update(
     tools: &mut Vec<ToolRow>,
     update: &Value,
     cwd: &Path,
+    turn_index: u32,
 ) -> MergedToolRow {
     let normalized_id =
         normalize_explicit_tool_id(update.get("toolCallId").and_then(Value::as_str))
@@ -416,6 +418,7 @@ pub(in crate::acp) fn merge_tool_call_update(
             target: existing.target.clone(),
             diff: existing.diff.clone(),
             sha: existing.sha.clone(),
+            turn_index: existing.turn_index,
         }
     } else {
         let name = raw_kind.or(raw_title).unwrap_or("tool");
@@ -431,6 +434,7 @@ pub(in crate::acp) fn merge_tool_call_update(
             target,
             diff,
             sha,
+            turn_index,
         };
         let merged = MergedToolRow {
             id: row.id.clone(),
@@ -441,6 +445,7 @@ pub(in crate::acp) fn merge_tool_call_update(
             target: row.target.clone(),
             diff: row.diff.clone(),
             sha: row.sha.clone(),
+            turn_index: row.turn_index,
         };
         tools.push(row);
         merged
@@ -491,6 +496,7 @@ pub(in crate::acp) fn settle_open_tools(thread: &mut Thread, succeeded: bool) ->
                 "opened": tool.category == "read",
                 "diff": tool.diff,
                 "sha": tool.sha,
+                "turnIndex": tool.turn_index,
             }));
         }
     }
