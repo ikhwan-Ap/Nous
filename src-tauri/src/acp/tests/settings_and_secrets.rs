@@ -430,6 +430,11 @@ fn finding3_non_empty_invalid_binary_path_returns_none_without_path_fallback() {
         path_dir.join("agy")
     };
     std::fs::write(&path_agy, b"#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let search_path = path_dir.to_string_lossy().into_owned();
 
     let store = SettingsStore::new(dir.path().join("settings.json"));

@@ -8,6 +8,10 @@
 //! fail-closed.
 
 use crate::acp::permissions::PermissionPolicy;
+use crate::acp::workspace_cwd::{
+    validate_workspace_cwd, validate_workspace_cwd_on_load, WorkspaceCwdError,
+    WORKSPACE_CWD_ENV_VAR,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +54,7 @@ pub enum SettingsError {
     InvalidModel(&'static str),
     InvalidEnvVarName(&'static str),
     InvalidPolicy(&'static str),
+    InvalidWorkspaceCwd(WorkspaceCwdError),
     InvalidProjectId,
     Io(&'static str),
     MalformedJson,
@@ -67,6 +72,7 @@ impl SettingsError {
             Self::InvalidModel(_) => "invalid_model",
             Self::InvalidEnvVarName(_) => "invalid_env_var_name",
             Self::InvalidPolicy(_) => "invalid_policy",
+            Self::InvalidWorkspaceCwd(err) => err.as_str(),
             Self::InvalidProjectId => "invalid_project_id",
             Self::Io(_) => "settings_io_failed",
             Self::MalformedJson => "settings_malformed_json",
@@ -345,6 +351,8 @@ pub struct FallbackSettingsPatch {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectSettingsPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hide_third_party_agy_models: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -360,6 +368,10 @@ pub struct ProjectSettingsPatch {
 pub struct GlobalSettings {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
+    /// Optional validated canonical workspace folder (`cwd`) for the ACP desk.
+    /// `NOUS_HARNESS_CWD` environment override always takes precedence when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_cwd: Option<String>,
     /// Global OS keychain toggle (`true` default, `default, owner skipped` per `OQ-5`).
     #[serde(default = "default_true")]
     pub use_os_keychain: bool,
@@ -382,6 +394,7 @@ impl Default for GlobalSettings {
     fn default() -> Self {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
+            workspace_cwd: None,
             use_os_keychain: true,
             hide_third_party_agy_models: false,
             providers: default_providers_map(),
@@ -401,6 +414,8 @@ pub struct SettingsUpdateInput {
     pub project_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clear_project_overrides: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_os_keychain: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -416,6 +431,8 @@ pub struct SettingsUpdateInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectiveSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_cwd: Option<String>,
     pub use_os_keychain: bool,
     pub hide_third_party_agy_models: bool,
     pub providers: BTreeMap<String, ProviderSettings>,
@@ -823,13 +840,35 @@ fn validate_fallback(mut fb: FallbackSettings) -> Result<FallbackSettings, Setti
     Ok(fb)
 }
 
+fn normalize_optional_workspace_cwd(
+    raw: Option<String>,
+    allow_missing: bool,
+) -> Result<Option<String>, SettingsError> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    if value.trim().is_empty() {
+        return Ok(None);
+    }
+    if allow_missing {
+        validate_workspace_cwd_on_load(&value).map_err(SettingsError::InvalidWorkspaceCwd)
+    } else {
+        validate_workspace_cwd(&value)
+            .map(|p| Some(p.to_string_lossy().into_owned()))
+            .map_err(SettingsError::InvalidWorkspaceCwd)
+    }
+}
+
 fn validate_project_patch(
     project_id: &str,
     mut patch: ProjectSettingsPatch,
+    allow_missing_workspace_cwd: bool,
 ) -> Result<ProjectSettingsPatch, SettingsError> {
     if !is_valid_project_id(project_id) {
         return Err(SettingsError::InvalidProjectId);
     }
+    patch.workspace_cwd =
+        normalize_optional_workspace_cwd(patch.workspace_cwd, allow_missing_workspace_cwd)?;
     for (provider_id, p_patch) in &mut patch.providers {
         if !PROVIDER_IDS.contains(&provider_id.as_str()) {
             return Err(SettingsError::InvalidProvider(provider_id.clone()));
@@ -898,9 +937,14 @@ fn validate_project_patch(
     Ok(patch)
 }
 
-pub fn validate_global_settings(mut settings: GlobalSettings) -> Result<GlobalSettings, SettingsError> {
+fn validate_global_settings_inner(
+    mut settings: GlobalSettings,
+    allow_missing_workspace_cwd: bool,
+) -> Result<GlobalSettings, SettingsError> {
     settings.schema_version = SETTINGS_SCHEMA_VERSION;
     settings.owner_skipped_defaults = OwnerSkippedDefaultsMeta::default();
+    settings.workspace_cwd =
+        normalize_optional_workspace_cwd(settings.workspace_cwd, allow_missing_workspace_cwd)?;
 
     let mut normalized_providers = default_providers_map();
     for (provider_id, prov) in settings.providers {
@@ -913,11 +957,15 @@ pub fn validate_global_settings(mut settings: GlobalSettings) -> Result<GlobalSe
 
     let mut normalized_projects = BTreeMap::new();
     for (project_id, patch) in settings.projects {
-        let validated = validate_project_patch(&project_id, patch)?;
+        let validated = validate_project_patch(&project_id, patch, allow_missing_workspace_cwd)?;
         normalized_projects.insert(project_id, validated);
     }
     settings.projects = normalized_projects;
     Ok(settings)
+}
+
+pub fn validate_global_settings(settings: GlobalSettings) -> Result<GlobalSettings, SettingsError> {
+    validate_global_settings_inner(settings, false)
 }
 
 /// Compute the v2.4 `H4` effective fallback order:
@@ -1034,6 +1082,16 @@ where
     let defaults = GlobalSettings::default();
     let mut provenance = BTreeMap::new();
     let mut env_overrides = BTreeMap::new();
+
+    let mut workspace_cwd = global.workspace_cwd.clone();
+    provenance.insert(
+        "workspaceCwd".into(),
+        if workspace_cwd.is_some() {
+            SettingProvenance::Global
+        } else {
+            SettingProvenance::Default
+        },
+    );
 
     let mut use_os_keychain = global.use_os_keychain;
     provenance.insert(
@@ -1195,6 +1253,10 @@ where
     // Layer 2: Project override (when present).
     if let Some(pid) = project_id
         && let Some(proj) = global.projects.get(pid) {
+            if let Some(ref cwd) = proj.workspace_cwd {
+                workspace_cwd = Some(cwd.clone());
+                provenance.insert("workspaceCwd".into(), SettingProvenance::Project);
+            }
             if let Some(hide) = proj.hide_third_party_agy_models {
                 hide_third_party_agy_models = hide;
                 provenance.insert("hideThirdPartyAgyModels".into(), SettingProvenance::Project);
@@ -1278,6 +1340,16 @@ where
                 }
     }
 
+    if let Some(raw_cwd) = env_lookup(WORKSPACE_CWD_ENV_VAR) {
+        let trimmed = raw_cwd.trim();
+        if !trimmed.is_empty()
+            && let Ok(canon) = validate_workspace_cwd(trimmed) {
+                workspace_cwd = Some(canon.to_string_lossy().into_owned());
+                provenance.insert("workspaceCwd".into(), SettingProvenance::Env);
+                env_overrides.insert("workspaceCwd".into(), WORKSPACE_CWD_ENV_VAR.into());
+            }
+    }
+
     let effective_fallback_order = compute_effective_fallback_order(
         &fallback.fallback_order,
         &providers,
@@ -1285,6 +1357,7 @@ where
     );
 
     EffectiveSettings {
+        workspace_cwd,
         use_os_keychain,
         hide_third_party_agy_models,
         providers,
@@ -1348,7 +1421,7 @@ impl SettingsStore {
         scan_json_for_raw_secrets_and_forbidden_fields(&raw_val, None)?;
         let parsed: GlobalSettings =
             serde_json::from_value(raw_val).map_err(|_| SettingsError::MalformedJson)?;
-        validate_global_settings(parsed)
+        validate_global_settings_inner(parsed, true)
     }
 
     pub fn save(&self, settings: &GlobalSettings) -> Result<GlobalSettings, SettingsError> {
@@ -1418,6 +1491,9 @@ impl SettingsStore {
                 .get(project_id)
                 .cloned()
                 .unwrap_or_default();
+            if let Some(raw_cwd) = patch.workspace_cwd {
+                proj.workspace_cwd = normalize_optional_workspace_cwd(Some(raw_cwd), false)?;
+            }
             if let Some(hide) = patch.hide_third_party_agy_models {
                 proj.hide_third_party_agy_models = Some(hide);
             }
@@ -1488,12 +1564,15 @@ impl SettingsStore {
                         fb_patch.cross_harness_replay_confirmation;
                 }
             }
-            let validated_proj = validate_project_patch(project_id, proj)?;
+            let validated_proj = validate_project_patch(project_id, proj, false)?;
             current.projects.insert(project_id.clone(), validated_proj);
             return self.save(&current);
         }
 
         // Global update.
+        if let Some(raw_cwd) = patch.workspace_cwd {
+            current.workspace_cwd = normalize_optional_workspace_cwd(Some(raw_cwd), false)?;
+        }
         if let Some(use_kc) = patch.use_os_keychain {
             current.use_os_keychain = use_kc;
         }
@@ -1566,6 +1645,34 @@ impl SettingsStore {
             .entry(provider_id.to_string())
             .or_insert_with(|| ProviderSettings::default_for(provider_id));
         entry.api_key = SecretSetting::LiteralRef { configured };
+        self.save(&current)
+    }
+
+    pub fn set_workspace_cwd(
+        &self,
+        raw_path: &str,
+        project_id: Option<&str>,
+        clear_project_override: Option<&str>,
+    ) -> Result<GlobalSettings, SettingsError> {
+        if let Some(pid) = project_id
+            && !is_valid_project_id(pid) {
+                return Err(SettingsError::InvalidProjectId);
+            }
+        let canonical = validate_workspace_cwd(raw_path)
+            .map_err(SettingsError::InvalidWorkspaceCwd)?
+            .to_string_lossy()
+            .into_owned();
+        let mut current = self.load()?;
+        if let Some(pid) = project_id {
+            let proj = current.projects.entry(pid.to_string()).or_default();
+            proj.workspace_cwd = Some(canonical);
+        } else {
+            current.workspace_cwd = Some(canonical);
+            if let Some(clear_pid) = clear_project_override
+                && let Some(proj) = current.projects.get_mut(clear_pid) {
+                    proj.workspace_cwd = None;
+                }
+        }
         self.save(&current)
     }
 
