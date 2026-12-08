@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: Node (typecheck, audit, build, test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Security audit
+        run: npm run security:audit
+
+      - name: Build frontend
+        run: npm run build
+
+      # PostgreSQL acceptance tests self-skip when NOUS_ACCEPTANCE_DATABASE_URL is unset,
+      # so no PostgreSQL service container is required here.
+      - name: Run tests
+        run: npm test
+
+  rust:
+    name: Rust (clippy, test)
+    runs-on: ubuntu-latest
+    env:
+      TAURI_CONFIG: '{"build":{"frontendDist":"icons"}}'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri and keyring system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev \
+            libdbus-1-dev \
+            build-essential \
+            pkg-config \
+            libssl-dev
+
+      # Rust ACP integration tests spawn mock Node ACP harnesses and `node --import tsx`
+      # for the K2 dispatch seam, so install Node dependencies here.
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Node dependencies for Rust integration harnesses
+        run: npm ci
+
+      - name: Setup Rust stable with clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
