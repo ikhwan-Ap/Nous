@@ -28,9 +28,9 @@ updates:
           - "minor"
           - "patch"
     ignore:
-      # Graphify is pinned deliberately (breaking output-dir change in majors).
+      # Engram (formerly @sentropic/graphify) is pinned deliberately (breaking output-dir/API changes).
       # Allow patch/minor, block majors until manually vetted.
-      - dependency-name: "@sentropic/graphify"
+      - dependency-name: "@sentropic/engram"
         update-types: ["version-update:semver-major"]
 
   # Rust/Tauri local host crate
