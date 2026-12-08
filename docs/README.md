@@ -48,6 +48,6 @@ Current product documentation. The root [README](../README.md) carries setup, st
 |---|---|
 | `plans/contracts/NOUS_LIFECYCLE_CONTRACT_V1.md` | Lifecycle contract (v1) |
 | `plans/contracts/CLAUDE_CODE_HOST_ADAPTER_V1.md` | Frozen Claude hook/event reference contract |
-| `plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md` | H0 Tauri/Rust operation, ownership, transient transport, identity, recovery, and acceptance baseline (partially implemented: the ACP desk, supervisor, and Golden-Path proof are on `main`; PTY identity binding and PTY context delivery remain open) |
+| `plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md` | H0 Tauri/Rust operation, ownership, transient transport, identity, recovery, and acceptance baseline (partially implemented: the ACP desk, supervisor, and Golden-Path proof are on `main`; the "Host PTY Diagnostics" pane binds the server-admitted execution, and V2 start admission plus `SessionStart` task-context pickup are implemented; still open: PTY resume (`resume_unavailable`), live Claude CLI PTY consumed-byte proof, crash-recovery proof, and expansion delivery) |
 | `plans/contracts/NOUS_ACP_DESK_VS_HOST_CONTROL.md` | Decision record separating the ACP desk from the H0 host-control path |
 | `plans/contracts/NOUS_ARTIFACT_POINTER_V1.md` | Artifact pointer contract |
