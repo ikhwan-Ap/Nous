@@ -52,8 +52,9 @@ pub(in crate::acp) use types::{
 use fallback::FallbackAttemptOutcome;
 use turn_watchdog::{
     allow_and_touch_session_update, begin_prompt_turn_in_rt, is_terminal_tool_status,
-    merge_tool_call_update, should_reject_permission_for_inactive_turn, touch_turn_activity_in_rt,
-    ActiveTurnGuard, PromptOutcome, ThreadTurnState,
+    mark_all_threads_for_session_recovery_in_rt, merge_tool_call_update,
+    should_reject_permission_for_inactive_turn, touch_turn_activity_in_rt, ActiveTurnGuard,
+    PromptOutcome, ThreadTurnState,
 };
 
 use crate::endpoint::LocalAdmissionAuthority;
@@ -2046,7 +2047,7 @@ impl AcpRuntime {
                         let Ok(line) = std::str::from_utf8(&line_buf) else {
                             break;
                         };
-                        if !reader_runtime.on_line(line) {
+                        if !reader_runtime.on_line_for_generation(line, generation) {
                             break;
                         }
                         if line_buf.capacity() > 64 * 1024 {
@@ -2073,6 +2074,7 @@ impl AcpRuntime {
                     rt.generation = rt.generation.saturating_add(1);
                     rt.meta.ready = false;
                     rt.meta.reason = Some("protocol_frame_too_large".into());
+                    mark_all_threads_for_session_recovery_in_rt(&mut rt);
                     rt.child.take()
                 };
                 let _ = reap_child(&mut child, Duration::from_secs(1));
@@ -2088,6 +2090,7 @@ impl AcpRuntime {
             rt.meta.ready = false;
             rt.meta.reason = Some("harness_exited".into());
             rt.pending.clear();
+            mark_all_threads_for_session_recovery_in_rt(&mut rt);
         });
         let init = self
             .request(

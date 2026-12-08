@@ -74,6 +74,7 @@ interface DeskReply {
   executionId?: string | null;
   harness?: string | null;
   status?: string | null;
+  idleTimeoutSecs?: number | null;
 }
 
 interface HarnessCard {
@@ -160,7 +161,11 @@ export async function submitAgentPrompt(input: {
         kind: 'refused',
         clearDraft: false,
         refusalReason: typeof reply.reason === 'string' ? reply.reason : null,
-        notice: describeAcpRefusal(reply.reason ?? null, reply.harness ?? input.harness)
+        notice: describeAcpRefusal(
+          reply.reason ?? null,
+          reply.harness ?? input.harness,
+          { idleTimeoutSecs: reply.idleTimeoutSecs },
+        )
           ?? 'The prompt did not reach the harness.',
       };
     }
@@ -499,7 +504,13 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
     const reply = replyOf(result);
     if (typeof reply.harness === 'string') setHarness(reply.harness);
     setRefusalReason(reply.ok === false && typeof reply.reason === 'string' ? reply.reason : null);
-    setNotice(reply.ok === false ? describeAcpRefusal(reply.reason ?? null, reply.harness ?? harness) : null);
+    setNotice(
+      reply.ok === false
+        ? describeAcpRefusal(reply.reason ?? null, reply.harness ?? harness, {
+            idleTimeoutSecs: reply.idleTimeoutSecs,
+          })
+        : null,
+    );
     if (reply.executionId) setSelectedId(reply.executionId);
     await queryClient.invalidateQueries({ queryKey: ['lifecycle-work'] });
     await refresh();

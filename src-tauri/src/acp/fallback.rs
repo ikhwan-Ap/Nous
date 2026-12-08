@@ -259,21 +259,12 @@ impl AcpRuntime {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return FallbackAttemptOutcome::Poisoned;
             };
-            let rt = &mut *rt;
             if let Some(thread) = rt
                 .threads
                 .iter_mut()
                 .find(|t| t.execution_id == execution_id)
             {
-                let settled = settle_open_tools(thread, false);
-                if let Some(ts) = rt.turn_states.get_mut(execution_id) {
-                    for tool in &thread.tools {
-                        if ts.closed_tool_ids.len() < 512 {
-                            ts.closed_tool_ids.insert(tool.id.clone());
-                        }
-                    }
-                }
-                settled
+                settle_open_tools(thread, false)
             } else {
                 Vec::new()
             }
@@ -389,6 +380,10 @@ impl AcpRuntime {
             }
             if let Some(ts) = rt.turn_states.get_mut(execution_id) {
                 ts.needs_session_recovery = false;
+                // Fresh `session/new` on the target harness has its own session
+                // ID namespace, so closed IDs from the old session cannot collide.
+                ts.closed_tool_ids.clear();
+                ts.closed_message_ids.clear();
             }
             source
         };

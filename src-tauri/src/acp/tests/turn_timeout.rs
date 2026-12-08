@@ -3,9 +3,20 @@
 
 #[cfg(test)]
 use super::super::fallback::classify_fallback_reason_code;
+use super::super::turn_watchdog::{
+    merge_tool_call_update, normalize_explicit_tool_id, settle_open_tools, BoundedIdRing,
+    HOST_SLEEP_OVERRUN_TOLERANCE, MAX_CLOSED_TURN_IDS, TOOL_ID_LIMIT,
+};
 use super::super::*;
+#[cfg(unix)]
 use super::fixtures::{spawn_wp12_admission_server, write_mock_acp_harness_script};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+const AGY_92_CHAR_ID_1: &str =
+    "call-12345678-1234-1234-1234-1234567890ab-composer_call_abcdef01-2345-6789-abcd-ef0123456789";
+#[cfg(unix)]
+const AGY_92_CHAR_ID_2: &str =
+    "call-22222222-2222-2222-2222-222222222222-composer_call_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 
 struct FakeTurnClock {
     millis: AtomicU64,
@@ -92,6 +103,18 @@ fn default_watchdog_uses_15m_idle_15s_cancel_and_no_wall_clock_ceiling() {
     assert_eq!(cfg.idle_timeout, Duration::from_secs(15 * 60));
     assert_eq!(cfg.cancel_wait_timeout, Duration::from_secs(15));
     assert_eq!(cfg.max_turn_duration, None);
+    assert_eq!(HOST_SLEEP_OVERRUN_TOLERANCE, Duration::from_secs(30));
+    assert_eq!(TOOL_ID_LIMIT, 160);
+    assert_eq!(AGY_92_CHAR_ID_1.len(), 92);
+
+    // Exercise FakeTurnClock cross-platform (Windows + Unix) with zero dead-code warnings.
+    let clock = FakeTurnClock::new();
+    assert_eq!(clock.now(), Duration::ZERO);
+    assert!(!clock.guards_host_sleep_overrun());
+    clock.advance(Duration::from_secs(601));
+    assert_eq!(clock.now(), Duration::from_secs(601));
+    assert!(SystemTurnClock::new().guards_host_sleep_overrun());
+
     assert_eq!(
         classify_fallback_reason_code(REASON_TURN_IDLE_TIMEOUT),
         "timeout"
@@ -105,6 +128,171 @@ fn default_watchdog_uses_15m_idle_15s_cancel_and_no_wall_clock_ceiling() {
         "timeout"
     );
     assert_eq!(classify_fallback_reason_code("harness_timeout"), "timeout");
+}
+
+#[test]
+fn tool_id_normalization_ring_eviction_and_file_settlement_are_cross_platform() {
+    // Shared normalization trims and clips to 160 chars (preserving 92-char agy IDs).
+    assert_eq!(
+        normalize_explicit_tool_id(Some(&format!("  {AGY_92_CHAR_ID_1}  "))).as_deref(),
+        Some(AGY_92_CHAR_ID_1)
+    );
+    assert_eq!(normalize_explicit_tool_id(None), None);
+    assert_eq!(normalize_explicit_tool_id(Some("   ")), None);
+    let overlong = "x".repeat(200);
+    assert_eq!(
+        normalize_explicit_tool_id(Some(&overlong)).map(|s| s.len()),
+        Some(160)
+    );
+
+    // Partial tool_call_update on >80-char and >160-char IDs merges onto the same row.
+    let cwd = Path::new(".");
+    let mut tools = Vec::new();
+    merge_tool_call_update(
+        &mut tools,
+        &json!({
+            "toolCallId": AGY_92_CHAR_ID_1,
+            "kind": "edit",
+            "title": "Edit src/lib.rs",
+            "status": "in_progress"
+        }),
+        cwd,
+    );
+    merge_tool_call_update(
+        &mut tools,
+        &json!({
+            "toolCallId": AGY_92_CHAR_ID_1,
+            "status": "completed"
+        }),
+        cwd,
+    );
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].id, AGY_92_CHAR_ID_1);
+    assert_eq!(tools[0].title, "Edit src/lib.rs");
+    assert_eq!(tools[0].status, "completed");
+
+    // BoundedIdRing evicts oldest once capacity is exceeded (newest always protected).
+    let mut ring = BoundedIdRing::default();
+    for i in 0..(MAX_CLOSED_TURN_IDS + 5) {
+        ring.insert(format!("id-{i}"), MAX_CLOSED_TURN_IDS);
+    }
+    assert_eq!(ring.len(), MAX_CLOSED_TURN_IDS);
+    assert!(!ring.contains("id-0"));
+    assert!(!ring.contains("id-4"));
+    assert!(ring.contains("id-5"));
+    assert!(ring.contains(&format!("id-{}", MAX_CLOSED_TURN_IDS + 4)));
+
+    // ToolRow without explicit toolCallId uses "tool" display fallback, which must NEVER
+    // poison closed_tool_ids across turns.
+    let runtime = AcpRuntime::new();
+    super::fixtures::push_test_thread(&runtime, "exec-sentinel", "sess-sentinel");
+    {
+        let mut rt = runtime.shared.runtime.lock().expect("runtime");
+        rt.threads[0].status = "waiting".into();
+        let _ = super::super::turn_watchdog::begin_prompt_turn_in_rt(&mut rt, "exec-sentinel");
+    }
+    runtime.apply_update(
+        "sess-sentinel",
+        &json!({
+            "sessionUpdate": "tool_call",
+            "kind": "execute",
+            "title": "Anonymous tool 1",
+            "status": "running"
+        }),
+    );
+    let _ = runtime.finalize_prompt_turn(
+        "exec-sentinel",
+        "cursor-agent",
+        &Ok(json!({ "stopReason": "cancelled" })),
+        None,
+        true,
+    );
+    {
+        let mut rt = runtime.shared.runtime.lock().expect("runtime");
+        let _ = super::super::turn_watchdog::begin_prompt_turn_in_rt(&mut rt, "exec-sentinel");
+    }
+    runtime.apply_update(
+        "sess-sentinel",
+        &json!({
+            "sessionUpdate": "tool_call",
+            "kind": "execute",
+            "title": "Anonymous tool 2",
+            "status": "running"
+        }),
+    );
+    let snap = &runtime.threads()[0];
+    assert_eq!(
+        snap.tools[0].title, "Anonymous tool 2",
+        "fallback \"tool\" sentinel must not be blocked across turns"
+    );
+
+    // settle_open_tools settles non-"opened" files and edited_files while preserving "opened".
+    let mut thread = Thread {
+        execution_id: "exec-files".into(),
+        prior_execution_id: None,
+        pending_continuity_handoff: None,
+        acp_session_id: "sess-files".into(),
+        harness: "cursor-agent".into(),
+        title: "Files".into(),
+        status: "running".into(),
+        messages: Vec::new(),
+        tools: vec![ToolRow {
+            id: AGY_92_CHAR_ID_1.into(),
+            name: "edit".into(),
+            category: "write".into(),
+            title: "Edit src/app.rs".into(),
+            status: "in_progress".into(),
+            target: "src/app.rs".into(),
+            diff: String::new(),
+            sha: String::new(),
+        }],
+        plan: Vec::new(),
+        files: vec![
+            FileRow {
+                path: "README.md".into(),
+                status: "opened".into(),
+            },
+            FileRow {
+                path: "src/app.rs".into(),
+                status: "in_progress".into(),
+            },
+        ],
+        opened_files: vec![FileRow {
+            path: "README.md".into(),
+            status: "opened".into(),
+        }],
+        edited_files: vec![FileRow {
+            path: "src/app.rs".into(),
+            status: "in_progress".into(),
+        }],
+        base_sha: None,
+        head_sha: None,
+        thinking_active: false,
+        thinking_ms: 0,
+        thinking_started_at: None,
+        config_options: Vec::new(),
+        uses_modes: false,
+        first_prompt_dispatched: false,
+        k5_attached: false,
+        k5_capsule_id: None,
+        usage: String::new(),
+        agent_bytes: 0,
+        pending_stop_reason: None,
+        queued_prompts: 0,
+        unconsumed_user_prompt: None,
+        consumed_prompt_message_id: None,
+        active_prompt_rpc_id: None,
+        watchdog_tripped: false,
+        loading_session: false,
+    };
+    let emitted = settle_open_tools(&mut thread, false);
+    assert_eq!(thread.tools[0].status, "cancelled");
+    assert_eq!(thread.files[0].status, "opened");
+    assert_eq!(thread.files[1].status, "cancelled");
+    assert_eq!(thread.edited_files[0].status, "cancelled");
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0]["path"], "src/app.rs");
+    assert_eq!(emitted[0]["toolId"], AGY_92_CHAR_ID_1);
 }
 
 #[cfg(unix)]
@@ -258,6 +446,7 @@ fn idle_turn_sends_session_cancel_ends_with_turn_idle_timeout_and_is_fallback_el
 
     assert!(!reply.ok, "idle turn must fail with turn_idle_timeout: {reply:?}");
     assert_eq!(reply.reason.as_deref(), Some(REASON_TURN_IDLE_TIMEOUT));
+    assert_eq!(reply.idle_timeout_secs, Some(900));
     assert_eq!(reply.status.as_deref(), Some("interrupted"));
     assert_eq!(reply.harness.as_deref(), Some("cursor-agent"));
 
@@ -871,5 +1060,294 @@ fn user_stop_kill_after_unresponsive_cancel_recovers_via_session_new_and_skips_f
         .messages
         .iter()
         .any(|m| m.role == "agent" && m.text.contains("recovered-turn-reply")));
+    assert!(runtime.shutdown(Duration::from_secs(2)));
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_92_char_tool_id_preserves_partial_title_and_isolates_late_updates_across_turns() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let admission = spawn_wp12_admission_server(dir.path());
+    let script =
+        write_mock_acp_harness_script(dir.path(), "mock-agy92", "agy_long_id_leaks");
+    let runtime = build_mock_runtime(dir.path(), &admission.endpoint_file, &script, None, false);
+
+    let opened = runtime.open("sess.agy92.1");
+    assert!(opened.ok, "{opened:?}");
+    let exec_id = opened.execution_id.expect("exec id");
+
+    let rt_p = Arc::clone(&runtime);
+    let exec_p = exec_id.clone();
+    let prompt_handle = std::thread::spawn(move || rt_p.prompt(&exec_p, "Turn 1 agy 92-char id"));
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if runtime
+            .threads()
+            .first()
+            .is_some_and(|t| t.tools.iter().any(|tool| tool.id == AGY_92_CHAR_ID_1))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let intr = runtime.interrupt(&exec_id);
+    let reply1 = prompt_handle.join().expect("prompt 1");
+    assert!(intr.ok, "{intr:?}");
+    assert_eq!(intr.status.as_deref(), Some("interrupted"));
+    assert!(reply1.ok, "{reply1:?}");
+
+    let snap1 = &runtime.threads()[0];
+    assert_eq!(
+        snap1.tools.len(),
+        1,
+        "partial update for 92-char id must merge instead of duplicating: {:?}",
+        snap1.tools
+    );
+    assert_eq!(snap1.tools[0].id, AGY_92_CHAR_ID_1);
+    assert_eq!(snap1.tools[0].title, "Edit src/lib.rs");
+    assert_eq!(snap1.tools[0].status, "cancelled");
+    assert_eq!(
+        snap1
+            .edited_files
+            .iter()
+            .find(|f| f.path == "src/lib.rs")
+            .map(|f| f.status.as_str()),
+        Some("cancelled")
+    );
+
+    // Turn 2: mock tries to resurrect Turn 1's 92-char ID as "running", then runs a second 92-char tool.
+    let reply2 = runtime.prompt(&exec_id, "Turn 2 agy 92-char id");
+    assert!(reply2.ok, "{reply2:?}");
+    assert_eq!(reply2.status.as_deref(), Some("waiting"));
+
+    let snap2 = &runtime.threads()[0];
+    assert_eq!(
+        snap2.tools.len(),
+        2,
+        "stale 92-char tool update must be dropped and not create a zombie row: {:?}",
+        snap2.tools
+    );
+    let t1 = snap2
+        .tools
+        .iter()
+        .find(|t| t.id == AGY_92_CHAR_ID_1)
+        .expect("t1");
+    assert_eq!(t1.status, "cancelled");
+    assert_eq!(t1.title, "Edit src/lib.rs");
+    let t2 = snap2
+        .tools
+        .iter()
+        .find(|t| t.id == AGY_92_CHAR_ID_2)
+        .expect("t2");
+    assert_eq!(t2.title, "Edit src/main.rs");
+    assert_eq!(t2.status, "completed");
+    assert!(runtime.shutdown(Duration::from_secs(2)));
+}
+
+#[cfg(unix)]
+#[test]
+fn user_stop_racing_end_turn_still_settles_open_tools_as_cancelled_and_reports_interrupted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let admission = spawn_wp12_admission_server(dir.path());
+    let script =
+        write_mock_acp_harness_script(dir.path(), "mock-race-end", "cancel_races_end_turn");
+    let runtime = build_mock_runtime(dir.path(), &admission.endpoint_file, &script, None, false);
+
+    let opened = runtime.open("sess.race.1");
+    assert!(opened.ok, "{opened:?}");
+    let exec_id = opened.execution_id.expect("exec id");
+
+    let rt_p = Arc::clone(&runtime);
+    let exec_p = exec_id.clone();
+    let prompt_handle = std::thread::spawn(move || rt_p.prompt(&exec_p, "Stop racing end_turn"));
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if runtime
+            .threads()
+            .first()
+            .is_some_and(|t| t.tools.iter().any(|tool| tool.id == "race-tool-1"))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let intr = runtime.interrupt(&exec_id);
+    let reply = prompt_handle.join().expect("prompt");
+    assert!(intr.ok, "{intr:?}");
+    assert_eq!(
+        intr.status.as_deref(),
+        Some("interrupted"),
+        "Stop must report interrupted even when end_turn raced in after cancel"
+    );
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.status.as_deref(), Some("interrupted"));
+
+    let snap = &runtime.threads()[0];
+    assert_eq!(snap.status, "interrupted");
+    let tool = snap
+        .tools
+        .iter()
+        .find(|t| t.id == "race-tool-1")
+        .expect("race-tool-1");
+    assert_eq!(
+        tool.status, "cancelled",
+        "open tool whose trailing update was dropped on Stop must never settle as completed"
+    );
+    assert_eq!(
+        snap.edited_files
+            .iter()
+            .find(|f| f.path == "src/race.rs")
+            .map(|f| f.status.as_str()),
+        Some("cancelled")
+    );
+    assert!(runtime.shutdown(Duration::from_secs(2)));
+}
+
+#[cfg(unix)]
+#[test]
+fn idle_child_exit_marks_recovery_and_stale_reader_generation_is_rejected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let admission = spawn_wp12_admission_server(dir.path());
+    let script =
+        write_mock_acp_harness_script(dir.path(), "mock-idle-exit", "exit_while_idle_once");
+    let runtime = build_mock_runtime(dir.path(), &admission.endpoint_file, &script, None, false);
+
+    let opened = runtime.open("sess.idleexit.1");
+    assert!(opened.ok, "{opened:?}");
+    let exec_id = opened.execution_id.expect("exec id");
+
+    // Verify stale generation frames are immediately rejected by on_line_for_generation.
+    let stale_gen = {
+        let rt = runtime.shared.runtime.lock().expect("runtime");
+        rt.generation.saturating_sub(1)
+    };
+    assert!(!runtime.on_line_for_generation(
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "exit_while_idle_once-sess-1",
+                "update": { "sessionUpdate": "session_info_update", "title": "Stale Reader" }
+            }
+        })
+        .to_string(),
+        stale_gen
+    ));
+    assert_ne!(runtime.threads()[0].title, "Stale Reader");
+
+    // Turn 1 succeeds, then child exits while idle.
+    let reply1 = runtime.prompt(&exec_id, "Turn 1");
+    assert!(reply1.ok, "{reply1:?}");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let marked = runtime
+            .shared
+            .runtime
+            .lock()
+            .expect("runtime")
+            .turn_states
+            .get(&exec_id)
+            .is_some_and(|ts| ts.needs_session_recovery);
+        if marked && !runtime.is_child_running() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        runtime
+            .shared
+            .runtime
+            .lock()
+            .expect("runtime")
+            .turn_states
+            .get(&exec_id)
+            .is_some_and(|ts| ts.needs_session_recovery),
+        "unexpected child exit while idle must mark thread for session recovery"
+    );
+
+    // Turn 2 automatically respawns and recovers via session/load instead of failing BrokenPipe.
+    let reply2 = runtime.prompt(&exec_id, "Turn 2 after idle crash");
+    assert!(reply2.ok, "{reply2:?}");
+    assert_eq!(reply2.status.as_deref(), Some("waiting"));
+    assert!(runtime.threads()[0]
+        .messages
+        .iter()
+        .any(|m| m.role == "agent" && m.text.contains("recovered-after-idle-exit")));
+    assert!(runtime.shutdown(Duration::from_secs(2)));
+}
+
+#[cfg(unix)]
+#[test]
+fn host_sleep_clock_jump_resets_idle_timer_without_spurious_timeout() {
+    struct SleepSimulatingClock {
+        millis: AtomicU64,
+    }
+    impl TurnClock for SleepSimulatingClock {
+        fn now(&self) -> Duration {
+            Duration::from_millis(self.millis.load(Ordering::SeqCst))
+        }
+        fn guards_host_sleep_overrun(&self) -> bool {
+            true
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let admission = spawn_wp12_admission_server(dir.path());
+    let script =
+        write_mock_acp_harness_script(dir.path(), "mock-sleep-wake", "sleep_jump_then_finish");
+    let runtime = build_mock_runtime(dir.path(), &admission.endpoint_file, &script, None, false);
+
+    let clock = Arc::new(SleepSimulatingClock {
+        millis: AtomicU64::new(0),
+    });
+    runtime.set_turn_clock(Arc::clone(&clock) as Arc<dyn TurnClock>);
+    runtime.set_turn_watchdog_config(TurnWatchdogConfig {
+        idle_timeout: Duration::from_secs(900),
+        cancel_wait_timeout: Duration::from_secs(15),
+        max_turn_duration: None,
+        poll_interval: Duration::from_millis(15),
+    });
+
+    let opened = runtime.open("sess.sleep.1");
+    assert!(opened.ok, "{opened:?}");
+    let exec_id = opened.execution_id.expect("exec id");
+
+    // Simulate a 20-minute OS Modern Standby clock jump during a single 15 ms poll slice.
+    let rt_watch = Arc::clone(&runtime);
+    let clock_watch = Arc::clone(&clock);
+    let jumper = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if rt_watch
+                .threads()
+                .first()
+                .is_some_and(|t| t.tools.iter().any(|tool| tool.id == "sleep-tool-1"))
+            {
+                clock_watch
+                    .millis
+                    .fetch_add(1_200_000, Ordering::SeqCst);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+
+    let reply = runtime.prompt(&exec_id, "Survive OS sleep wake");
+    jumper.join().expect("jumper");
+
+    assert!(
+        reply.ok,
+        "single poll-slice host sleep jump must reset idle timer instead of cancelling: {reply:?}"
+    );
+    assert_eq!(reply.status.as_deref(), Some("waiting"));
+    assert!(runtime.threads()[0]
+        .messages
+        .iter()
+        .any(|m| m.role == "agent" && m.text.contains("survived-host-sleep")));
     assert!(runtime.shutdown(Duration::from_secs(2)));
 }

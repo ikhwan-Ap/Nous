@@ -100,8 +100,24 @@ test('turn idle timeout and cancel-kill reasons render honest plain sentences', 
     'Cursor stopped responding for 15 minutes; the turn was cancelled.',
   );
   assert.equal(
-    describeAcpRefusal('turn_idle_timeout', 'agy'),
+    describeAcpRefusal('turn_idle_timeout', 'agy', { idleTimeoutSecs: 900 }),
     'Agy stopped responding for 15 minutes; the turn was cancelled.',
+  );
+  assert.equal(
+    describeAcpRefusal('turn_idle_timeout', 'cursor-agent', { idleTimeoutSecs: 300 }),
+    'Cursor stopped responding for 5 minutes; the turn was cancelled.',
+  );
+  assert.equal(
+    describeAcpRefusal('turn_idle_timeout', 'agy', { idleTimeoutSecs: 60 }),
+    'Agy stopped responding for 1 minute; the turn was cancelled.',
+  );
+  assert.equal(
+    describeAcpRefusal('turn_idle_timeout', 'agy', { idleTimeoutSecs: 45 }),
+    'Agy stopped responding for 45 seconds; the turn was cancelled.',
+  );
+  assert.equal(
+    describeAcpRefusal('turn_idle_timeout', 'cursor-agent', { idleTimeoutSecs: 90 }),
+    'Cursor stopped responding for 1m 30s; the turn was cancelled.',
   );
   assert.equal(
     describeAcpRefusal('harness_killed_after_cancel', 'cursor-agent'),
@@ -123,6 +139,33 @@ test('turn idle timeout and cancel-kill reasons render honest plain sentences', 
     describeAcpRefusal('harness_killed_after_cancel', 'cursor-agent') ?? '',
     /did not accept/i,
   );
+});
+
+test('applyAcpUpdate preserves 92-char agy toolId and settles edited file status', () => {
+  const longId = 'call-12345678-1234-1234-1234-1234567890ab-composer_call_abcdef01-2345-6789-abcd-ef0123456789';
+  assert.equal(longId.length, 92);
+  let threads = applyAcpUpdate([], {
+    executionId: 'desktop.exec.agy92',
+    kind: 'tool',
+    toolId: longId,
+    toolName: 'edit',
+    title: 'Edit src/lib.rs',
+    status: 'in_progress',
+    path: 'src/lib.rs',
+  });
+  threads = applyAcpUpdate(threads, {
+    executionId: 'desktop.exec.agy92',
+    kind: 'tool',
+    toolId: longId,
+    toolName: 'edit',
+    title: 'Edit src/lib.rs',
+    status: 'cancelled',
+    path: 'src/lib.rs',
+  });
+  assert.equal(threads[0]?.tools.length, 1);
+  assert.equal(threads[0]?.tools[0]?.id, longId);
+  assert.equal(threads[0]?.tools[0]?.status, 'cancelled');
+  assert.equal(threads[0]?.editedFiles?.[0]?.status, 'cancelled');
 });
 
 test('refresh keeps client permissions and snapshot thinking, files, and config', () => {

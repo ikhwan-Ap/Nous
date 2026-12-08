@@ -35,7 +35,7 @@ use super::{
     AcpReply, AcpRuntime, RuntimeState, Thread, ToolRow, HOST_STATE_POISONED,
 };
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -65,12 +65,33 @@ pub const REASON_HARNESS_KILLED_AFTER_CANCEL: &str = "harness_killed_after_cance
 pub const REASON_TURN_MAX_DURATION_EXCEEDED: &str = "turn_max_duration_exceeded";
 
 /// Maximum bounded IDs retained per thread for stale-update suppression.
-const MAX_CLOSED_TURN_IDS: usize = 512;
+pub(in crate::acp) const MAX_CLOSED_TURN_IDS: usize = 512;
+
+/// Maximum characters preserved for a normalized ACP `toolCallId` (matching
+/// `messageId` and frontend `optionalId`, accommodating 92-char `agy` IDs).
+pub(in crate::acp) const TOOL_ID_LIMIT: usize = 160;
+
+/// Display fallback used only when a tool frame omits `toolCallId`. Never
+/// recorded in or checked against `closed_tool_ids`.
+const TOOL_ID_FALLBACK: &str = "tool";
+
+/// Overrun threshold above which a single real-clock watchdog poll slice is
+/// treated as host OS sleep/wake (e.g. Windows Modern Standby QPC advance)
+/// rather than agent silence.
+pub const HOST_SLEEP_OVERRUN_TOLERANCE: Duration = Duration::from_secs(30);
 
 /// Monotonic clock abstraction for `session/prompt` idle & cancel timing so
 /// unit tests can simulate multi-hundred-second turns deterministically.
 pub trait TurnClock: Send + Sync {
     fn now(&self) -> Duration;
+
+    /// True for clocks backed by host time where a single short `recv_timeout`
+    /// slice overrunning by `> HOST_SLEEP_OVERRUN_TOLERANCE` indicates OS
+    /// suspend/wake rather than agent silence. Synthetic test clocks default to
+    /// `false` so simulated clock jumps stay deterministic.
+    fn guards_host_sleep_overrun(&self) -> bool {
+        false
+    }
 }
 
 /// Real monotonic clock backed by `std::time::Instant`.
@@ -95,6 +116,61 @@ impl Default for SystemTurnClock {
 impl TurnClock for SystemTurnClock {
     fn now(&self) -> Duration {
         self.origin.elapsed()
+    }
+
+    fn guards_host_sleep_overrun(&self) -> bool {
+        true
+    }
+}
+
+/// Normalize an explicit ACP `toolCallId` (trim + clip to `TOOL_ID_LIMIT`).
+/// Returns `None` when absent or empty so callers share one exact key for
+/// lookup, insert, closed-ID recording, and closed-ID filtering.
+pub(in crate::acp) fn normalize_explicit_tool_id(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(clip(trimmed, TOOL_ID_LIMIT))
+}
+
+/// Bounded FIFO ring backed by a `HashSet` + `VecDeque` that evicts the oldest
+/// entries once `capacity` is reached so recent cancelled turns always stay
+/// isolated.
+#[derive(Default)]
+pub(in crate::acp) struct BoundedIdRing {
+    set: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl BoundedIdRing {
+    pub(in crate::acp) fn insert(&mut self, id: String, capacity: usize) {
+        if capacity == 0 || self.set.contains(&id) {
+            return;
+        }
+        while self.set.len() >= capacity {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(id.clone());
+        self.set.insert(id);
+    }
+
+    pub(in crate::acp) fn contains(&self, id: &str) -> bool {
+        self.set.contains(id)
+    }
+
+    pub(in crate::acp) fn clear(&mut self) {
+        self.set.clear();
+        self.order.clear();
+    }
+
+    #[cfg(test)]
+    pub(in crate::acp) fn len(&self) -> usize {
+        self.set.len()
     }
 }
 
@@ -212,9 +288,9 @@ pub(in crate::acp) struct ThreadTurnState {
     /// the child and reattaches (`session/load`, falling back to `session/new`).
     pub(in crate::acp) needs_session_recovery: bool,
     /// Bounded tool IDs from prior closed turns to reject late stale updates.
-    pub(in crate::acp) closed_tool_ids: HashSet<String>,
+    pub(in crate::acp) closed_tool_ids: BoundedIdRing,
     /// Bounded message IDs from prior closed turns to reject late stale chunks.
-    pub(in crate::acp) closed_message_ids: HashSet<String>,
+    pub(in crate::acp) closed_message_ids: BoundedIdRing,
 }
 
 /// Outcome of a single `run_prompt_with_watchdog` invocation.
@@ -292,10 +368,9 @@ pub(in crate::acp) fn merge_tool_call_update(
     update: &Value,
     cwd: &Path,
 ) -> MergedToolRow {
-    let raw_id = update
-        .get("toolCallId")
-        .and_then(|value| value.as_str())
-        .unwrap_or("tool");
+    let normalized_id =
+        normalize_explicit_tool_id(update.get("toolCallId").and_then(Value::as_str))
+            .unwrap_or_else(|| TOOL_ID_FALLBACK.to_string());
     let raw_kind = update
         .get("kind")
         .and_then(|value| value.as_str())
@@ -315,7 +390,7 @@ pub(in crate::acp) fn merge_tool_call_update(
     let diff = tool_diff(update, cwd);
     let sha = tool_sha(update);
 
-    if let Some(existing) = tools.iter_mut().find(|tool| tool.id == raw_id) {
+    if let Some(existing) = tools.iter_mut().find(|tool| tool.id == normalized_id) {
         if let Some(kind) = raw_kind {
             existing.name = clip(kind, 40);
             existing.category = classify_tool_category(kind).to_string();
@@ -353,7 +428,7 @@ pub(in crate::acp) fn merge_tool_call_update(
         let title = raw_title.unwrap_or(name);
         let status = raw_status.unwrap_or("running");
         let row = ToolRow {
-            id: clip(raw_id, 80),
+            id: normalized_id,
             name: clip(name, 40),
             category: category.to_string(),
             title: clip(title, 80),
@@ -377,15 +452,37 @@ pub(in crate::acp) fn merge_tool_call_update(
     }
 }
 
-/// Settle every non-terminal tool row on `thread` to `"completed"` (when
-/// `succeeded == true`) or `"cancelled"` (otherwise) and return the Channel-1
-/// `nous://acp` payloads to emit so the live UI updates immediately.
+/// Settle every non-terminal tool row (and non-`"opened"` file/edited_file
+/// rows) on `thread` to `"completed"` (when `succeeded == true`) or
+/// `"cancelled"` (otherwise) and return the Channel-1 `nous://acp` payloads to
+/// emit so the live UI updates immediately.
 pub(in crate::acp) fn settle_open_tools(thread: &mut Thread, succeeded: bool) -> Vec<Value> {
     let target_status = if succeeded { "completed" } else { "cancelled" };
+    for file in &mut thread.files {
+        if !file.status.eq_ignore_ascii_case("opened") && !is_terminal_tool_status(&file.status) {
+            file.status = target_status.to_string();
+        }
+    }
+    for file in &mut thread.edited_files {
+        if !is_terminal_tool_status(&file.status) {
+            file.status = target_status.to_string();
+        }
+    }
+    let known_file_paths: HashSet<&str> = thread
+        .files
+        .iter()
+        .map(|f| f.path.as_str())
+        .chain(thread.edited_files.iter().map(|f| f.path.as_str()))
+        .collect();
     let mut payloads = Vec::new();
     for tool in &mut thread.tools {
         if !is_terminal_tool_status(&tool.status) {
             tool.status = target_status.to_string();
+            let path_val = if !tool.target.is_empty() && known_file_paths.contains(tool.target.as_str()) {
+                Value::String(tool.target.clone())
+            } else {
+                Value::Null
+            };
             payloads.push(json!({
                 "executionId": thread.execution_id,
                 "kind": "tool",
@@ -395,6 +492,7 @@ pub(in crate::acp) fn settle_open_tools(thread: &mut Thread, succeeded: bool) ->
                 "title": tool.title,
                 "status": tool.status,
                 "target": tool.target,
+                "path": path_val,
                 "opened": tool.category == "read",
                 "diff": tool.diff,
                 "sha": tool.sha,
@@ -418,17 +516,16 @@ pub(in crate::acp) fn settle_thread_thinking(thread: &mut Thread) {
 
 fn record_closed_turn_ids(ts: &mut ThreadTurnState, thread: &Thread) {
     for tool in &thread.tools {
-        if ts.closed_tool_ids.len() >= MAX_CLOSED_TURN_IDS {
-            break;
+        if let Some(norm_id) = normalize_explicit_tool_id(Some(&tool.id)) {
+            if norm_id != TOOL_ID_FALLBACK {
+                ts.closed_tool_ids.insert(norm_id, MAX_CLOSED_TURN_IDS);
+            }
         }
-        ts.closed_tool_ids.insert(tool.id.clone());
     }
     for msg in &thread.messages {
         if let Some(ref mid) = msg.message_id {
-            if ts.closed_message_ids.len() >= MAX_CLOSED_TURN_IDS {
-                break;
-            }
-            ts.closed_message_ids.insert(mid.clone());
+            ts.closed_message_ids
+                .insert(mid.clone(), MAX_CLOSED_TURN_IDS);
         }
     }
 }
@@ -511,12 +608,12 @@ pub(in crate::acp) fn allow_and_touch_session_update(
             return false;
         }
         if matches!(kind, "tool_call" | "tool_call_update") {
-            let id = update
-                .get("toolCallId")
-                .and_then(|value| value.as_str())
-                .unwrap_or("tool");
-            if ts.closed_tool_ids.contains(id) {
-                return false;
+            if let Some(norm_id) =
+                normalize_explicit_tool_id(update.get("toolCallId").and_then(Value::as_str))
+            {
+                if norm_id != TOOL_ID_FALLBACK && ts.closed_tool_ids.contains(&norm_id) {
+                    return false;
+                }
             }
         } else if matches!(
             kind,
@@ -535,6 +632,22 @@ pub(in crate::acp) fn allow_and_touch_session_update(
         }
     }
     true
+}
+
+/// Mark all live threads in `rt.threads` for clean session recovery on their
+/// next prompt (called when the shared child is killed or exits unexpectedly).
+pub(in crate::acp) fn mark_all_threads_for_session_recovery_in_rt(rt: &mut RuntimeState) {
+    let exec_ids: Vec<String> = rt
+        .threads
+        .iter()
+        .map(|t| t.execution_id.clone())
+        .collect();
+    for exec_id in exec_ids {
+        rt.turn_states
+            .entry(exec_id)
+            .or_default()
+            .needs_session_recovery = true;
+    }
 }
 
 /// Begin a managed prompt turn inside `RuntimeState` (under `runtime` lock).
@@ -627,6 +740,10 @@ impl AcpRuntime {
         if let Ok(mut rt) = self.shared.lock_runtime() {
             if let Some(ts) = rt.turn_states.get_mut(execution_id) {
                 ts.needs_session_recovery = false;
+                // Fresh `session/new` has its own session ID namespace, so
+                // closed IDs from the replaced session cannot collide.
+                ts.closed_tool_ids.clear();
+                ts.closed_message_ids.clear();
             }
         }
     }
@@ -653,17 +770,7 @@ impl AcpRuntime {
         if let Ok(mut rt) = self.shared.lock_runtime() {
             rt.meta.ready = false;
             rt.meta.reason = None;
-            let exec_ids: Vec<String> = rt
-                .threads
-                .iter()
-                .map(|t| t.execution_id.clone())
-                .collect();
-            for exec_id in exec_ids {
-                rt.turn_states
-                    .entry(exec_id)
-                    .or_default()
-                    .needs_session_recovery = true;
-            }
+            mark_all_threads_for_session_recovery_in_rt(&mut rt);
         }
         let _ = self.stop_child(Duration::from_secs(2));
     }
@@ -832,6 +939,10 @@ impl AcpRuntime {
             }
             if let Some(ts) = rt.turn_states.get_mut(execution_id) {
                 ts.needs_session_recovery = false;
+                // Fresh `session/new` has its own session ID namespace, so
+                // closed IDs from the replaced session cannot collide.
+                ts.closed_tool_ids.clear();
+                ts.closed_message_ids.clear();
             }
         }
         self.persist_thread_index_row(execution_id);
@@ -982,7 +1093,10 @@ impl AcpRuntime {
         // holding any runtime or policy mutex across blocking waits.
         let outcome = loop {
             enum StepAction {
-                Wait(Duration),
+                Wait {
+                    step: Duration,
+                    slice_started_at: Duration,
+                },
                 SendCancel,
                 KillChild(CancelReason),
             }
@@ -1014,7 +1128,10 @@ impl AcpRuntime {
                 match active.stage {
                     PromptStage::Preparing | PromptStage::WritingPrompt => {
                         active.stage = PromptStage::AwaitingResponse;
-                        StepAction::Wait(poll)
+                        StepAction::Wait {
+                            step: poll,
+                            slice_started_at: now,
+                        }
                     }
                     PromptStage::AwaitingResponse => {
                         if let Some(reason) = active.cancel_requested {
@@ -1032,7 +1149,10 @@ impl AcpRuntime {
                                     started_at: now,
                                 };
                                 ts.accepting_updates = false;
-                                StepAction::Wait(poll.min(cfg.cancel_wait_timeout))
+                                StepAction::Wait {
+                                    step: poll.min(cfg.cancel_wait_timeout),
+                                    slice_started_at: now,
+                                }
                             }
                         } else if has_pending_permission {
                             // Pending user approval pauses the idle watchdog.
@@ -1050,10 +1170,16 @@ impl AcpRuntime {
                                     ts.accepting_updates = false;
                                     StepAction::SendCancel
                                 } else {
-                                    StepAction::Wait(max_dur.saturating_sub(total).min(poll))
+                                    StepAction::Wait {
+                                        step: max_dur.saturating_sub(total).min(poll),
+                                        slice_started_at: now,
+                                    }
                                 }
                             } else {
-                                StepAction::Wait(poll)
+                                StepAction::Wait {
+                                    step: poll,
+                                    slice_started_at: now,
+                                }
                             }
                         } else {
                             let max_exceeded = cfg.max_turn_duration.is_some_and(|max_dur| {
@@ -1086,7 +1212,10 @@ impl AcpRuntime {
                                         let total = now.saturating_sub(active.turn_started_at);
                                         remaining = remaining.min(max_dur.saturating_sub(total));
                                     }
-                                    StepAction::Wait(remaining.min(poll))
+                                    StepAction::Wait {
+                                        step: remaining.min(poll),
+                                        slice_started_at: now,
+                                    }
                                 }
                             }
                         }
@@ -1107,7 +1236,10 @@ impl AcpRuntime {
                             StepAction::KillChild(reason)
                         } else {
                             let remaining = cfg.cancel_wait_timeout.saturating_sub(elapsed);
-                            StepAction::Wait(remaining.min(poll))
+                            StepAction::Wait {
+                                step: remaining.min(poll),
+                                slice_started_at: now,
+                            }
                         }
                     }
                 }
@@ -1123,7 +1255,10 @@ impl AcpRuntime {
                     self.kill_unresponsive_child_and_mark_recovery();
                     break PromptOutcome::KilledAfterCancel { cause };
                 }
-                StepAction::Wait(step) => match receiver.recv_timeout(step) {
+                StepAction::Wait {
+                    step,
+                    slice_started_at,
+                } => match receiver.recv_timeout(step) {
                     Ok(value) => {
                         let cancel_cause = {
                             let Ok(mut rt) = self.shared.lock_runtime() else {
@@ -1153,18 +1288,11 @@ impl AcpRuntime {
                                 break PromptOutcome::MaxDurationCancelled;
                             }
                             Some(CancelReason::UserInterrupt) => {
-                                if value.get("error").is_some() {
-                                    break PromptOutcome::UserCancelled;
-                                }
-                                let result_val = value.get("result").cloned().unwrap_or(json!({}));
-                                let stop = result_val
-                                    .get("stopReason")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("cancelled");
-                                if stop == "cancelled" {
-                                    break PromptOutcome::UserCancelled;
-                                }
-                                break PromptOutcome::Completed(result_val);
+                                // Once operator Stop closed `accepting_updates` and sent
+                                // `session/cancel`, trailing tool/message updates may have
+                                // been dropped, so settle as cancelled regardless of any
+                                // racing `end_turn` stopReason.
+                                break PromptOutcome::UserCancelled;
                             }
                             None => {
                                 if let Some(err) = value.get("error") {
@@ -1178,7 +1306,26 @@ impl AcpRuntime {
                             }
                         }
                     }
-                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Timeout) => {
+                        // Guard against host OS suspend/wake clock jumps (e.g.
+                        // Windows Modern Standby QPC advance) on real host clocks.
+                        if let Ok(mut rt) = self.shared.lock_runtime() {
+                            if rt.turn_clock.guards_host_sleep_overrun() {
+                                let after = rt.turn_clock.now();
+                                let overrun = after.saturating_sub(slice_started_at);
+                                if overrun > step.saturating_add(HOST_SLEEP_OVERRUN_TOLERANCE) {
+                                    if let Some(ts) = rt.turn_states.get_mut(execution_id) {
+                                        if let Some(ref mut active) = ts.active {
+                                            if matches!(active.stage, PromptStage::AwaitingResponse) {
+                                                active.last_activity_at = after;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     Err(RecvTimeoutError::Disconnected) => {
                         if self.shared.is_poisoned() {
                             break PromptOutcome::Poisoned;
@@ -1293,10 +1440,11 @@ impl AcpRuntime {
             Err(_) => ("done", "failed", "turn_completed", None, false),
         };
 
-        let (bytes, settled_tools, waiters) = {
+        let (bytes, settled_tools, waiters, idle_timeout_secs) = {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
             };
+            let idle_timeout_secs = rt.turn_watchdog_config.idle_timeout.as_secs();
             if matches!(result, Err(reason) if reason == "auth_required")
                 && rt.meta.harness == thread_harness
             {
@@ -1337,7 +1485,7 @@ impl AcpRuntime {
                 }
                 w
             };
-            (bytes, settled_tools, waiters)
+            (bytes, settled_tools, waiters, idle_timeout_secs)
         };
 
         for payload in settled_tools {
@@ -1372,7 +1520,17 @@ impl AcpRuntime {
         let final_reply = match result {
             Ok(_) => AcpReply::success(Some(execution_id.to_string()), thread_harness, status),
             Err(reason) => {
-                AcpReply::failure_for_thread(execution_id.to_string(), thread_harness, status, reason)
+                let reply = AcpReply::failure_for_thread(
+                    execution_id.to_string(),
+                    thread_harness,
+                    status,
+                    reason,
+                );
+                if reason == REASON_TURN_IDLE_TIMEOUT {
+                    reply.with_idle_timeout_secs(idle_timeout_secs)
+                } else {
+                    reply
+                }
             }
         };
         for tx in waiters {

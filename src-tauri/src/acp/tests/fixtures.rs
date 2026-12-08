@@ -197,6 +197,17 @@ if (mode === 'idle_honor_cancel' && activePromptId !== null) {{
   const pid = activePromptId;
   activePromptId = null;
   send({{ jsonrpc: '2.0', id: pid, result: {{ stopReason: 'cancelled' }} }});
+}} else if (mode === 'agy_long_id_leaks' && activePromptId !== null) {{
+  const pid = activePromptId;
+  activePromptId = null;
+  send({{ jsonrpc: '2.0', id: pid, result: {{ stopReason: 'cancelled' }} }});
+}} else if (mode === 'cancel_races_end_turn' && activePromptId !== null) {{
+  const pid = activePromptId;
+  const sid = activePromptSid;
+  activePromptId = null;
+  // Simulate an in-flight failed tool update + end_turn racing after Stop closed updates.
+  send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call_update', toolCallId: 'race-tool-1', status: 'failed' }} }} }});
+  send({{ jsonrpc: '2.0', id: pid, result: {{ stopReason: 'end_turn' }} }});
 }}
   }} else if (method === 'session/prompt') {{
 promptCount += 1;
@@ -246,6 +257,43 @@ if (mode === 'fail_always') {{
   send({{ jsonrpc: '2.0', id: 777, method: 'session/request_permission', params: {{ sessionId: sid, toolCall: {{ kind: 'command', title: 'Run cargo test', rawInput: {{ command: 'cargo test' }} }}, options: [{{ optionId: 'allow_once', kind: 'allow_once' }}, {{ optionId: 'reject_once', kind: 'reject_once' }}] }} }});
 }} else if (mode === 'queued_cancel_honor') {{
   // Wait for session/cancel which must arrive strictly after this session/prompt.
+}} else if (mode === 'agy_long_id_leaks') {{
+  const id1 = 'call-12345678-1234-1234-1234-1234567890ab-composer_call_abcdef01-2345-6789-abcd-ef0123456789';
+  const id2 = 'call-22222222-2222-2222-2222-222222222222-composer_call_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  if (promptCount === 1) {{
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call', toolCallId: id1, kind: 'edit', title: 'Edit src/lib.rs', status: 'in_progress', locations: [{{ path: 'src/lib.rs' }}] }} }} }});
+    // Partial update omitting kind/title must merge into the same 92-char row.
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call_update', toolCallId: id1, status: 'in_progress' }} }} }});
+  }} else {{
+    // Attempt late stale update for Turn 1's 92-char toolCallId.
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call_update', toolCallId: id1, status: 'running' }} }} }});
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call', toolCallId: id2, kind: 'edit', title: 'Edit src/main.rs', status: 'in_progress', locations: [{{ path: 'src/main.rs' }}] }} }} }});
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call_update', toolCallId: id2, status: 'completed' }} }} }});
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'agent_message_chunk', messageId: 'm2-agy', content: {{ type: 'text', text: 'agy-long-id-turn-2' }} }} }} }});
+    activePromptId = null;
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{ stopReason: 'end_turn' }} }});
+  }}
+}} else if (mode === 'cancel_races_end_turn') {{
+  send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call', toolCallId: 'race-tool-1', kind: 'edit', title: 'Edit src/race.rs', status: 'in_progress', locations: [{{ path: 'src/race.rs' }}] }} }} }});
+}} else if (mode === 'exit_while_idle_once') {{
+  activePromptId = null;
+  if (runNumber === 1) {{
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'agent_message_chunk', messageId: 'm-idle-1', content: {{ type: 'text', text: 'turn-1-before-crash' }} }} }} }});
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{ stopReason: 'end_turn' }} }});
+    setTimeout(() => process.exit(0), 25);
+  }} else {{
+    send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'agent_message_chunk', messageId: 'm-idle-2', content: {{ type: 'text', text: 'recovered-after-idle-exit' }} }} }} }});
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{ stopReason: 'end_turn' }} }});
+  }}
+}} else if (mode === 'sleep_jump_then_finish') {{
+  send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'tool_call', toolCallId: 'sleep-tool-1', kind: 'read', title: 'Read src/lib.rs', status: 'running' }} }} }});
+  setTimeout(() => {{
+    if (activePromptId === msg.id) {{
+      activePromptId = null;
+      send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: sid, update: {{ sessionUpdate: 'agent_message_chunk', messageId: 'm-wake', content: {{ type: 'text', text: 'survived-host-sleep' }} }} }} }});
+      send({{ jsonrpc: '2.0', id: msg.id, result: {{ stopReason: 'end_turn' }} }});
+    }}
+  }}, 90);
 }} else {{
   activePromptId = null;
   send({{

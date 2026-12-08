@@ -168,6 +168,25 @@ impl AcpRuntime {
         stdin.flush().map_err(|_| "not_running")
     }
 
+    /// Process one incoming JSON-RPC stdout line only when `rt.generation`
+    /// still matches `expected_generation`, so a lingering reader thread from
+    /// an earlier killed child stops immediately instead of dispatching stale
+    /// frames into a freshly respawned child.
+    pub(in crate::acp) fn on_line_for_generation(
+        self: &Arc<Self>,
+        line: &str,
+        expected_generation: u64,
+    ) -> bool {
+        let current_gen = match self.shared.lock_runtime() {
+            Ok(rt) => rt.generation,
+            Err(_) => return false,
+        };
+        if current_gen != expected_generation {
+            return false;
+        }
+        self.on_line(line)
+    }
+
     /// Process one incoming JSON-RPC stdout line. Returns `false` when host
     /// runtime state is poisoned so the reader loop exits cleanly.
     pub(in crate::acp) fn on_line(self: &Arc<Self>, line: &str) -> bool {

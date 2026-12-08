@@ -913,7 +913,7 @@ export function applyAcpUpdate(
     }
   } else if (payload.kind === 'tool') {
     next = settleThinking(next, nowMs);
-    const id = text(payload.toolId, 80) || 'tool';
+    const id = text(payload.toolId, 160) || 'tool';
     const tools = next.tools.slice();
     const toolIndex = tools.findIndex((item) => item.id === id);
     const previous = toolIndex >= 0 ? tools[toolIndex] : undefined;
@@ -1615,7 +1615,32 @@ function refusalHarnessLabel(harness: string): string {
   return 'The harness';
 }
 
-export function describeAcpRefusal(reason: string | null, harness: string): string | null {
+function formatIdleTimeoutBound(secs: number | null | undefined): string {
+  if (typeof secs !== 'number' || !Number.isFinite(secs) || secs <= 0) {
+    return '15 minutes';
+  }
+  const wholeSecs = Math.round(secs);
+  if (wholeSecs % 60 === 0) {
+    const mins = wholeSecs / 60;
+    return mins === 1 ? '1 minute' : `${mins} minutes`;
+  }
+  if (wholeSecs < 60) {
+    return wholeSecs === 1 ? '1 second' : `${wholeSecs} seconds`;
+  }
+  const mins = Math.floor(wholeSecs / 60);
+  const rem = wholeSecs % 60;
+  return `${mins}m ${rem}s`;
+}
+
+export interface AcpRefusalContext {
+  readonly idleTimeoutSecs?: number | null;
+}
+
+export function describeAcpRefusal(
+  reason: string | null,
+  harness: string,
+  context?: AcpRefusalContext,
+): string | null {
   if (!reason) return null;
   if (reason === 'auth_required' && harness === 'cursor-agent') {
     return 'Authentication required. Run NO_OPEN_BROWSER=1 cursor-agent login once and approve the link it prints. Nous will not start another login.';
@@ -1667,7 +1692,7 @@ export function describeAcpRefusal(reason: string | null, harness: string): stri
   if (reason === 'consent_required') return 'Cross-harness replay requires explicit confirmation and was cancelled.';
   if (reason === 'protocol_frame_too_large') return 'The harness returned a response frame that exceeded the safety bound.';
   if (reason === 'turn_idle_timeout') {
-    return `${refusalHarnessLabel(harness)} stopped responding for 15 minutes; the turn was cancelled.`;
+    return `${refusalHarnessLabel(harness)} stopped responding for ${formatIdleTimeoutBound(context?.idleTimeoutSecs)}; the turn was cancelled.`;
   }
   if (reason === 'turn_max_duration_exceeded') {
     return `${refusalHarnessLabel(harness)} reached the configured maximum turn duration; the turn was cancelled.`;
