@@ -4,8 +4,9 @@
 //! - `NOUS_HARNESS=cursor-agent` (default) runs `cursor-agent acp`.
 //! - `NOUS_HARNESS=grok-build` runs `grok agent stdio`.
 //! - `NOUS_HARNESS=agy` runs `agy acp`.
-//!
-//! `claude-code` is not driven here.
+//! - `NOUS_HARNESS=claude-code` runs `claude-agent-acp` (v1 ACP adapter;
+//!   defaults to the user's own Claude Code CLI login; `--hide-claude-auth`
+//!   when `claudeApiKeyOnly` is enabled).
 //!
 //! Live text stays in this process and is emitted to the operator window.
 //! PostgreSQL receives only the bounded activity the TypeScript mapper accepts.
@@ -52,12 +53,13 @@ use crate::keychain::KeychainBackend;
 use crate::keychain::OsKeychain;
 use crate::settings_store::{
     is_valid_project_id, resolve_effective_settings, GlobalSettings, ProviderSettings,
-    SettingsStore, HELD_FALLBACK_HARNESSES,
+    SettingsStore,
 };
 use context_bridge::{
     fetch_first_prompt_k5_context, is_k5_context_echo, ContextStatusDto, K5_START_CONTEXT_TIMEOUT,
 };
 use harnesses::agy::{agy_model_from_env, reported_agy_current_model, AgyDriver};
+use harnesses::claude::{claude_model_from_env, is_forbidden_claude_mode};
 use harnesses::cursor::cursor_model_from_env;
 use harnesses::grok::grok_model_from_env;
 use harnesses::{
@@ -215,6 +217,7 @@ pub(in crate::acp) fn initial_model_for_harness(harness: &str) -> String {
         "grok-build" => grok_model_from_env(),
         "cursor-agent" => cursor_model_from_env(),
         "agy" => agy_model_from_env(),
+        "claude-code" => claude_model_from_env(),
         _ => String::new(),
     }
 }
@@ -458,6 +461,10 @@ fn resolve_binary_in_path(names: &[&str], path: &str) -> Option<PathBuf> {
                 if exe.is_file() {
                     return Some(exe);
                 }
+                let cmd = Path::new(dir).join(format!("{name}.cmd"));
+                if cmd.is_file() {
+                    return Some(cmd);
+                }
             }
         }
     }
@@ -569,7 +576,7 @@ impl AcpRuntime {
                     grok_watchdog_timeout: Duration::from_secs(GROK_PERMISSION_WATCHDOG_SECS),
                     k5_context_timeout: K5_START_CONTEXT_TIMEOUT,
                     #[cfg(test)]
-                    session_load_timeout: Duration::from_secs(30),
+                    session_load_timeout: Duration::ZERO,
                 }),
                 policy: Mutex::new(PolicyState {
                     permission_policy: startup_policy,
@@ -791,6 +798,24 @@ impl AcpRuntime {
         Ok(f(driver))
     }
 
+    pub(in crate::acp) fn session_load_timeout_for(&self, harness_kind: &str) -> Duration {
+        #[cfg(test)]
+        {
+            if let Ok(rt) = self.shared.lock_runtime() {
+                if !rt.session_load_timeout.is_zero() {
+                    return rt.session_load_timeout;
+                }
+            }
+        }
+        self.with_driver(harness_kind, |driver| driver.session_load_timeout())
+            .unwrap_or(Duration::from_secs(30))
+    }
+
+    pub(in crate::acp) fn session_new_timeout_for(&self, harness_kind: &str) -> Duration {
+        self.with_driver(harness_kind, |driver| driver.session_new_timeout())
+            .unwrap_or(Duration::from_secs(30))
+    }
+
     pub(in crate::acp) fn harness_policy_for(&self, harness_kind: &str) -> HarnessPolicy {
         if self.shared.is_poisoned() {
             return HarnessPolicy::fail_closed();
@@ -885,7 +910,7 @@ impl AcpRuntime {
                 return overridden;
             }
         }
-        if HELD_FALLBACK_HARNESSES.contains(&kind) {
+        if kind == "grok-build" {
             return None;
         }
         #[cfg(test)]
@@ -1320,10 +1345,14 @@ impl AcpRuntime {
         let created = match self.request(
             "session/new",
             json!({ "cwd": cwd, "mcpServers": [] }),
-            Duration::from_secs(30),
+            self.session_new_timeout_for(&harness),
         ) {
             Ok(value) => value,
             Err(reason) => {
+                if reason == "auth_required" {
+                    self.fail("auth_required");
+                    return AcpReply::failure("auth_required");
+                }
                 let Ok(rt) = self.shared.lock_runtime() else {
                     return AcpReply::failure(HOST_STATE_POISONED);
                 };
@@ -2274,6 +2303,12 @@ impl AcpRuntime {
             && !self
                 .with_driver(&thread_harness, |driver| driver.accept_model(value))
                 .unwrap_or(false)
+        {
+            return AcpReply::failure("model_rejected");
+        }
+        if thread_harness == "claude-code"
+            && config_id == "mode"
+            && is_forbidden_claude_mode(value)
         {
             return AcpReply::failure("model_rejected");
         }

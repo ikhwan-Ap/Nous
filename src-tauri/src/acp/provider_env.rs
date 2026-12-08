@@ -7,6 +7,10 @@
 //! keyfile fallback), and Item 11b (zero `login` / `--login` / `--always-approve`
 //! tokens in child spawn arguments).
 
+use crate::acp::harnesses::claude::{
+    resolve_claude_executable, CLAUDE_AGENT_ACP_PROTOCOL_ENV, CLAUDE_AGENT_ACP_PROTOCOL_V1,
+    CLAUDE_CODE_EXECUTABLE_ENV,
+};
 use crate::acp::harnesses::driver_named;
 use crate::acp::ConfigOptionDto;
 use crate::keychain::{KeychainBackend, KeychainError, SecretString, KEYRING_UNAVAILABLE_REASON};
@@ -28,11 +32,22 @@ pub const K2_DISPATCH_ONCE_SCRIPT: &str = "architecture/src/scripts/k2-dispatch-
 pub const THIRD_PARTY_AGY_BADGE: &str = "third-party via agy";
 pub const AGY_AUTH_MODE_ENV: &str = "NOUS_AGY_AUTH_MODE";
 
-const HARNESS_API_KEY_ENVS: &[&str] = &["XAI_API_KEY", "CURSOR_API_KEY", "GEMINI_API_KEY"];
+const CLAUDE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+const HARNESS_API_KEY_ENVS: &[&str] = &[
+    "XAI_API_KEY",
+    "CURSOR_API_KEY",
+    "GEMINI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    CLAUDE_OAUTH_TOKEN_ENV,
+];
 const ALL_SECRET_ENVS: &[&str] = &[
     "XAI_API_KEY",
     "CURSOR_API_KEY",
     "GEMINI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    CLAUDE_OAUTH_TOKEN_ENV,
     K2_JEV_TOKEN_ENV,
     K2_ACTIVE_SOURCE_ENV,
 ];
@@ -173,8 +188,8 @@ pub fn apply_agy_third_party_model_policy(
 }
 
 /// Canonical environment variable name for a declared provider (`grok-build`,
-/// `cursor-agent`, `agy`, `jev`). Uses `HarnessDriver::api_key_env()` first so
-/// harness modules remain authoritative once wired.
+/// `cursor-agent`, `agy`, `claude-code`, `jev`). Uses `HarnessDriver::api_key_env()`
+/// first so harness modules remain authoritative once wired.
 pub fn default_api_key_env(provider_id: &str) -> Option<&'static str> {
     if let Ok(driver) = driver_named(provider_id) {
         if let Some(env_name) = driver.api_key_env() {
@@ -185,6 +200,7 @@ pub fn default_api_key_env(provider_id: &str) -> Option<&'static str> {
         "grok-build" => Some("XAI_API_KEY"),
         "cursor-agent" => Some("CURSOR_API_KEY"),
         "agy" => Some("GEMINI_API_KEY"),
+        "claude-code" => Some("ANTHROPIC_API_KEY"),
         "jev" => Some(K2_JEV_TOKEN_ENV),
         _ => None,
     }
@@ -291,6 +307,27 @@ where
         keychain_secret.is_some() || setting_marks_keychain
     };
 
+    // US-25 Owner Decision #5: In Claude's default (login) mode (`claudeApiKeyOnly == false`),
+    // Nous ALWAYS scrubs inherited `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` and NEVER injects
+    // any API key, even if a Nous secret exists in env or OS keychain. Only CLI login is active,
+    // while `keychain_configured` stays truthful for Settings UI display/clear controls.
+    if provider_id == "claude-code" && !settings.claude_api_key_only {
+        return EffectiveCredential {
+            provider: provider_id.to_string(),
+            secret: None,
+            active_source: if cli_signed_in == Some(true) {
+                ActiveSource::CliLogin
+            } else {
+                ActiveSource::None
+            },
+            env_shadowing_keychain: false,
+            overriding_env_var: None,
+            keychain_configured,
+            keyring_available,
+            keyring_reason,
+        };
+    }
+
     // 1. Canonical provider env var (non-empty trimmed only).
     let mut env_secret: Option<(String, SecretString)> = None;
     if let Some(canonical_var) = default_api_key_env(provider_id) {
@@ -343,6 +380,7 @@ where
     if use_os_keychain && allows_keychain_mode {
         if let Some(secret) = keychain_secret {
             let prefer_cli_login = provider_id != "jev"
+                && !(provider_id == "claude-code" && settings.claude_api_key_only)
                 && effective_auth_mode == AuthMode::CliLogin
                 && cli_signed_in == Some(true);
             if !prefer_cli_login {
@@ -360,8 +398,12 @@ where
         }
     }
 
-    // 4. Native CLI login (desk harnesses only).
-    if provider_id != "jev" && cli_signed_in == Some(true) {
+    // 4. Native CLI login (desk harnesses only; excluded for `claude-code` when
+    //    `claudeApiKeyOnly` is enabled because `--hide-claude-auth` blocks CLI logins).
+    if provider_id != "jev"
+        && !(provider_id == "claude-code" && settings.claude_api_key_only)
+        && cli_signed_in == Some(true)
+    {
         return EffectiveCredential {
             provider: provider_id.to_string(),
             secret: None,
@@ -411,6 +453,21 @@ impl ChildSpawnSpec {
         self.env_set.iter().map(|(k, _)| k.as_str()).collect()
     }
 
+    /// Read non-secret operational env vars (`CLAUDE_CODE_EXECUTABLE`,
+    /// `CLAUDE_AGENT_ACP_PROTOCOL`) without ever exposing credential values.
+    pub fn non_secret_env_value(&self, key: &str) -> Option<&str> {
+        if !matches!(
+            key,
+            CLAUDE_CODE_EXECUTABLE_ENV | CLAUDE_AGENT_ACP_PROTOCOL_ENV
+        ) {
+            return None;
+        }
+        self.env_set
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.expose_secret())
+    }
+
     #[cfg(test)]
     pub(crate) fn env_value_for_test(&self, key: &str) -> Option<&str> {
         self.env_set
@@ -454,8 +511,9 @@ fn assert_no_forbidden_spawn_tokens(args: &[String]) -> Result<(), String> {
 }
 
 /// Build an isolated child `Command` spawn specification for an interactive ACP
-/// harness (`grok-build`, `cursor-agent`, `agy`), stripping all unrelated provider
-/// keys and blank env vars while injecting ONLY the active harness's key.
+/// harness (`grok-build`, `cursor-agent`, `agy`, `claude-code`), stripping all
+/// unrelated provider keys and blank env vars while enforcing per-harness
+/// credential rules.
 #[allow(clippy::too_many_arguments)]
 pub fn build_harness_spawn_spec<F>(
     harness_kind: &str,
@@ -476,11 +534,7 @@ where
     }
     let extra_args =
         validate_launch_args(&settings.launch_args).map_err(|e| e.reason_code().to_string())?;
-    let mut args: Vec<String> = driver
-        .spawn_args()
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
+    let mut args: Vec<String> = driver.spawn_args_for_settings(settings);
     args.extend(extra_args);
     assert_no_forbidden_spawn_tokens(&args)?;
 
@@ -506,10 +560,12 @@ where
     );
 
     // Headless Linux without Secret Service fails closed (`keyring_unavailable`) when
-    // `agy` is explicitly in `api_key` mode with OS keychain custody configured and no
-    // non-empty `GEMINI_API_KEY` env override is present (Decision 3 / `OQ-5`).
-    if harness_kind == "agy"
-        && effective_auth_mode == AuthMode::ApiKey
+    // `agy` is explicitly in `api_key` mode or `claude-code` is in `claudeApiKeyOnly`
+    // mode with OS keychain custody configured and no non-empty env override is present.
+    let requires_keychain_secret = (harness_kind == "agy"
+        && effective_auth_mode == AuthMode::ApiKey)
+        || (harness_kind == "claude-code" && settings.claude_api_key_only);
+    if requires_keychain_secret
         && !effective.keyring_available
         && !effective.has_secret()
         && use_os_keychain
@@ -521,10 +577,46 @@ where
         return Err(KEYRING_UNAVAILABLE_REASON.to_string());
     }
 
-    let env_remove: Vec<String> = ALL_SECRET_ENVS.iter().map(|s| (*s).to_string()).collect();
+    // US-25 Owner Decision #5:
+    // - Always remove inherited `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, plus
+    //   all cross-harness secrets in `ALL_SECRET_ENVS`.
+    // - For `claude-code` in default (login) mode (`!settings.claude_api_key_only`),
+    //   `CLAUDE_CODE_OAUTH_TOKEN` is the user's own Claude login and passes through;
+    //   in API-key-only mode (`settings.claude_api_key_only == true`), it is removed.
+    // - Bedrock/Vertex and config vars (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_USE_BEDROCK`,
+    //   `CLAUDE_CODE_USE_VERTEX`, `AWS_*`, `ANTHROPIC_VERTEX_*`, `CLOUD_ML_REGION`)
+    //   are never placed in `env_remove` and pass through untouched.
+    let env_remove: Vec<String> = ALL_SECRET_ENVS
+        .iter()
+        .filter(|&&key| {
+            !(harness_kind == "claude-code"
+                && !settings.claude_api_key_only
+                && key == CLAUDE_OAUTH_TOKEN_ENV)
+        })
+        .map(|s| (*s).to_string())
+        .collect();
     let mut env_set = Vec::new();
-    if let (Some(own_env), Some(secret)) = (default_api_key_env(harness_kind), effective.secret()) {
-        env_set.push((own_env.to_string(), secret.clone()));
+    // US-25 Owner Decision #5: Never inject `ANTHROPIC_API_KEY` in default (login)
+    // mode, even if a Nous secret exists. Inject it ONLY when `claudeApiKeyOnly` is
+    // true AND the key comes from Nous's secret mechanism (`effective.secret()`).
+    let allow_secret_inject = harness_kind != "claude-code" || settings.claude_api_key_only;
+    if allow_secret_inject {
+        if let (Some(own_env), Some(secret)) =
+            (default_api_key_env(harness_kind), effective.secret())
+        {
+            env_set.push((own_env.to_string(), secret.clone()));
+        }
+    }
+
+    if harness_kind == "claude-code" {
+        let claude_exec =
+            resolve_claude_executable(&mut env_lookup).ok_or_else(|| "claude_cli_missing".to_string())?;
+        if let Some(val) = SecretString::new(claude_exec.to_string_lossy()) {
+            env_set.push((CLAUDE_CODE_EXECUTABLE_ENV.to_string(), val));
+        }
+        if let Some(proto) = SecretString::new(CLAUDE_AGENT_ACP_PROTOCOL_V1) {
+            env_set.push((CLAUDE_AGENT_ACP_PROTOCOL_ENV.to_string(), proto));
+        }
     }
 
     Ok((

@@ -1,14 +1,17 @@
 //! Harness driver trait and registry.
 //!
-//! Each supported local coding CLI (`grok-build`, `cursor-agent`, `agy`)
-//! lives in its own submodule so harness-specific work stays file-disjoint.
+//! Each supported local coding CLI (`grok-build`, `cursor-agent`, `agy`,
+//! `claude-code`) lives in its own submodule so harness-specific work stays
+//! file-disjoint.
 
 pub(crate) mod agy;
+pub(crate) mod claude;
 pub(crate) mod cursor;
 pub(crate) mod grok;
 
 use super::provider_env::HarnessPolicy;
 use super::{ConfigOptionDto, ModelChoice};
+use crate::settings_store::ProviderSettings;
 use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
@@ -32,6 +35,26 @@ pub(crate) trait HarnessDriver: Send + Sync {
     fn label(&self) -> &'static str;
     fn binary_names(&self) -> &'static [&'static str];
     fn spawn_args(&self) -> &'static [&'static str];
+
+    /// Effective driver-owned spawn arguments for a provider configuration.
+    /// Defaults to [`Self::spawn_args`]; drivers such as `claude-code` can add
+    /// policy flags (e.g. `--hide-claude-auth`) based on provider settings.
+    fn spawn_args_for_settings(&self, _settings: &ProviderSettings) -> Vec<String> {
+        self.spawn_args().iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// Timeout for ACP `session/load` replay (default 30 s; `claude-code` uses
+    /// 180 s because long Claude replays can take 100–170 s).
+    fn session_load_timeout(&self) -> Duration {
+        Duration::from_secs(30)
+    }
+
+    /// Timeout for ACP `session/new` initialization (default 30 s; `claude-code`
+    /// uses 60 s).
+    fn session_new_timeout(&self) -> Duration {
+        Duration::from_secs(30)
+    }
+
     fn choose_auth(&self, methods: &[String], has_api_key: bool) -> AuthChoice;
     fn auth_hint(&self) -> &'static str;
     fn api_key_env(&self) -> Option<&'static str>;
@@ -75,15 +98,19 @@ pub(crate) trait HarnessDriver: Send + Sync {
     }
 }
 
-pub(crate) const ALL_HARNESSES: &[&'static dyn HarnessDriver] =
-    &[&grok::GrokDriver, &cursor::CursorDriver, &agy::AgyDriver];
+pub(crate) const ALL_HARNESSES: &[&'static dyn HarnessDriver] = &[
+    &grok::GrokDriver,
+    &cursor::CursorDriver,
+    &agy::AgyDriver,
+    &claude::ClaudeDriver,
+];
 
 pub(crate) fn driver_named(kind: &str) -> Result<&'static dyn HarnessDriver, &'static str> {
     match kind {
         "grok-build" => Ok(&grok::GrokDriver),
         "cursor-agent" => Ok(&cursor::CursorDriver),
         "agy" => Ok(&agy::AgyDriver),
-        "claude-code" => Err("harness_unsupported"),
+        "claude-code" => Ok(&claude::ClaudeDriver),
         _ => Err("harness_unsupported"),
     }
 }
@@ -96,9 +123,8 @@ pub(crate) fn update_meta_flag(update: &Value, key: &str) -> bool {
         == Some(true)
 }
 
-/// Explicit `NOUS_HARNESS=grok-build|agy|cursor-agent` (and the unsupported
-/// `claude-code` token) are honored. Unset, empty, whitespace, and unknown
-/// values fall back to `cursor-agent`.
+/// Explicit `NOUS_HARNESS=grok-build|agy|cursor-agent|claude-code` are honored.
+/// Unset, empty, whitespace, and unknown values fall back to `cursor-agent`.
 pub(crate) fn initial_kind() -> String {
     initial_kind_from(std::env::var("NOUS_HARNESS").ok().as_deref())
 }
@@ -147,7 +173,59 @@ mod tests {
                     driver.kind()
                 );
             }
+            let mut settings = ProviderSettings::default_for(driver.kind());
+            if driver.kind() == "claude-code" {
+                settings.claude_api_key_only = true;
+            }
+            for arg in driver.spawn_args_for_settings(&settings) {
+                let lower = arg.to_ascii_lowercase();
+                assert_ne!(lower.as_str(), "login", "{}", driver.kind());
+                assert_ne!(lower.as_str(), "--login", "{}", driver.kind());
+                assert!(
+                    !lower.contains("login"),
+                    "{} spawn_args_for_settings must not carry a login argument: {arg}",
+                    driver.kind()
+                );
+            }
         }
+    }
+
+    #[test]
+    fn per_harness_session_timeouts_keep_default_and_raise_claude() {
+        assert_eq!(
+            driver_named("cursor-agent")
+                .expect("cursor")
+                .session_load_timeout(),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            driver_named("agy").expect("agy").session_load_timeout(),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            driver_named("grok-build")
+                .expect("grok")
+                .session_load_timeout(),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            driver_named("claude-code")
+                .expect("claude")
+                .session_load_timeout(),
+            Duration::from_secs(180)
+        );
+        assert_eq!(
+            driver_named("cursor-agent")
+                .expect("cursor")
+                .session_new_timeout(),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            driver_named("claude-code")
+                .expect("claude")
+                .session_new_timeout(),
+            Duration::from_secs(60)
+        );
     }
 
     #[test]

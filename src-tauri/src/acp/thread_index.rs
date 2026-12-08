@@ -172,6 +172,7 @@ pub fn safe_persisted_thread_title(harness: &str) -> String {
         "cursor-agent" => "Cursor session".to_string(),
         "grok-build" => "Grok Build session".to_string(),
         "agy" => "Antigravity session".to_string(),
+        "claude-code" => "Claude session".to_string(),
         _ => "ACP session".to_string(),
     }
 }

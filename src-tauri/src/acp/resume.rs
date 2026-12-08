@@ -380,20 +380,6 @@ impl AcpRuntime {
         self.shared.thread_index.list_for_cwd(&cwd)
     }
 
-    fn session_load_timeout(&self) -> Duration {
-        #[cfg(test)]
-        {
-            self.shared
-                .lock_runtime()
-                .map(|rt| rt.session_load_timeout)
-                .unwrap_or(Duration::from_secs(30))
-        }
-        #[cfg(not(test))]
-        {
-            Duration::from_secs(30)
-        }
-    }
-
     fn finish_session_load(
         &self,
         execution_id: &str,
@@ -582,7 +568,7 @@ impl AcpRuntime {
         let loaded = self.request(
             "session/load",
             json!({ "sessionId": acp_session_id, "cwd": cwd, "mcpServers": [] }),
-            self.session_load_timeout(),
+            self.session_load_timeout_for(&thread_harness),
         );
         let succeeded = loaded.is_ok();
         if self
@@ -895,10 +881,14 @@ impl AcpRuntime {
         let created = match self.request(
             "session/new",
             json!({ "cwd": cwd, "mcpServers": [] }),
-            Duration::from_secs(30),
+            self.session_new_timeout_for(&harness),
         ) {
             Ok(value) => value,
             Err(reason) => {
+                if reason == "auth_required" {
+                    self.fail("auth_required");
+                    return AcpReply::failure("auth_required");
+                }
                 let Ok(rt) = self.shared.lock_runtime() else {
                     return AcpReply::failure(HOST_STATE_POISONED);
                 };

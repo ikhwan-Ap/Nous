@@ -279,7 +279,7 @@ impl AcpRuntime {
         let created = match self.request(
             "session/new",
             json!({ "cwd": cwd, "mcpServers": [] }),
-            Duration::from_secs(30),
+            self.session_new_timeout_for(&to_harness),
         ) {
             Ok(v) => v,
             Err(err) => {

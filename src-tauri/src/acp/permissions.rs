@@ -845,9 +845,9 @@ pub fn permission_category_for_tool_kind(tool_kind: &str) -> &'static str {
 }
 
 pub fn extract_permission_options(params: &Value) -> (Vec<PermissionOptionDto>, bool) {
-    let parsed: Vec<PermissionOptionDto> = params
-        .get("options")
-        .and_then(|v| v.as_array())
+    let raw_items = params.get("options").and_then(|v| v.as_array());
+    let had_harness_options = raw_items.is_some_and(|items| !items.is_empty());
+    let parsed: Vec<PermissionOptionDto> = raw_items
         .map(|items| {
             items
                 .iter()
@@ -871,17 +871,25 @@ pub fn extract_permission_options(params: &Value) -> (Vec<PermissionOptionDto>, 
                         .and_then(|v| v.as_str())
                         .map(|s| s.chars().take(40).collect::<String>())
                         .filter(|s| !s.is_empty());
-                    Some(PermissionOptionDto {
+                    let dto = PermissionOptionDto {
                         option_id,
                         label,
                         kind,
-                    })
+                    };
+                    // Nous never offers or auto-selects `allow_always` / always-approve
+                    // options from an ACP adapter (e.g. Claude's `allow-with-updates`
+                    // or `exit-plan-bypass`).
+                    if is_allow_always_option(&dto) {
+                        None
+                    } else {
+                        Some(dto)
+                    }
                 })
                 .collect()
         })
         .unwrap_or_default();
 
-    if !parsed.is_empty() {
+    if had_harness_options {
         return (parsed, true);
     }
 
@@ -902,6 +910,20 @@ pub fn extract_permission_options(params: &Value) -> (Vec<PermissionOptionDto>, 
     )
 }
 
+pub(crate) fn is_allow_always_option(opt: &PermissionOptionDto) -> bool {
+    let kind_lower = opt.kind.as_deref().unwrap_or("").to_ascii_lowercase();
+    let id_lower = opt.option_id.to_ascii_lowercase();
+    kind_lower == "allow_always"
+        || kind_lower == "allow-always"
+        || id_lower == "allow_always"
+        || id_lower == "allow-always"
+        || id_lower.contains("allow_always")
+        || id_lower.contains("allow-always")
+        || id_lower.contains("always_allow")
+        || id_lower.contains("always-allow")
+        || id_lower.contains("bypass")
+}
+
 fn is_reject_option(opt: &PermissionOptionDto) -> bool {
     let kind_lower = opt.kind.as_deref().unwrap_or("").to_ascii_lowercase();
     let id_lower = opt.option_id.to_ascii_lowercase();
@@ -915,13 +937,21 @@ fn is_reject_option(opt: &PermissionOptionDto) -> bool {
 }
 
 fn is_allow_once_option(opt: &PermissionOptionDto) -> bool {
+    if is_allow_always_option(opt) || is_reject_option(opt) {
+        return false;
+    }
     let kind_lower = opt.kind.as_deref().unwrap_or("").to_ascii_lowercase();
     let id_lower = opt.option_id.to_ascii_lowercase();
-    kind_lower == "allow_once" || id_lower == "allow_once" || id_lower.contains("allow_once")
+    kind_lower == "allow_once"
+        || kind_lower == "allow-once"
+        || id_lower == "allow_once"
+        || id_lower == "allow-once"
+        || id_lower.contains("allow_once")
+        || id_lower.contains("allow-once")
 }
 
 fn is_allow_option(opt: &PermissionOptionDto) -> bool {
-    if is_reject_option(opt) {
+    if is_reject_option(opt) || is_allow_always_option(opt) {
         return false;
     }
     let kind_lower = opt.kind.as_deref().unwrap_or("").to_ascii_lowercase();
@@ -937,7 +967,11 @@ fn pick_allow_outcome(options: &[PermissionOptionDto], options_from_harness: boo
         .iter()
         .find(|opt| is_allow_once_option(opt))
         .or_else(|| options.iter().find(|opt| is_allow_option(opt)))
-        .or_else(|| options.iter().find(|opt| !is_reject_option(opt)));
+        .or_else(|| {
+            options
+                .iter()
+                .find(|opt| !is_reject_option(opt) && !is_allow_always_option(opt))
+        });
 
     match chosen {
         Some(opt) => json!({ "outcome": { "outcome": "selected", "optionId": opt.option_id } }),
@@ -1136,6 +1170,9 @@ pub(in crate::acp) fn resolve_user_permission_choice(
         .iter()
         .find(|opt| opt.option_id == trimmed)
     {
+        if is_allow_always_option(exact) {
+            return Err("invalid_option");
+        }
         let allow = !is_reject_option(exact);
         let outcome = if entry.options_from_harness || allow {
             json!({ "outcome": { "outcome": "selected", "optionId": exact.option_id } })
