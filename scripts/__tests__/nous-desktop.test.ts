@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ikhwan Aditya Putra
-import test, { describe } from 'node:test';
+import test, { after, before, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import {
@@ -60,6 +60,25 @@ import {
 } from './nous-desktop.fixtures.js';
 
 const { Client } = pg;
+
+/**
+ * Node 22's test runner cancels a test whose promise is still pending when the
+ * event loop has nothing ref'd left ("Promise resolution is still pending but the
+ * event loop has already resolved"). The code under test deliberately unref()s its
+ * debounce, grace and PG-watch timers so they never block shutdown, so these suites
+ * hold one ref'd keepalive interval for their duration. Node 24 does not need it,
+ * and production timers stay unref'd.
+ */
+function holdEventLoopDuringSuite(): void {
+  let keepalive: ReturnType<typeof setInterval> | undefined;
+  before(() => {
+    keepalive = setInterval(() => {}, 60_000);
+  });
+  after(() => {
+    clearInterval(keepalive);
+    keepalive = undefined;
+  });
+}
 
 // ── 1. Unit tests: CLI, config, PG hardening, build checks, redaction ───
 
@@ -515,6 +534,8 @@ describe('US-06 unit: migration bookkeeping', () => {
 // ── 3. Unit tests: post-turn debounce, non-concurrency, error isolation ─
 
 describe('US-06 unit: debounced non-concurrent post-turn projection trigger', () => {
+  holdEventLoopDuringSuite();
+
   test('debounces bursts, never overlaps runs, queues one trailing rerun, and survives errors', async () => {
     let active = 0;
     let maxActive = 0;
@@ -644,6 +665,8 @@ describe('US-06 unit: debounced non-concurrent post-turn projection trigger', ()
 // ── 4. Unit tests: supervisor spawn order, reverse teardown, failures ───
 
 describe('US-06 unit: supervisor spawn order, reverse teardown, and unexpected death handling', () => {
+  holdEventLoopDuringSuite();
+
   function baseMockDeps(events: string[], overrides: Record<string, unknown> = {}) {
     const signals = new EventEmitter();
     const serverProc = createFakeProcessHandle('server', events);
