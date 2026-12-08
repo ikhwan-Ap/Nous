@@ -13,7 +13,7 @@ npm install
 npm run desktop
 ```
 
-`v0.1` runs from source via `npm run desktop` — there is no standalone installer yet (`bundle.active` is `false` in `src-tauri/tauri.conf.json`). `npm run desktop` runs the local desktop supervisor (`scripts/nous-desktop.ts`): it starts a managed local PostgreSQL when PostgreSQL binaries are installed (or uses an external `DATABASE_URL` / `NOUS_DATABASE_URL`), applies the database schema and migrations, bootstraps the `nous` project, builds the UI if needed, starts the backend, and opens the Tauri window. You need Node `>=26.14.0` (the current Active LTS, pinned in `.nvmrc`), Rust (stable), WebKitGTK/Tauri system libraries on Linux, and PostgreSQL 17 (16–18 supported), plus one installed and signed-in harness. There is no project-folder picker in the UI yet — set `NOUS_HARNESS_CWD=/path/to/your/project` before launching to target another repository. Prerequisites, harness sign-in, and the manual two-terminal startup are under [Running the desktop](#running-the-desktop).
+`v0.1` runs from source via `npm run desktop` — there is no standalone installer yet (`bundle.active` is `false` in `src-tauri/tauri.conf.json`). `npm run desktop` runs the local desktop supervisor (`scripts/nous-desktop.ts`): it starts a managed local PostgreSQL when PostgreSQL binaries are installed (or uses an external `DATABASE_URL` / `NOUS_DATABASE_URL`), applies the database schema and migrations, bootstraps the `nous` project, builds the UI if needed, starts the backend, and opens the Tauri window. You need Node `>=26.14.0` (the current Active LTS, pinned in `.nvmrc`), Rust `>=1.100.1` (Rust 2024 edition), WebKitGTK/Tauri system libraries on Linux, and PostgreSQL 17 (16–18 supported), plus one installed and signed-in harness. There is no project-folder picker in the UI yet — set `NOUS_HARNESS_CWD=/path/to/your/project` before launching to target another repository. Prerequisites, harness sign-in, and the manual two-terminal startup are under [Running the desktop](#running-the-desktop).
 
 ## How it works
 
@@ -72,7 +72,7 @@ The Tauri host is the operator app. It shows the React workspace and, on the Wor
 
 ### Install
 
-- Node `>=26.14.0` (Node 26 Active LTS; `.nvmrc` pins `26.14.0`, and `npm run doctor` enforces the same range as `engines.node`), Rust (stable), and PostgreSQL 17 (PostgreSQL 16–18 supported; `npm run desktop` starts and manages a local loopback cluster automatically if PostgreSQL server binaries — `initdb`, `pg_ctl`, `createdb`, `postgres` — are installed, picking the newest major among 18/17/16 or `NOUS_PG_BIN`, or uses an external `DATABASE_URL` / `NOUS_DATABASE_URL`). `architecture/db/migrations/` is not self-contained on an empty database: `architecture/db/schema.sql` (which provides `uuid-ossp` and `projects`) and the code-owned `NOUS_EVENTS_SCHEMA_SQL` must be applied first, and the migration files must then run in `orderMigrations()` order, which differs from plain filename order. The desktop supervisor does all of this for you; see Start below.
+- Node `>=26.14.0` (Node 26 Active LTS; `.nvmrc` pins `26.14.0`, and `npm run doctor` enforces the same range as `engines.node`), Rust `>=1.100.1` (Rust 2024 edition, enforced via `rust-version` in `src-tauri/Cargo.toml`), and PostgreSQL 17 (PostgreSQL 16–18 supported; `npm run desktop` starts and manages a local loopback cluster automatically if PostgreSQL server binaries — `initdb`, `pg_ctl`, `createdb`, `postgres` — are installed, picking the newest major among 18/17/16 or `NOUS_PG_BIN`, or uses an external `DATABASE_URL` / `NOUS_DATABASE_URL`). `architecture/db/migrations/` is not self-contained on an empty database: `architecture/db/schema.sql` (which provides `uuid-ossp` and `projects`) and the code-owned `NOUS_EVENTS_SCHEMA_SQL` must be applied first, and the migration files must then run in `orderMigrations()` order, which differs from plain filename order. The desktop supervisor does all of this for you; see Start below.
 - Linux also needs the WebKitGTK/Tauri and D-Bus system libraries (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libsoup-3.0-dev`, `libjavascriptcoregtk-4.1-dev`, `libdbus-1-dev`, `build-essential`, `pkg-config`, `libssl-dev`, `patchelf`). A headless machine can launch the window with `xvfb-run`.
 - Install one harness and sign in. The desk does not call a model API itself.
 
@@ -167,7 +167,7 @@ A missing binary, a missing key, or an unset Jev endpoint fails closed. The desk
 | Verified resume | One bounded continuity capsule per project/session/digest, capped and redacted, delivered at most once until the host supports acknowledgment |
 | Evidence layer | Immutable content-addressed artifacts plus bounded PostgreSQL identity, claim, receipt, lineage, and retention metadata |
 | Neutral MCP surface | 13 logical contracts with fixed audiences; caller arguments cannot select trust, audience, or approval |
-| Structure hints | Graphify 0.17.1 supplies replaceable, digest-bound source structure plus bounded deterministic communities and verified membership drill-down that never prove acceptance |
+| Structure hints | Engram 0.29.1 (`@sentropic/engram`, successor to Graphify) supplies replaceable, digest-bound source structure plus bounded deterministic communities and verified membership drill-down that never prove acceptance |
 | Local workspace | A React app reading projected PostgreSQL state, with unavailable controls kept visibly closed |
 
 ## Authority and achievement
@@ -352,10 +352,9 @@ npm run dev
 # Repository security scan (exits non-zero only on high-severity findings)
 npm run security:audit
 
-# Rust host clippy and tests (TAURI_CONFIG avoids requiring a prebuilt dist/;
-# --skip discovery::tests skips Windows-path discovery unit tests on Linux/macOS until US-20 lands)
+# Rust host clippy and tests (TAURI_CONFIG avoids requiring a prebuilt dist/)
 TAURI_CONFIG='{"build":{"frontendDist":"icons"}}' cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-TAURI_CONFIG='{"build":{"frontendDist":"icons"}}' cargo test --manifest-path src-tauri/Cargo.toml -- --skip discovery::tests
+TAURI_CONFIG='{"build":{"frontendDist":"icons"}}' cargo test --manifest-path src-tauri/Cargo.toml
 
 # Typecheck, build, and test in one pass
 npm run smoke:prod
