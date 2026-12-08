@@ -62,7 +62,7 @@ function fakeSpawn(
 
 function deps(overrides: Partial<DoctorDependencies> = {}): DoctorDependencies {
   return {
-    nodeVersion: '22.12.0',
+    nodeVersion: '26.14.0',
     env: {},
     envFileExists: () => false,
     resolveDependency: () => '/synthetic/package',
