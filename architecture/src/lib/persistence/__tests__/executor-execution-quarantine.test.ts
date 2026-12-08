@@ -15,12 +15,11 @@ const runnerSrcPath = join(here, '..', '..', '..', 'executor-runner.ts');
 
 test('dormant executor execution and detached dispatch are not reachable', async () => {
   const dispatch = await import('../executor-dispatch.js');
-  const pool = await import('../executor-pool.js');
   const persist = await import('../executor-persistence.js');
 
   assert.equal('dispatchExecutorJob' in dispatch, false, 'dispatchExecutorJob must not be exported');
   assert.equal('writeExecutorJobStatus' in dispatch, false, 'writeExecutorJobStatus must not be exported');
-  assert.equal('runExecutorPool' in pool, false, 'runExecutorPool must not be exported');
+  assert.equal(existsSync(poolSrcPath), false, 'executor-pool.ts must not exist');
   assert.equal(existsSync(runnerSrcPath), false, 'executor-runner.ts must not exist');
   assert.equal(existsSync(persistSrcPath), false, 'executor-job-persistence.ts must not exist');
   assert.equal('persistExecutorJobQueued' in persist, false);
@@ -34,16 +33,13 @@ test('dormant executor execution and detached dispatch are not reachable', async
 
 test('source does not treat caller pmApproved as execution authority', () => {
   const dispatchSrc = readFileSync(dispatchSrcPath, 'utf8');
-  const poolSrc = readFileSync(poolSrcPath, 'utf8');
 
+  assert.equal(existsSync(poolSrcPath), false);
   assert.equal(existsSync(persistSrcPath), false);
   assert.doesNotMatch(dispatchSrc, /export async function dispatchExecutorJob/);
   assert.doesNotMatch(dispatchSrc, /spawn\(process\.execPath/);
   assert.doesNotMatch(dispatchSrc, /executor-runner\.ts/);
-  assert.doesNotMatch(poolSrc, /export async function runExecutorPool/);
-  assert.doesNotMatch(poolSrc, /if\s*\(!pmApproved\)/);
   assert.doesNotMatch(dispatchSrc, /pmApproved/);
-  assert.doesNotMatch(poolSrc, /pmApproved/);
   assert.doesNotMatch(dispatchSrc, /\.nous/);
   assert.doesNotMatch(dispatchSrc, /legacyJobsDir/);
   assert.doesNotMatch(dispatchSrc, /projectDirs\(/);

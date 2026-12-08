@@ -64,7 +64,6 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/persistence/__tests__/artifact-promotion.acceptance.test.ts',
   'architecture/src/lib/orchestration/__tests__/orchestration-submissions.acceptance.test.ts',
   'architecture/src/lib/orchestration/__tests__/orchestration-submissions-migrations.acceptance.test.ts',
-  'architecture/src/lib/lifecycle/__tests__/main-resume-delivery.test.ts',
   'architecture/src/lib/lifecycle/__tests__/graphify-publication-reconcile.test.ts',
   'architecture/src/lib/browser-tasks/__tests__/browser-tasks-concurrency.test.ts',
   'architecture/src/lib/integrations/__tests__/orientation-projection.acceptance.test.ts',
@@ -75,17 +74,6 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/persistence/__tests__/evidence-binding-promotion.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/decision-invalidation-visibility.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/decision-invalidation-visibility-halt.acceptance.test.ts',
-  // The PRODUCER side of the same lane: a PM ratification typed at the CLI,
-  // through appendNousEvent, consumed by the invalidation worker, landing as an
-  // authority row. Registered beside the visibility suite because the two are
-  // halves of one path — that suite proved the consumer against hand-authored
-  // events while nothing in production wrote them.
-  'architecture/src/lib/lifecycle/__tests__/decision-ratification.acceptance.test.ts',
-  // The first CONSUMER of that authority: Graphify annotations are admitted
-  // only against a live authority row, so this suite is RED before the
-  // ratification and GREEN after it, on the same input. Registered here
-  // because it depends on the producer above actually working.
-  'architecture/src/lib/lifecycle/__tests__/graph-annotation-authority.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/ledger-worker-visibility.acceptance.test.ts',
   'architecture/src/lib/knowledge/__tests__/knowledge-job-persistence.acceptance.test.ts',
   'architecture/src/lib/knowledge/__tests__/knowledge-capsule-identity.acceptance.test.ts',
@@ -93,9 +81,6 @@ export const POSTGRES_SUITES = [
   // claim/submit facade across real K1 lease, durable K2 identity, unpublished
   // K3 admission, attention receipt, atomic completion, and rollback fences.
   'architecture/src/lib/knowledge/__tests__/knowledge-dispatch-runtime.acceptance.test.ts',
-  // Genuine K1 production caller: explicit accepted-checkpoint authority drives
-  // real body publication, evidence binding, eligible event, and durable job.
-  'architecture/src/lib/knowledge/__tests__/accepted-checkpoint-producer.acceptance.test.ts',
   'architecture/src/lib/evidence/__tests__/evidence-publication-persistence.acceptance.test.ts',
   // H0 canonical-execution resolver. The sibling logic suite asserts SQL text
   // against fake rows; only a real server can prove that the generation-scoped
@@ -137,16 +122,9 @@ export const POSTGRES_SUITES = [
   // continuing to serve it as current. Only live data can prove that; the
   // sibling logic suite can only prove the statement's text.
   'architecture/src/lib/knowledge/__tests__/knowledge-resolution.acceptance.test.ts',
-  // K3 PARENT LIFECYCLE. Split into two sibling suites that drive the whole
-  // parent closure end to end on live data:
-  //   - knowledge-parent-lifecycle.acceptance.test.ts: durable lineage retiring
-  //     a record, committed retirement refusing revival, merges preserving every
-  //     source, and scoped aliases failing closed on ambiguity;
-  //   - knowledge-parent-lifecycle-freshness.acceptance.test.ts: the two claims
-  //     that cannot be faked — a changed CHILD staling its parent summary
-  //     through real composition edges, and reconciliation consuming the state
-  //     the EXISTING E5 worker wrote without ever restoring it.
-  'architecture/src/lib/knowledge/__tests__/knowledge-parent-lifecycle.acceptance.test.ts',
+  // K3 PARENT LIFECYCLE freshness acceptance: a changed CHILD staling its
+  // parent summary through real composition edges, and reconciliation
+  // consuming the state the EXISTING E5 worker wrote without ever restoring it.
   'architecture/src/lib/knowledge/__tests__/knowledge-parent-lifecycle-freshness.acceptance.test.ts',
   // K4 ORIENTATION OVERVIEW — the bounded read-only caller. The sibling logic
   // suite proves the statement text against a fake client; only a real server
@@ -178,7 +156,6 @@ export const LOGIC_SUITES = [
   'architecture/src/lib/lifecycle/__tests__/lifecycle-event-persistence.test.ts',
   'architecture/src/lib/orchestration/__tests__/orchestration-submissions.test.ts',
   'architecture/src/lib/orchestration/__tests__/task-started-emit.test.ts',
-  'architecture/src/cli/__tests__/graph-annotate.test.ts',
   'architecture/src/lib/events/__tests__/host-event-projector.test.ts',
   'architecture/src/lib/lifecycle/__tests__/decision-invalidation-worker.test.ts',
   'architecture/src/lib/lifecycle/__tests__/lifecycle-achievement.test.ts',

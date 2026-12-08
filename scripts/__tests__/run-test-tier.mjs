@@ -12,7 +12,6 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'target', '.review-sc
 const EXTRA_PG_ACCEPTANCE_TESTS = new Set([
   'architecture/src/lib/browser-tasks/__tests__/browser-tasks-concurrency.test.ts',
   'architecture/src/lib/lifecycle/__tests__/graphify-publication-reconcile.test.ts',
-  'architecture/src/lib/lifecycle/__tests__/main-resume-delivery.test.ts',
 ]);
 
 /** Non-suffix test files that launch a real Playwright Chromium browser. */

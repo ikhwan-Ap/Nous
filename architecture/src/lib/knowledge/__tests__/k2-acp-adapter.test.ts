@@ -12,7 +12,6 @@ import {
   spawnSpecForAcpK2Harness,
   type K2AcpSpawner,
 } from '../k2-acp-adapter.js';
-import { createGrokAcpK2Adapter, openGrokAcpSession } from '../k2-grok-stand-in.js';
 import { EMPTY_CONTENT_SHA256 } from '../k2-prefilter.js';
 import type { BoundedHostDispatchRequest } from '../k2-transport.js';
 import { validateSemanticResult } from '../result-validation.js';
@@ -470,47 +469,6 @@ test('ACP session maps timeout, 429 rate_limited, auth_required, and line overfl
     /line_overflow/,
   );
   assert.equal(overflowing.children[0]?.killed, true);
-});
-
-test('k2-grok-stand-in openGrokAcpSession & createGrokAcpK2Adapter drop --always-approve and cancel permissions', async () => {
-  const { request } = makeCapsuleAndRequest();
-  const replies: unknown[] = [];
-
-  const { spawner, calls } = createFakeAcpSpawner((msg, _child, send) => {
-    if (msg.method === 'initialize') {
-      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, authMethods: [] } });
-    } else if (msg.method === 'session/new') {
-      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'grok-s1' } });
-    } else if (msg.method === 'session/prompt') {
-      send({ jsonrpc: '2.0', id: 55, method: 'session/request_permission', params: {} });
-      setTimeout(() => {
-        send({
-          jsonrpc: '2.0',
-          method: 'session/update',
-          params: {
-            sessionId: 'grok-s1',
-            update: {
-              sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: '{"proposals":[]}' },
-            },
-          },
-        });
-        send({ jsonrpc: '2.0', id: msg.id, result: {} });
-      }, 10);
-    } else if (msg.id === 55) {
-      replies.push(msg);
-    }
-  });
-
-  const session = await openGrokAcpSession({ spawner });
-  session.close();
-  assert.deepEqual(calls, [{ command: 'grok', args: ['agent', 'stdio'] }]);
-  assert.equal(calls[0]!.args.includes('--always-approve'), false);
-
-  const adapter = createGrokAcpK2Adapter({ spawner });
-  const envResult = await adapter.dispatch(request) as { proposals: unknown[] };
-  assert.deepEqual(envResult.proposals, []);
-  assert.deepEqual(replies, [{ jsonrpc: '2.0', id: 55, result: { outcome: { outcome: 'cancelled' } } }]);
 });
 
 test('agent request with colliding numeric id gets -32601 without resolving in-flight prompt', async () => {

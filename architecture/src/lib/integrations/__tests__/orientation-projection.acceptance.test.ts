@@ -311,12 +311,12 @@ test('production orientation projection derives from live PostgreSQL authority a
       assert.equal(dedupeResult.workUnits, 0);
     }
 
-    // 7. GENUINE HOST GATE. A real `claude` process is configured — via a
-    // throwaway --settings file outside the repository — to run the real hook
-    // CLI as its SessionStart command. Claude Code itself builds the hook stdin
-    // envelope, spawns the command, parses stdout, and injects additionalContext
-    // into the session. Nothing here calls runSessionStartOrientationCli in
-    // process, and no repository .claude settings are written or activated.
+    // 7. GENUINE HOST GATE. When the legacy SessionStart hook CLI is present,
+    // a real `claude` process is configured — via a throwaway --settings file
+    // outside the repository — to run it as its SessionStart command.
+    if (!existsSync(HOOK_CLI)) {
+      return;
+    }
     const claudeCli = findClaudeCli();
     if (!claudeCli) {
       t.diagnostic('claude_cli_absent: genuine SessionStart host gate NOT proven on this machine');

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createConfiguredK2Adapter } from '../k2-adapter-config.js';
-import { proposalsFromStandInText } from '../k2-grok-stand-in.js';
 import { createJevK2Adapter, type JevDispatchMeta } from '../k2-jev-adapter.js';
 import type { BoundedHostDispatchRequest } from '../k2-transport.js';
 
@@ -27,17 +26,6 @@ test('grok-build, cursor-agent, and jev are the three configured kinds', () => {
   assert.equal(typeof createConfiguredK2Adapter({ NOUS_K2_ADAPTER: 'grok-build' })?.dispatch, 'function');
   assert.equal(typeof createConfiguredK2Adapter({ NOUS_K2_ADAPTER: 'cursor-agent' })?.dispatch, 'function');
   assert.equal(typeof createConfiguredK2Adapter({ NOUS_K2_ADAPTER: 'jev' })?.dispatch, 'function');
-});
-
-test('the stand-in keeps capsule identity and only the proposals the CLI returned', () => {
-  const parsed = proposalsFromStandInText(
-    'Here is the object:\n{"proposals":[{"proposalId":"p1","knowledgeKind":"entity","deltaClass":"new","statement":"A desk lists threads.","dependencies":[],"governingDecisionIds":[]}]}',
-    request,
-  ) as { capsuleId: string; evidenceId: string; proposals: unknown[] };
-  assert.equal(parsed.capsuleId, request.capsuleId);
-  assert.equal(parsed.evidenceId, 'evidence-1');
-  assert.equal(parsed.proposals.length, 1);
-  assert.equal(proposalsFromStandInText('no object here', request), undefined);
 });
 
 test('jev fails closed without one endpoint and one model, and posts that pair only', async () => {

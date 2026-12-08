@@ -16,7 +16,6 @@ const ARCH_SRC = join(REPO_ROOT, 'architecture', 'src');
 
 const ALLOWED_NETWORK_CALLERS = new Set([
   'lib/browser/engine.ts',
-  'lib/integrations/session-start-task-context.ts',
   'lib/knowledge/k2-jev-adapter.ts',
 ]);
 

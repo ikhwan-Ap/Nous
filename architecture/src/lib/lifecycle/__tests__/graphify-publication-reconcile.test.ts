@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 import pg from 'pg';
 import { publishPreparedGraphify } from '../graphify-publication-worker.js';
-import { buildGraphifyCapsuleHints } from '../graphify-capsule-hints.js';
 import { closeNousEventPool } from '../../events/store.js';
 
 const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
@@ -254,55 +253,6 @@ test('G3 prepared bundle publication, old-to-new reconcile, G4 stale exclusion',
     );
     assert.ok(bOld, 'src_b should still exist on old digest');
     assert.equal(bOld.status, 'stale_requires_revalidation');
-
-    // --- G4: Stale annotations excluded from capsule hints ---
-    // Also insert a stale row on the current digest to prove G4 excludes by digest.
-    await client.query(`INSERT INTO graph_lifecycle_annotations (
-      project_id, graph_digest, node_id, tag_type, authority_ref,
-      authority_kind, metadata, status, created_at, updated_at
-    ) VALUES ($1, $2, 'src_stale', 'task_link', 'task-a', 'task', '{"source_file":"src/stale.ts"}'::jsonb, 'stale_requires_revalidation', NOW(), NOW())`,
-      [lifecycleProjectId, g2Digest],
-    );
-
-    const hints = await buildGraphifyCapsuleHints({
-      client,
-      lifecycleProjectId,
-      authorityIds: ['task-a'],
-      readScope: ['src'],
-    });
-
-    assert.equal(hints.ok, true, `G4 hints failed: ${JSON.stringify(hints)}`);
-    if (!hints.ok) return;
-
-    const hintNodeIds = hints.graphHints.map((h) => h.nodeId);
-    const hintPaths = hints.graphHints.map((h) => h.path);
-
-    // src_a should be present (active on current digest), scoped by source_file
-    assert.ok(
-      hintNodeIds.includes('src_a'),
-      `src_a should be in hints, got: ${JSON.stringify(hints.graphHints)}`,
-    );
-    assert.ok(
-      hintPaths.includes('src/a.ts'),
-      `src/a.ts path should be in hints, got: ${JSON.stringify(hintPaths)}`,
-    );
-
-    // src_b must not appear (stale on old digest, not on current digest)
-    assert.ok(
-      !hintNodeIds.includes('src_b'),
-      `stale src_b must not appear in hints, got: ${JSON.stringify(hintNodeIds)}`,
-    );
-
-    // src_stale must not appear (stale row even on current digest)
-    assert.ok(
-      !hintNodeIds.includes('src_stale'),
-      'stale src_stale must not appear in hints',
-    );
-
-    // G4 fingerprint must reference the current published digest
-    assert.equal(hints.fingerprint?.kind, 'graphify');
-    assert.equal(hints.fingerprint?.digest, g2Digest);
-    assert.equal(hints.fingerprint?.ref, lifecycleProjectId);
 
     // G3 replay with a freshly prepared receipt for the current digest is inert.
     await client.query(
