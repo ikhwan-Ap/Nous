@@ -217,10 +217,16 @@ fn looks_like_title_secret_piece(raw: &str) -> bool {
         "gho_",
         "ghu_",
         "ghs_",
+        "ghr_",
+        "github_pat_",
         "glpat-",
         "akia",
+        "asia",
         "xoxb-",
         "xoxp-",
+        "xoxa-",
+        "xoxr-",
+        "xoxs-",
         "npm_",
         "hf_",
     ] {
@@ -233,22 +239,97 @@ fn looks_like_title_secret_piece(raw: &str) -> bool {
 }
 
 fn looks_like_secret_assignment_key(lhs: &str) -> bool {
-    let lower = strip_title_token_punctuation(lhs).to_ascii_lowercase();
-    !lower.is_empty()
+    let stripped = strip_title_token_punctuation(lhs);
+    if stripped.is_empty() || stripped.contains('/') || stripped.contains('\\') {
+        return false;
+    }
+    let normalized: String = stripped
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    !normalized.is_empty()
         && [
             "secret",
             "token",
             "password",
             "passwd",
-            "api_key",
             "apikey",
-            "private_key",
             "privatekey",
-            "auth_key",
+            "authkey",
             "credential",
         ]
         .iter()
-        .any(|needle| lower.contains(needle))
+        .any(|needle| normalized.contains(needle))
+}
+
+fn token_contains_secret(word: &str) -> bool {
+    if looks_like_title_secret_piece(word) || (word.contains("://") && word.contains('@')) {
+        return true;
+    }
+    for sub in word.split([
+        '"', '\'', '`', '{', '}', '(', ')', '[', ']', '=', ':', '&', '?', '#', ';', ',', '/',
+    ]) {
+        if looks_like_title_secret_piece(sub) {
+            return true;
+        }
+    }
+    for piece in word.split(['&', '?', '#', ';', ',', '{', '}', '[', ']', '(', ')']) {
+        let trimmed_piece = piece.trim();
+        if trimmed_piece.is_empty() || trimmed_piece.contains("://") {
+            continue;
+        }
+        if let Some((lhs, rhs)) = trimmed_piece.split_once('=') {
+            let rhs_clean = strip_title_token_punctuation(rhs);
+            let lhs_lower = strip_title_token_punctuation(lhs).to_ascii_lowercase();
+            if looks_like_title_secret_piece(rhs_clean)
+                || ((looks_like_secret_assignment_key(lhs) || lhs_lower == "bearer")
+                    && rhs_clean.len() >= 4)
+            {
+                return true;
+            }
+        }
+        let colon_parts: Vec<&str> = trimmed_piece.split(':').collect();
+        for idx in 0..colon_parts.len().saturating_sub(1) {
+            let lhs = colon_parts[idx];
+            let rhs_next = strip_title_token_punctuation(colon_parts[idx + 1]);
+            let rhs_rest = colon_parts[idx + 1..].join(":");
+            let rhs_clean = strip_title_token_punctuation(&rhs_rest);
+            let lhs_lower = strip_title_token_punctuation(lhs).to_ascii_lowercase();
+            if looks_like_title_secret_piece(rhs_next)
+                || looks_like_title_secret_piece(rhs_clean)
+                || ((looks_like_secret_assignment_key(lhs) || lhs_lower == "bearer")
+                    && rhs_clean.len() >= 4)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NextValueRedaction {
+    StandaloneBearer,
+    AttachedBearer,
+    SecretKey,
+}
+
+fn token_redacts_next_value(word: &str) -> Option<NextValueRedaction> {
+    let stripped = strip_title_token_punctuation(word);
+    let lower_stripped = stripped.to_ascii_lowercase();
+    if lower_stripped == "bearer" {
+        return Some(NextValueRedaction::StandaloneBearer);
+    }
+    if lower_stripped.ends_with("=bearer") || lower_stripped.ends_with(":bearer") {
+        return Some(NextValueRedaction::AttachedBearer);
+    }
+    if let Some(before_delim) = word.strip_suffix(':').or_else(|| word.strip_suffix('='))
+        && looks_like_secret_assignment_key(before_delim)
+    {
+        return Some(NextValueRedaction::SecretKey);
+    }
+    None
 }
 
 fn looks_like_raw_path_token(raw: &str) -> bool {
@@ -305,42 +386,56 @@ pub fn sanitize_persisted_thread_title(raw: &str, harness: &str) -> String {
 
     let mut out_tokens: Vec<&str> = Vec::new();
     let mut meaningful_count = 0usize;
-    let mut prev_was_bearer = false;
+    let mut prev_redacts_next: Option<(NextValueRedaction, bool)> = None;
 
     for word in trimmed.split(' ') {
         if word.is_empty() {
             continue;
         }
         let stripped = strip_title_token_punctuation(word);
-        if prev_was_bearer {
-            prev_was_bearer = false;
-            if stripped.len() >= 8 {
-                if matches!(out_tokens.last(), Some(prev) if strip_title_token_punctuation(prev).eq_ignore_ascii_case("bearer")) {
-                    out_tokens.pop();
-                    meaningful_count = meaningful_count.saturating_sub(1);
+        if let Some((kind, counted_prev)) = prev_redacts_next.take() {
+            if kind == NextValueRedaction::SecretKey && stripped.eq_ignore_ascii_case("bearer") {
+                out_tokens.push(word);
+                meaningful_count += 1;
+                prev_redacts_next = Some((NextValueRedaction::StandaloneBearer, true));
+                continue;
+            }
+            let min_len = if kind == NextValueRedaction::StandaloneBearer {
+                8
+            } else {
+                4
+            };
+            if stripped.len() >= min_len || token_contains_secret(word) {
+                match kind {
+                    NextValueRedaction::StandaloneBearer | NextValueRedaction::AttachedBearer => {
+                        if counted_prev && out_tokens.pop().is_some() {
+                            meaningful_count = meaningful_count.saturating_sub(1);
+                        }
+                    }
+                    NextValueRedaction::SecretKey => {
+                        if counted_prev {
+                            meaningful_count = meaningful_count.saturating_sub(1);
+                        }
+                    }
                 }
                 out_tokens.push("[REDACTED]");
                 continue;
             }
         }
-        if stripped.eq_ignore_ascii_case("bearer") {
-            out_tokens.push(word);
-            meaningful_count += 1;
-            prev_was_bearer = true;
+        if let Some(next_kind) = token_redacts_next_value(word) {
+            let already_secret =
+                next_kind == NextValueRedaction::SecretKey && token_contains_secret(word);
+            if already_secret {
+                out_tokens.push("[REDACTED]");
+                prev_redacts_next = Some((next_kind, false));
+            } else {
+                out_tokens.push(word);
+                meaningful_count += 1;
+                prev_redacts_next = Some((next_kind, true));
+            }
             continue;
         }
-        if let Some((lhs, rhs)) = word.split_once('=') {
-            let rhs_clean = strip_title_token_punctuation(rhs);
-            if looks_like_title_secret_piece(rhs_clean)
-                || (looks_like_secret_assignment_key(lhs) && rhs_clean.len() >= 4)
-            {
-                out_tokens.push("[REDACTED]");
-                continue;
-            }
-        }
-        if looks_like_title_secret_piece(word)
-            || (word.contains("://") && word.contains('@'))
-        {
+        if token_contains_secret(word) {
             out_tokens.push("[REDACTED]");
             continue;
         }

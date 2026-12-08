@@ -3884,7 +3884,9 @@ impl AcpRuntime {
                     });
                     drop(rt);
                     self.emit(payload);
-                    self.persist_thread_index_row(&execution_id);
+                    if !skip_durable_record {
+                        self.persist_thread_index_row(&execution_id);
+                    }
                 }
             }
             "usage_update" => {

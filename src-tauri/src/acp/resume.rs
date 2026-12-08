@@ -332,7 +332,7 @@ impl AcpRuntime {
     /// and US-25 `claude-code` forbidden mode guards. Best-effort on RPC
     /// rejection (never aborts a successful `session/load` unless host state is
     /// poisoned).
-    fn reapply_persisted_thread_options(
+    pub(in crate::acp) fn reapply_persisted_thread_options(
         self: &Arc<Self>,
         acp_session_id: &str,
         thread_harness: &str,

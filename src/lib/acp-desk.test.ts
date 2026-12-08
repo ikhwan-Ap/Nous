@@ -10,6 +10,8 @@ import {
 import {
   applyAcpUpdate,
   applyContextStatus,
+  clipCodepoints,
+  countCodepoints,
   describeAcpRefusal,
   describeHarnessLoginHint,
   describeHarnessReadinessBadge,
@@ -870,4 +872,119 @@ test('US-18 parity: 64K limits, turnIndex preservation, sensitiveChangedFiles, a
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.selectedModel, 'gpt-5-pro');
   assert.deepEqual(rows[0]?.selectedOptions, { thought_level: 'high' });
+
+  // Minor 2: mergeResumableThreads hydrates persisted selectedModel onto pre-resume cards and live threads missing model.
+  const merged = mergeResumableThreads([], rows, []);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0]?.model, 'gpt-5-pro');
+  const liveNoModel: AgentThread = {
+    executionId: 'desktop.exec.us18',
+    title: 'Refactor auth verifier',
+    status: 'waiting',
+    harness: 'cursor-agent',
+    messages: [],
+    tools: [],
+    plan: [],
+    files: [],
+    permissions: [],
+    step: '',
+  };
+  const enrichedLive = mergeResumableThreads([liveNoModel], rows, []);
+  assert.equal(enrichedLive[0]?.model, 'gpt-5-pro');
+});
+
+test('US-18 rework: codepoint-safe TEXT_LIMIT clamping (emoji straddling 64,000) and strict sameTurn coalescing', () => {
+  const isWellFormed = (value: string): boolean => {
+    const nativeFn = (value as unknown as { isWellFormed?: () => boolean }).isWellFormed;
+    assert.equal(typeof nativeFn, 'function');
+    return Boolean(nativeFn?.call(value));
+  };
+
+  // Single payload with non-BMP emoji straddling UTF-16 index 63,999..64,000 retains 64,000 codepoints cleanly.
+  const straddling = `${'a'.repeat(ACP_TEXT_LIMIT - 1)}🚀tail`;
+  const clipped = clipCodepoints(straddling, ACP_TEXT_LIMIT);
+  assert.equal(isWellFormed(clipped), true);
+  assert.equal(countCodepoints(clipped), ACP_TEXT_LIMIT);
+  assert.equal(clipped.endsWith('🚀'), true);
+
+  let threads = applyAcpUpdate([], {
+    executionId: 'desktop.exec.emoji',
+    kind: 'message',
+    role: 'agent',
+    text: straddling,
+    status: 'running',
+    turnIndex: 1,
+  });
+  const singleText = threads[0]?.messages[0]?.text ?? '';
+  assert.equal(isWellFormed(singleText), true);
+  assert.equal(countCodepoints(singleText), ACP_TEXT_LIMIT);
+  assert.equal(singleText.endsWith('🚀'), true);
+
+  // Streaming chunks across the 64,000-codepoint boundary stay well-formed without lone surrogates.
+  let streamed = applyAcpUpdate([], {
+    executionId: 'desktop.exec.emoji.stream',
+    kind: 'message',
+    role: 'agent',
+    text: 'b'.repeat(ACP_TEXT_LIMIT - 1),
+    status: 'running',
+    turnIndex: 1,
+  });
+  streamed = applyAcpUpdate(streamed, {
+    executionId: 'desktop.exec.emoji.stream',
+    kind: 'message',
+    role: 'agent',
+    text: '🚀overflow',
+    status: 'waiting',
+    turnIndex: 1,
+  });
+  const streamedText = streamed[0]?.messages[0]?.text ?? '';
+  assert.equal(isWellFormed(streamedText), true);
+  assert.equal(countCodepoints(streamedText), ACP_TEXT_LIMIT);
+  assert.equal(streamedText.endsWith('🚀'), true);
+
+  // Valid 64,000-codepoint message with multiple non-BMP emojis is NOT prematurely truncated by UTF-16 length.
+  const validRustMsg = `${'🚀'.repeat(10)}${'c'.repeat(ACP_TEXT_LIMIT - 10)}`;
+  assert.equal(validRustMsg.length, ACP_TEXT_LIMIT + 10);
+  const replaced = replaceThreads([{
+    executionId: 'desktop.exec.emoji.snap',
+    title: 'Emoji snap',
+    status: 'waiting',
+    harness: 'cursor-agent',
+    messages: [{ role: 'agent', text: validRustMsg, turnIndex: 1 }],
+  }]);
+  const snapText = replaced[0]?.messages[0]?.text ?? '';
+  assert.equal(isWellFormed(snapText), true);
+  assert.equal(countCodepoints(snapText), ACP_TEXT_LIMIT);
+  assert.equal(snapText, validRustMsg);
+
+  // Tagged turnIndex never coalesces onto an untagged legacy message (strict sameTurn).
+  let mixed = applyAcpUpdate([], {
+    executionId: 'desktop.exec.turns',
+    kind: 'message',
+    role: 'agent',
+    text: 'Legacy untagged ',
+    status: 'running',
+  });
+  mixed = applyAcpUpdate(mixed, {
+    executionId: 'desktop.exec.turns',
+    kind: 'message',
+    role: 'agent',
+    text: 'continuation',
+    status: 'running',
+  });
+  assert.equal(mixed[0]?.messages.length, 1);
+  assert.equal(mixed[0]?.messages[0]?.text, 'Legacy untagged continuation');
+
+  mixed = applyAcpUpdate(mixed, {
+    executionId: 'desktop.exec.turns',
+    kind: 'message',
+    role: 'agent',
+    text: 'Tagged turn 2',
+    status: 'waiting',
+    turnIndex: 2,
+  });
+  assert.equal(mixed[0]?.messages.length, 2);
+  assert.equal(mixed[0]?.messages[0]?.turnIndex, undefined);
+  assert.equal(mixed[0]?.messages[1]?.turnIndex, 2);
+  assert.equal(mixed[0]?.messages[1]?.text, 'Tagged turn 2');
 });

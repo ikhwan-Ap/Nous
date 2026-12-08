@@ -165,6 +165,82 @@ fn spec_3_thread_index_title_redaction_and_options_sanitization_cross_platform()
     assert!(!with_assign.contains(xai_fixture));
     assert!(with_assign.contains("[REDACTED]"));
 
+    // Important 1 (1): compact JSON and colon-delimited tokens without `=`.
+    let compact_json_prompt = format!(r#"Fix 401 for {{"apiKey":"{sk_fixture}"}}"#);
+    let compact_json_title = sanitize_persisted_thread_title(&compact_json_prompt, "cursor-agent");
+    assert!(!compact_json_title.contains(sk_fixture), "{compact_json_title}");
+    assert!(compact_json_title.contains("[REDACTED]"), "{compact_json_title}");
+    assert!(compact_json_title.contains("Fix 401"), "{compact_json_title}");
+
+    let colon_header_prompt = format!("curl -H x-api-key:{sk_fixture}");
+    let colon_header_title = sanitize_persisted_thread_title(&colon_header_prompt, "cursor-agent");
+    assert!(!colon_header_title.contains(sk_fixture), "{colon_header_title}");
+    assert!(colon_header_title.contains("[REDACTED]"), "{colon_header_title}");
+
+    // Important 1 (2): multi-parameter URL with earlier `=` before secret param.
+    let sk_live_fake = concat!("sk-", "liveFAKE1234567890");
+    let multi_param_url =
+        format!("Debug https://api.acme.io/v1?page=1&api_key={sk_live_fake}");
+    let url_title = sanitize_persisted_thread_title(&multi_param_url, "cursor-agent");
+    assert!(!url_title.contains(sk_live_fake), "{url_title}");
+    assert!(url_title.contains("[REDACTED]"), "{url_title}");
+    assert!(url_title.contains("Debug"), "{url_title}");
+    // Benign URL with port stays intact.
+    assert_eq!(
+        sanitize_persisted_thread_title("Inspect https://api.acme.io:8443/v1 health", "cursor-agent"),
+        "Inspect https://api.acme.io:8443/v1 health"
+    );
+
+    // Important 1 (3): colon-separated key/value pairs & `Authorization=Bearer`.
+    let fake_pw = concat!("FakeTest", "Password99!");
+    let with_pw = sanitize_persisted_thread_title(
+        &format!("Login fails with password: {fake_pw}"),
+        "cursor-agent",
+    );
+    assert!(!with_pw.contains(fake_pw), "{with_pw}");
+    assert!(with_pw.contains("[REDACTED]"), "{with_pw}");
+    assert!(with_pw.contains("Login fails"), "{with_pw}");
+
+    let fake_opaque = concat!("myCustomFake", "Secret98765");
+    let spaced_json = sanitize_persisted_thread_title(
+        &format!(r#"Fix {{"apiKey": "{fake_opaque}"}}"#),
+        "cursor-agent",
+    );
+    assert!(!spaced_json.contains(fake_opaque), "{spaced_json}");
+    assert!(spaced_json.contains("[REDACTED]"), "{spaced_json}");
+
+    let fake_bearer = concat!("myOpaqueFake", "Token98765");
+    let auth_eq_bearer = sanitize_persisted_thread_title(
+        &format!("Fix Authorization=Bearer {fake_bearer} error"),
+        "cursor-agent",
+    );
+    assert!(!auth_eq_bearer.contains(fake_bearer), "{auth_eq_bearer}");
+    assert!(auth_eq_bearer.contains("[REDACTED]"), "{auth_eq_bearer}");
+    assert!(auth_eq_bearer.contains("Fix"), "{auth_eq_bearer}");
+
+    let colon_bearer = sanitize_persisted_thread_title(
+        &format!("Check token: Bearer {fake_bearer} auth"),
+        "cursor-agent",
+    );
+    assert!(!colon_bearer.contains(fake_bearer), "{colon_bearer}");
+    assert!(colon_bearer.contains("[REDACTED]"), "{colon_bearer}");
+
+    // Important 1 (4): modern token prefixes (`github_pat_`, `ghr_`, `xoxa-`/`xoxr-`/`xoxs-`, `ASIA`).
+    let modern_fake_tokens = [
+        concat!("github_pat_", "11FAKE00000000000000_FAKE00000000000000"),
+        concat!("ghr_", "FAKE00000000000000"),
+        concat!("xoxa-", "fake-000000000000"),
+        concat!("xoxr-", "fake-000000000000"),
+        concat!("xoxs-", "fake-000000000000"),
+        concat!("ASIA", "FAKE000000000000"),
+    ];
+    for fake_tok in modern_fake_tokens {
+        let sanitized =
+            sanitize_persisted_thread_title(&format!("Rotate {fake_tok} credential"), "agy");
+        assert!(!sanitized.contains(fake_tok), "leaked {fake_tok} in {sanitized}");
+        assert!(sanitized.contains("[REDACTED]"), "{sanitized}");
+    }
+
     let with_path = sanitize_persisted_thread_title(
         "Inspect /tmp/secret-workspace/app.rs and C:\\Users\\dev\\priv.txt",
         "cursor-agent",
@@ -452,6 +528,10 @@ rl.on('line', (line) => {{
         ];
     send({{ jsonrpc: '2.0', id: msg.id, result: {{ sessionId: sid, configOptions: opts }} }});
   }} else if (method === 'session/load') {{
+    if (mode === 'cursor_models_load_fails') {{
+      send({{ jsonrpc: '2.0', id: msg.id, error: {{ code: -32601, message: 'session/load unsupported' }} }});
+      return;
+    }}
     const sid = (msg.params && msg.params.sessionId) || 'loaded-sess';
     const opts = mode === 'agy_models'
       ? [
@@ -958,5 +1038,168 @@ rl.on('line', (line) => {{
             "non-hidden thought_level option must still be reapplied: {log}"
         );
         assert!(rt.shutdown(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn spec_4_recover_session_after_kill_reapplies_persisted_model_and_options_on_load_and_new() {
+        // Case A: `session/load` recovery branch after child kill.
+        {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let ws = dir.path().join("ws");
+            std::fs::create_dir_all(&ws).unwrap();
+            let authority = spawn_capturing_authority(dir.path());
+            let script = write_us18_mock_script(dir.path(), "mock-kill-load", "cursor_models");
+            let runtime = build_runtime(
+                dir.path(),
+                &ws,
+                &authority.endpoint_file,
+                "cursor-agent",
+                &script,
+                false,
+            );
+
+            let opened = runtime.open("sess.us18.kill.load");
+            assert!(opened.ok, "{opened:?}");
+            let exec_id = opened.execution_id.unwrap();
+
+            assert!(runtime.set_option(&exec_id, "model", "gpt-5-pro").ok);
+            assert!(runtime.set_option(&exec_id, "thought_level", "high").ok);
+            assert!(runtime.prompt(&exec_id, "Initial turn before kill").ok);
+
+            // Simulate unresponsive child kill marking all threads for recovery.
+            runtime.kill_unresponsive_child_and_mark_recovery();
+            assert!(!runtime.is_child_running());
+
+            let method_log_path = dir.path().join("mock-kill-load.methods.log");
+            std::fs::write(&method_log_path, "").expect("clear log");
+            runtime.shared.emitted_for_test.lock().unwrap().clear();
+
+            // Next prompt triggers `recover_session_after_kill` -> `session/load`.
+            let after_kill = runtime.prompt(&exec_id, "Follow-up turn after kill");
+            assert!(after_kill.ok, "recovery prompt failed: {after_kill:?}");
+
+            let log = std::fs::read_to_string(&method_log_path).expect("read log");
+            let load_pos = log.find("session/load:").expect("session/load called");
+            let model_pos = log
+                .find(r#"session/set_config_option:{"configId":"model","sessionId":"cursor_models-sess-1","value":"gpt-5-pro"}"#)
+                .expect("model reapplied after session/load");
+            let thought_pos = log
+                .find(r#"session/set_config_option:{"configId":"thought_level","sessionId":"cursor_models-sess-1","value":"high"}"#)
+                .expect("thought_level reapplied after session/load");
+            let prompt_pos = log.find("session/prompt:").expect("prompt sent after recovery");
+            assert!(
+                load_pos < model_pos && load_pos < thought_pos && model_pos < prompt_pos && thought_pos < prompt_pos,
+                "reapply RPCs must execute between session/load and session/prompt: {log}"
+            );
+
+            assert_eq!(runtime.model_state().current, "gpt-5-pro");
+            let snap = runtime
+                .threads()
+                .into_iter()
+                .find(|t| t.execution_id == exec_id)
+                .expect("thread snapshot");
+            assert_eq!(
+                snap.config_options
+                    .iter()
+                    .find(|opt| opt.id == "model")
+                    .and_then(|opt| opt.current_value.as_deref()),
+                Some("gpt-5-pro")
+            );
+            assert_eq!(
+                snap.config_options
+                    .iter()
+                    .find(|opt| opt.id == "thought_level")
+                    .and_then(|opt| opt.current_value.as_deref()),
+                Some("high")
+            );
+            let emitted = runtime.shared.emitted_for_test.lock().unwrap().clone();
+            assert!(
+                emitted.iter().any(|ev| ev["kind"] == "config_options"),
+                "expected refreshed config_options event on recovery: {emitted:?}"
+            );
+            assert!(runtime.shutdown(Duration::from_secs(2)));
+        }
+
+        // Case B: `session/new` fallback branch when `session/load` is rejected after kill.
+        {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let ws = dir.path().join("ws");
+            std::fs::create_dir_all(&ws).unwrap();
+            let authority = spawn_capturing_authority(dir.path());
+            let script =
+                write_us18_mock_script(dir.path(), "mock-kill-new", "cursor_models_load_fails");
+            let runtime = build_runtime(
+                dir.path(),
+                &ws,
+                &authority.endpoint_file,
+                "cursor-agent",
+                &script,
+                false,
+            );
+
+            let opened = runtime.open("sess.us18.kill.new");
+            assert!(opened.ok, "{opened:?}");
+            let exec_id = opened.execution_id.unwrap();
+
+            assert!(runtime.set_option(&exec_id, "model", "gpt-5-pro").ok);
+            assert!(runtime.set_option(&exec_id, "thought_level", "high").ok);
+            assert!(runtime.prompt(&exec_id, "Initial turn before fallback kill").ok);
+
+            // Simulate kill AND harness switch resetting `rt.meta.model` to default so recovery
+            // must read `thread.selected_model` rather than `rt.meta.model`.
+            runtime.kill_unresponsive_child_and_mark_recovery();
+            {
+                let mut rt = runtime.shared.runtime.lock().unwrap();
+                rt.meta.model.clear();
+            }
+
+            let method_log_path = dir.path().join("mock-kill-new.methods.log");
+            std::fs::write(&method_log_path, "").expect("clear log");
+            runtime.shared.emitted_for_test.lock().unwrap().clear();
+
+            let after_kill = runtime.prompt(&exec_id, "Follow-up via session/new fallback");
+            assert!(after_kill.ok, "session/new fallback prompt failed: {after_kill:?}");
+
+            let log = std::fs::read_to_string(&method_log_path).expect("read log");
+            let new_pos = log.find("session/new:").expect("session/new fallback called");
+            let model_pos = log
+                .find(r#"session/set_config_option:{"configId":"model","sessionId":"cursor_models_load_fails-sess-1","value":"gpt-5-pro"}"#)
+                .expect("model reapplied after session/new fallback");
+            let thought_pos = log
+                .find(r#"session/set_config_option:{"configId":"thought_level","sessionId":"cursor_models_load_fails-sess-1","value":"high"}"#)
+                .expect("thought_level reapplied after session/new fallback");
+            let prompt_pos = log.find("session/prompt:").expect("prompt sent after fallback");
+            assert!(
+                new_pos < model_pos && new_pos < thought_pos && model_pos < prompt_pos && thought_pos < prompt_pos,
+                "reapply RPCs must execute between session/new and session/prompt: {log}"
+            );
+
+            assert_eq!(runtime.model_state().current, "gpt-5-pro");
+            let snap = runtime
+                .threads()
+                .into_iter()
+                .find(|t| t.execution_id == exec_id)
+                .expect("thread snapshot");
+            assert_eq!(
+                snap.config_options
+                    .iter()
+                    .find(|opt| opt.id == "model")
+                    .and_then(|opt| opt.current_value.as_deref()),
+                Some("gpt-5-pro")
+            );
+            assert_eq!(
+                snap.config_options
+                    .iter()
+                    .find(|opt| opt.id == "thought_level")
+                    .and_then(|opt| opt.current_value.as_deref()),
+                Some("high")
+            );
+            let emitted = runtime.shared.emitted_for_test.lock().unwrap().clone();
+            assert!(
+                emitted.iter().any(|ev| ev["kind"] == "config_options"),
+                "expected refreshed config_options event on session/new fallback: {emitted:?}"
+            );
+            assert!(runtime.shutdown(Duration::from_secs(2)));
+        }
     }
 }

@@ -257,8 +257,43 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export function clipCodepoints(value: string, maxCodepoints: number): string {
+  if (maxCodepoints <= 0) return '';
+  if (value.length <= maxCodepoints) {
+    return value;
+  }
+  let count = 0;
+  let i = 0;
+  while (i < value.length && count < maxCodepoints) {
+    const hi = value.charCodeAt(i);
+    const step =
+      hi >= 0xd800 && hi <= 0xdbff && i + 1 < value.length
+      && value.charCodeAt(i + 1) >= 0xdc00 && value.charCodeAt(i + 1) <= 0xdfff
+        ? 2
+        : 1;
+    i += step;
+    count += 1;
+  }
+  return value.slice(0, i);
+}
+
+export function countCodepoints(value: string): number {
+  let count = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const hi = value.charCodeAt(i);
+    if (
+      hi >= 0xd800 && hi <= 0xdbff && i + 1 < value.length
+      && value.charCodeAt(i + 1) >= 0xdc00 && value.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
 function text(value: unknown, max: number): string {
-  return typeof value === 'string' ? value.slice(0, max) : '';
+  return typeof value === 'string' ? clipCodepoints(value, max) : '';
 }
 
 function optionalId(value: unknown, max = 160): string | undefined {
@@ -1010,11 +1045,11 @@ function appendMessage(
       if (!msg) continue;
       if (role !== 'user' && msg.role === 'user') break;
       if (msg.role === role && msg.messageId === messageId) {
-        if (msg.text.length < TEXT_LIMIT) {
+        if (countCodepoints(msg.text) < TEXT_LIMIT) {
           const resolvedTurn = msg.turnIndex ?? turnIndex;
           next[i] = {
             role,
-            text: (msg.text + chunk).slice(0, TEXT_LIMIT),
+            text: clipCodepoints(msg.text + chunk, TEXT_LIMIT),
             messageId,
             ...(resolvedTurn !== undefined ? { turnIndex: resolvedTurn } : {}),
           };
@@ -1024,13 +1059,12 @@ function appendMessage(
     }
   } else {
     const last = next[next.length - 1];
-    const sameTurn =
-      turnIndex === undefined || last?.turnIndex === undefined || last.turnIndex === turnIndex;
-    if (last && last.role === role && !last.messageId && sameTurn && last.text.length < TEXT_LIMIT) {
+    const sameTurn = last?.turnIndex === turnIndex;
+    if (last && last.role === role && !last.messageId && sameTurn && countCodepoints(last.text) < TEXT_LIMIT) {
       const resolvedTurn = last.turnIndex ?? turnIndex;
       next[next.length - 1] = {
         role,
-        text: (last.text + chunk).slice(0, TEXT_LIMIT),
+        text: clipCodepoints(last.text + chunk, TEXT_LIMIT),
         ...(resolvedTurn !== undefined ? { turnIndex: resolvedTurn } : {}),
       };
       return next;
@@ -1038,7 +1072,7 @@ function appendMessage(
   }
   next.push({
     role,
-    text: chunk.slice(0, TEXT_LIMIT),
+    text: clipCodepoints(chunk, TEXT_LIMIT),
     ...(messageId ? { messageId } : {}),
     ...(turnIndex !== undefined ? { turnIndex } : {}),
   });
@@ -1754,6 +1788,7 @@ export function mergeResumableThreads(
     return {
       ...thread,
       ...(thread.activeSource === undefined ? { activeSource: indexed.activeSource } : {}),
+      ...(!thread.model && indexed.selectedModel ? { model: indexed.selectedModel } : {}),
       ...(thread.baseSha === undefined && indexed.baseSha ? { baseSha: indexed.baseSha } : {}),
       ...(thread.headSha === undefined && indexed.headSha ? { headSha: indexed.headSha } : {}),
     };
@@ -1778,6 +1813,7 @@ export function mergeResumableThreads(
       files: [],
       permissions: [],
       step: '',
+      ...(row.selectedModel ? { model: row.selectedModel } : {}),
       ...(row.baseSha ? { baseSha: row.baseSha } : {}),
       ...(row.headSha ? { headSha: row.headSha } : {}),
       activeSource: row.activeSource,

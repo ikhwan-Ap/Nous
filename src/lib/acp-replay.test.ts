@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ACP_TEXT_LIMIT } from './acp-types';
 import { replayAcpTranscript } from './acp-replay';
 import {
   PERMISSION_THREAD_GRANT_MAX_USES,
@@ -14,6 +15,7 @@ import {
   applyAcpUpdate,
   applyGitSnapshot,
   applyPendingPermissionsSnapshot,
+  countCodepoints,
   describeConfigOptionChoice,
   filterVisibleConfigOption,
   normalizeToolStatus,
@@ -773,4 +775,156 @@ test('OQ-4 fallback_replay_pending and fallback_replay_cancelled plumb cleanly o
     reasonCode: 'consent_required',
   });
   assert.equal(threads[0]?.pendingFallbackReplay, null);
+});
+
+test('US-18 rework: replayAcpTranscript tracks multi-turn turnIndex on messages and tools and clamps codepoint-safely', () => {
+  const longToolId = `call-${'a'.repeat(110)}`;
+  const multiTurn = [
+    // Turn 1 via user_message_chunk (two streamed chunks without messageId coalesce on turn 1).
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-mt',
+        update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Inspect ' } },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-mt',
+        update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'calc.py' } },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-mt',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: longToolId,
+          kind: 'read',
+          title: 'Read calc.py',
+          status: 'completed',
+          locations: [{ path: 'calc.py' }],
+        },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-mt',
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Turn 1 answer.' } },
+      },
+    }),
+    // Turn 2 via session/prompt + user_message_chunk (does not double-increment turnIndex).
+    line({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'session/prompt',
+      params: { sessionId: 'acp-mt', prompt: [{ type: 'text', text: 'Now edit calc.py' }] },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-mt',
+        update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Now edit calc.py' } },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-mt',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'edit-calc-2',
+          kind: 'edit',
+          title: 'Edit calc.py',
+          status: 'completed',
+          locations: [{ path: 'calc.py' }],
+        },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-mt',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: `${'x'.repeat(ACP_TEXT_LIMIT - 1)}🚀overflow` },
+        },
+      },
+    }),
+    // Turn 3 via session/prompt followed directly by messageId-less user_message_chunk (no intervening agent msg on turn 3 -> turn 4).
+    line({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'session/prompt',
+      params: { sessionId: 'acp-mt', prompt: [{ type: 'text', text: 'Quick follow-up A' }] },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-mt',
+        update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Quick follow-up A' } },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'session/prompt',
+      params: { sessionId: 'acp-mt', prompt: [{ type: 'text', text: 'Quick follow-up B' }] },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-mt',
+        update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Quick follow-up B' } },
+      },
+    }),
+  ];
+
+  const [thread] = replayAcpTranscript(multiTurn, EXEC);
+  assert.ok(thread);
+
+  assert.equal(thread.messages.length, 6);
+  assert.equal(thread.messages[0]?.role, 'user');
+  assert.equal(thread.messages[0]?.text, 'Inspect calc.py');
+  assert.equal(thread.messages[0]?.turnIndex, 1);
+  assert.equal(thread.messages[1]?.role, 'agent');
+  assert.equal(thread.messages[1]?.text, 'Turn 1 answer.');
+  assert.equal(thread.messages[1]?.turnIndex, 1);
+
+  assert.equal(thread.messages[2]?.role, 'user');
+  assert.equal(thread.messages[2]?.text, 'Now edit calc.py');
+  assert.equal(thread.messages[2]?.turnIndex, 2);
+  assert.equal(thread.messages[3]?.role, 'agent');
+  assert.equal(thread.messages[3]?.turnIndex, 2);
+  const turn2ReplyText = thread.messages[3]?.text ?? '';
+  const wellFormedFn = (turn2ReplyText as unknown as { isWellFormed?: () => boolean }).isWellFormed;
+  assert.equal(typeof wellFormedFn, 'function');
+  assert.equal(wellFormedFn?.call(turn2ReplyText), true);
+  assert.equal(countCodepoints(turn2ReplyText), ACP_TEXT_LIMIT);
+  assert.equal(turn2ReplyText.endsWith('🚀'), true);
+
+  // Two consecutive messageId-less user turns separated by session/prompt stay distinct.
+  assert.equal(thread.messages[4]?.text, 'Quick follow-up A');
+  assert.equal(thread.messages[4]?.turnIndex, 3);
+  assert.equal(thread.messages[5]?.text, 'Quick follow-up B');
+  assert.equal(thread.messages[5]?.turnIndex, 4);
+
+  // Tools preserve exact turnIndex and >80-char toolCallId (capped at 160, not 80).
+  assert.equal(thread.tools.length, 2);
+  assert.equal(thread.tools[0]?.id, longToolId);
+  assert.equal(thread.tools[0]?.turnIndex, 1);
+  assert.equal(thread.tools[1]?.id, 'edit-calc-2');
+  assert.equal(thread.tools[1]?.turnIndex, 2);
 });

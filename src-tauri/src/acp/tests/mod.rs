@@ -19,8 +19,8 @@ mod protocol_and_lifecycle;
 mod resume_and_replay;
 mod settings_and_secrets;
 mod turn_timeout;
-mod workspace_and_discovery;
 mod us18_tool_rows_caps_title;
+mod workspace_and_discovery;
 
 use super::*;
 
