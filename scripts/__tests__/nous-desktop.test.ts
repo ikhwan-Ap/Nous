@@ -66,7 +66,7 @@ const { Client } = pg;
  * event loop has nothing ref'd left ("Promise resolution is still pending but the
  * event loop has already resolved"). The code under test deliberately unref()s its
  * debounce, grace and PG-watch timers so they never block shutdown, so these suites
- * hold one ref'd keepalive interval for their duration. Node 24 does not need it,
+ * hold one ref'd keepalive interval for their duration. Node 24+ (including the Node 26 baseline) does not need it,
  * and production timers stay unref'd.
  */
 function holdEventLoopDuringSuite(): void {

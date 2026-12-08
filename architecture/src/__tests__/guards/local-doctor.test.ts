@@ -26,6 +26,9 @@ test('Node compatibility matches the release baseline (engines.node, .nvmrc) and
   assert.equal(pkg.engines.node, NODE_REQUIREMENT);
   const nvmrc = readFileSync(fileURLToPath(new URL('../../../../.nvmrc', import.meta.url)), 'utf8').trim();
   assert.equal(supportsNode(nvmrc), true, nvmrc);
+  assert.equal(NODE_REQUIREMENT, `>=${nvmrc}`);
+  const lock = JSON.parse(readFileSync(require.resolve('../../../../package-lock.json'), 'utf8'));
+  assert.equal(lock.packages[''].engines?.node, NODE_REQUIREMENT);
   for (const version of ['26.14.0', '26.15.2', '27.0.0', '28.1.0']) assert.equal(supportsNode(version), true, version);
   for (const version of ['20.19.0', '22.12.0', '24.23.0', '26.13.9', '26.14.0-rc.1', 'invalid']) assert.equal(supportsNode(version), false, version);
 });

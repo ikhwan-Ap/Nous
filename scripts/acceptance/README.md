@@ -43,7 +43,7 @@ After `npm ci` in the primary checkout, run `npm run doctor`, or
 options. Exit codes: `0` means no required check failed (warnings can remain),
 `1` means a required check failed, and `2` means invalid arguments.
 
-Required checks cover Node compatibility with Vite, resolution of `tsx`, `pg`,
+Required checks cover Node compatibility with the release baseline (`engines.node` / `.nvmrc`), resolution of `tsx`, `pg`,
 and `vite`, the same PostgreSQL executable discovery used by `local-pg.ts`, and
 the isolation guard when `NOUS_ACCEPTANCE_DATABASE_URL` is explicitly supplied.
 An unset acceptance URL and an unavailable Claude CLI are warnings. Full
