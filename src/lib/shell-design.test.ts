@@ -30,8 +30,6 @@ const root = process.cwd();
 const css = () => readFileSync(join(root, 'src', 'index.css'), 'utf8');
 const layout = () => readFileSync(join(root, 'src', 'components', 'layout', 'Layout.tsx'), 'utf8');
 const sidebar = () => readFileSync(join(root, 'src', 'components', 'layout', 'Sidebar.tsx'), 'utf8');
-const layoutStore = () => readFileSync(join(root, 'src', 'stores', 'layoutStore.ts'), 'utf8');
-const inspectorPanel = () => readFileSync(join(root, 'src', 'components', 'workspace', 'InspectorPanel.tsx'), 'utf8');
 
 describe('desktop shell dimensions', () => {
   test('uses the approved column widths', () => {
@@ -138,198 +136,69 @@ describe('workspace identity', () => {
   });
 });
 
-describe('read-only inspector', () => {
+describe('read-only inspector contract', () => {
   const PROJECT = 'warehouse';
-  const graphNode: InspectorSelection = {
-    route: '/structure',
+  const workItem: InspectorSelection = {
+    route: '/',
     project: PROJECT,
-    kind: 'Node',
+    kind: 'Task',
     id: 'src/lib/api.ts',
     rows: [{ label: 'Kind', value: 'module' }],
   };
 
-  test('the known canvases are exactly the rail destinations', () => {
-    for (const path of ['/', '/structure', '/evidence']) {
-      assert.equal(isKnownCanvasRoute(path), true, `${path} must be a known canvas`);
+  test('the known canvas is strictly the primary Work route', () => {
+    assert.equal(isKnownCanvasRoute('/'), true);
+    for (const removed of ['/structure', '/evidence', '/nonexistent']) {
+      assert.equal(isKnownCanvasRoute(removed), false, `${removed} must not be a known canvas`);
     }
-    assert.equal(isKnownCanvasRoute('/nonexistent'), false);
   });
 
-  test('a selection on its own route and project scopes the panel to the item', () => {
-    const inspector = describeInspector('/structure', graphNode, PROJECT);
+  test('a selection on its own route and project scopes the description to the item', () => {
+    const inspector = describeInspector('/', workItem, PROJECT);
     assert.equal(inspector.scope, 'item');
-    assert.match(inspector.title, /src\/lib\/api\.ts/, 'the panel must name the selected item');
-    assert.match(inspector.summary, /Node/, 'the panel must name what kind of item it is');
-    for (const row of graphNode.rows) {
+    assert.match(inspector.title, /src\/lib\/api\.ts/, 'the description must name the selected item');
+    assert.match(inspector.summary, /Task/, 'the description must name what kind of item it is');
+    for (const row of workItem.rows) {
       assert.ok(
         inspector.details.some((d) => d.label === row.label && d.value === row.value),
-        `projected row ${row.label} must reach the panel`,
+        `projected row ${row.label} must reach the description`,
       );
     }
   });
 
-  test('a selection from another route never renders on this one', () => {
-    for (const path of ['/', '/evidence']) {
-      const inspector = describeInspector(path, graphNode, PROJECT);
-      assert.equal(inspector.scope, 'canvas', `${path} must ignore a /structure selection`);
-      assert.doesNotMatch(inspector.title, /src\/lib\/api\.ts/);
-      for (const row of inspector.details) {
-        assert.notEqual(row.value, 'module', `${path} must not render the foreign selection rows`);
-      }
-    }
-  });
-
-  test('a selection from another project never renders, even on the same route', () => {
-    // RED: the clearing effect runs after render, so a project switch showed
-    // one frame of the previous project's item under the new project's
-    // identity. The route matches — only the project tells them apart.
-    const inspector = describeInspector('/structure', graphNode, 'other-project');
-    assert.equal(inspector.scope, 'canvas', 'a foreign project must fail closed to canvas scope');
-    assert.doesNotMatch(inspector.title, /src\/lib\/api\.ts/);
-  });
-
-  test('an unresolved project fails closed rather than rendering the item', () => {
+  test('a selection from another route or project fails closed to canvas scope', () => {
+    assert.equal(describeInspector('/', workItem, 'other-project').scope, 'canvas');
     for (const project of [null, undefined, '']) {
-      const inspector = describeInspector('/structure', graphNode, project as string | null);
-      assert.equal(inspector.scope, 'canvas', `project ${JSON.stringify(project)} must fail closed`);
+      assert.equal(describeInspector('/', workItem, project as string | null).scope, 'canvas');
     }
-    const identityless = { ...graphNode, project: '' };
-    assert.equal(describeInspector('/structure', identityless, PROJECT).scope, 'canvas');
+    assert.equal(describeInspector('/', { ...workItem, project: '' }, PROJECT).scope, 'canvas');
+    assert.equal(describeInspector('/', { ...workItem, route: '/other' }, PROJECT).scope, 'canvas');
+    assert.equal(describeInspector('/', null, PROJECT).scope, 'canvas');
+    assert.equal(describeInspector('/nonexistent', { ...workItem, route: '/nonexistent' }, PROJECT).scope, 'canvas');
   });
 
-  test('a null selection falls back to the truthful canvas description', () => {
-    const fallback = describeInspector('/structure', null, PROJECT);
-    assert.deepEqual(fallback, describeInspector('/structure'));
-    assert.equal(fallback.scope, 'canvas');
-  });
-
-  test('a selection on an unmatched path claims no context at all', () => {
-    const stale = { ...graphNode, route: '/nonexistent' };
-    const inspector = describeInspector('/nonexistent', stale, PROJECT);
-    assert.equal(inspector.scope, 'canvas');
-    assert.deepEqual(inspector.details, []);
-    assert.deepEqual(inspector.tabs, []);
-  });
-
-  test('item scope stays read-only with the composer still closed', () => {
-    const inspector = describeInspector('/structure', graphNode, PROJECT);
+  test('item scope stays read-only with bounded rows and truthful tabs', () => {
+    const inspector = describeInspector('/', workItem, PROJECT);
     assert.equal(inspector.readOnly, true);
     assert.equal(inspector.chat.enabled, false);
     assert.equal(inspector.chat.notice, HOST_DISPATCH_UNAVAILABLE);
-  });
+    assert.deepEqual(inspector.tabs.map((t) => t.id), ['detail']);
+    assert.deepEqual(describeInspector('/').tabs, []);
 
-  test('item rows are bounded and truncation is disclosed, never silently clipped', () => {
     const many = Array.from({ length: INSPECTOR_MAX_ROWS + 7 }, (_, i) => ({
       label: `Row ${i}`,
       value: `v${i}`,
     }));
-    const inspector = describeInspector('/structure', { ...graphNode, rows: many }, PROJECT);
-    assert.equal(inspector.details.length, INSPECTOR_MAX_ROWS, 'rows must be capped at the declared bound');
-    assert.ok(inspector.truncated, 'the panel must admit rows were dropped');
-    assert.match(inspector.truncatedNotice ?? '', new RegExp(String(many.length)));
+    const capped = describeInspector('/', { ...workItem, rows: many }, PROJECT);
+    assert.equal(capped.details.length, INSPECTOR_MAX_ROWS);
+    assert.equal(capped.truncated, true);
+    assert.match(capped.truncatedNotice ?? '', new RegExp(String(many.length)));
 
-    const exact = describeInspector('/structure', { ...graphNode, rows: many.slice(0, INSPECTOR_MAX_ROWS) }, PROJECT);
-    assert.equal(exact.truncated, false, 'a list at the cap is complete, not truncated');
-    assert.equal(exact.truncatedNotice, undefined);
-  });
-
-  test('tabs appear only where real data sits behind them', () => {
-    // RED: a fixed Agent/Graph/Evidence tab strip would open empty panels for
-    // data no contract carries.
-    // The tab used to be offered on the Work ROUTE, then filled by fetching a
-    // browser-task evidence route with a lifecycle event id — the wrong owner,
-    // the wrong identity, and an empty panel whenever it found nothing. Which
-    // is precisely what this test's own title forbids. A tab is now offered
-    // when the SELECTION carries pointers, and not otherwise.
-    const withoutEvidence = describeInspector('/', { ...graphNode, route: '/' }, PROJECT);
-    assert.deepEqual(withoutEvidence.tabs.map((t) => t.id), ['detail'],
-      'work carrying no evidence must not open an empty evidence tab');
-
-    const onWork = describeInspector('/', {
-      ...graphNode,
-      route: '/',
+    const withEvidence = describeInspector('/', {
+      ...workItem,
       evidence: [{ uri: 'artifact://run-1/report.json', trust: 'verified', freshness: 'fresh' }],
     }, PROJECT);
-    assert.deepEqual(onWork.tabs.map((t) => t.id), ['detail', 'evidence'],
-      'evidence the selection actually carries earns a tab');
-    assert.equal(onWork.evidence.length, 1, 'and the panel is handed those same pointers');
-
-    const onStructure = describeInspector('/structure', graphNode, PROJECT);
-    assert.deepEqual(onStructure.tabs.map((t) => t.id), ['detail'],
-      'structure projects no evidence feed, so it gets no evidence tab');
-
-    for (const inspector of [onWork, onStructure]) {
-      for (const tab of inspector.tabs) {
-        assert.doesNotMatch(tab.label, /agent|graph|trace|tool/i,
-          'no tab may promise per-agent or tool-trace data that does not exist');
-      }
-    }
-  });
-
-  test('inspector tabs use the installed accessible primitive', () => {
-    const source = inspectorPanel();
-    assert.match(source, /from '@\/components\/ui\/tabs'/);
-    assert.match(source, /<TabsList[^>]*aria-label="Details sections"/);
-    assert.match(source, /<TabsTrigger[\s\S]*value=\{t\.id\}/);
-    assert.match(source, /<TabsContent value="detail"/);
-    assert.match(source, /<TabsContent value="evidence"/);
-  });
-
-  test('canvas scope offers no tabs at all', () => {
-    assert.deepEqual(describeInspector('/').tabs, []);
-  });
-
-  test('duplicate row labels stay distinguishable as React keys', () => {
-    const dupes = [{ label: 'Path', value: 'a.ts' }, { label: 'Path', value: 'b.ts' }];
-    const inspector = describeInspector('/structure', { ...graphNode, rows: dupes }, PROJECT);
-    const values = inspector.details.filter((r) => r.label === 'Path').map((r) => r.value);
-    assert.deepEqual(values, ['a.ts', 'b.ts'], 'both same-labelled rows must survive the contract');
-
-    const source = inspectorPanel();
-    assert.doesNotMatch(source, /key=\{row\.label\}/, 'label alone is not a unique key');
-    assert.match(source, /\.map\(\(row,\s*(\w+)\)[\s\S]{0,200}?key=\{`?\$\{?\1/,
-      'the ordered list must key by index to stay collision-safe');
-  });
-
-  test('each inspector panel scrolls internally, never the aside', () => {
-    const source = inspectorPanel();
-    assert.doesNotMatch(source, /<aside[^>]*overflow-y-auto/s, 'the aside itself must not scroll');
-    assert.equal((source.match(/overflow-y-auto/g) ?? []).length, 2,
-      'detail and evidence each need a bounded panel scroll region');
-    assert.match(source, /min-h-0/, 'a flex child needs min-h-0 to bound instead of grow');
-  });
-
-  test('selection is transient shell state with a single clearing setter', () => {
-    const store = layoutStore();
-    assert.match(store, /selection/, 'the shell must model selection');
-    assert.match(store, /setSelection/, 'one setter both selects and clears');
-    assert.doesNotMatch(store, /persist|localStorage|sessionStorage/,
-      'selection must not survive a reload');
-  });
-
-  test('the render-time guard reads the authoritative project, not a copy', () => {
-    const source = layout();
-    assert.match(source, /useAuthStore\(\(s\) => s\.activeProject\)/,
-      'Layout must read the authoritative project identity');
-    assert.match(source, /<InspectorPanel[\s\S]*?activeProject=\{activeProject\}[\s\S]*?\/>/,
-      'the panel must receive the live project to match against');
-  });
-
-  test('route and active-project switches clear the selection', () => {
-    const source = layout();
-    const clearing = (source.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[[^\]]*\]\);/g) ?? [])
-      .filter((effect) => /setSelection\(null\)/.test(effect));
-    assert.equal(clearing.length, 1, 'exactly one effect must reset selection');
-    const deps = clearing[0].match(/\}, \[([^\]]*)\]\);$/)?.[1] ?? '';
-    assert.match(deps, /pathname/, 'a route switch must clear selection');
-    assert.match(deps, /activeProject/, 'an active-project switch must clear selection');
-  });
-
-  test('the panel renders the passed selection rather than reaching for the store', () => {
-    const source = inspectorPanel();
-    assert.match(source, /selection/, 'the panel must accept the selection it renders');
-    assert.doesNotMatch(source, /useLayoutStore|useAuthStore/,
-      'the panel stays a pure projection of its props');
+    assert.deepEqual(withEvidence.tabs.map((t) => t.id), ['detail', 'evidence']);
   });
 });
 

@@ -54,10 +54,10 @@ describe('no orphan routes', () => {
     }
   });
 
-  test('the rail carries the six approved sections in the approved order', () => {
+  test('the rail carries only the Work section for v0.1', () => {
     assert.deepEqual(
       RAIL_SECTIONS.map((section) => section.path),
-      ['/', '/evidence', '/structure', '/health', '/alerts', '/checks'],
+      ['/'],
     );
   });
 
@@ -65,49 +65,41 @@ describe('no orphan routes', () => {
     const source = app();
     for (const gone of [
       'DashboardPage', 'ControlRoomPage', 'StoragePage', 'control-room', '/storage',
-      // The approved workspace is the Work canvas; the separate Chat surface and its
-      // route were folded into it and must not reappear as a second workspace.
       'ChatPage', '/chat',
+      'ArtifactsPage', 'GraphifyPage', 'HealthPage', 'AlertsPage', 'SmokePage',
+      '/evidence', '/structure', '/health', '/alerts', '/checks',
     ]) {
-      assert.equal(source.includes(gone), false, `${gone} belongs to the rejected composition`);
+      assert.equal(source.includes(gone), false, `${gone} belongs to a removed surface`);
     }
     for (const section of RAIL_SECTIONS) {
-      assert.doesNotMatch(section.path, /^\/(?:dashboard|control-room|storage|chat)/);
+      assert.doesNotMatch(section.path, /^\/(?:dashboard|control-room|storage|chat|evidence|structure|health|alerts|checks)/);
     }
   });
 });
 
 describe('a section is current only on its own subtree', () => {
   test('an unrelated route that merely shares a prefix is not current', () => {
-    // RED: `pathname.startsWith(section.path)` made /healthz — a 404 — light up
-    // the Health icon, so the rail claimed a destination the router never
-    // rendered. Matching is exact, or on a real path segment.
-    for (const section of RAIL_SECTIONS) {
-      if (section.path === '/') continue;
-      assert.equal(describeRailSection(section, `${section.path}z`).current, false,
-        `${section.path}z is a different route and must not mark ${section.id} current`);
-      assert.equal(describeRailSection(section, `${section.path}-archive`).current, false,
-        `${section.path}-archive must not mark ${section.id} current`);
-    }
+    const sample = { ...RAIL_SECTIONS[0], id: 'sample', label: 'Sample', path: '/sample' };
+    assert.equal(describeRailSection(sample, '/samplez').current, false,
+      '/samplez is a different route and must not mark sample current');
+    assert.equal(describeRailSection(sample, '/sample-archive').current, false,
+      '/sample-archive must not mark sample current');
   });
 
   test('a section is current on its own path and on its nested children', () => {
-    for (const section of RAIL_SECTIONS) {
-      assert.equal(describeRailSection(section, section.path).current, true,
-        `${section.id} is current on its own path`);
-      if (section.path === '/') continue;
-      assert.equal(describeRailSection(section, `${section.path}/detail`).current, true,
-        `${section.id} stays current on a nested child route`);
-    }
+    const sample = { ...RAIL_SECTIONS[0], id: 'sample', label: 'Sample', path: '/sample' };
+    assert.equal(describeRailSection(RAIL_SECTIONS[0], '/').current, true);
+    assert.equal(describeRailSection(sample, '/sample').current, true);
+    assert.equal(describeRailSection(sample, '/sample/detail').current, true);
   });
 
   test('the work section does not swallow every other route', () => {
     const work = RAIL_SECTIONS.find((section) => section.path === '/');
     assert.ok(work, 'the rail carries a work section');
     assert.equal(describeRailSection(work, '/').current, true);
-    for (const other of RAIL_SECTIONS.filter((section) => section.path !== '/')) {
-      assert.equal(describeRailSection(work, other.path).current, false,
-        `work must not be current on ${other.path}`);
+    for (const other of ['/healthz', '/unknown', '/evidence']) {
+      assert.equal(describeRailSection(work, other).current, false,
+        `work must not be current on ${other}`);
     }
   });
 });

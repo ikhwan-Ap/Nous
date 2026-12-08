@@ -124,9 +124,10 @@ test('the version-label guard scans a real population', () => {
     FILES.some((rel) => rel.startsWith('src/lib/')),
     'the frontend library surface must be in scope',
   );
-  assert.ok(
-    FILES.some((rel) => rel.startsWith('docs/design/mockups/')),
-    'the design mockup surface must be in scope',
+  assert.equal(
+    existsSync(join(REPO_ROOT, 'docs', 'design', 'mockups', 'nous-product-workspace.html')),
+    false,
+    'removed legacy workspace mockup must remain absent',
   );
 });
 

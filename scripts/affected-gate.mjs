@@ -49,8 +49,7 @@ function affectedTests(seeds) {
     while (q.length) { const cur = q.shift(); if (TEST_RE.test(cur)) found.add(cur); for (const n of rev.get(cur) ?? []) if (!seen.has(n)) { seen.add(n); q.push(n); } }
     for (const s of seen) {
       if (/^src\/(?:components\/(?:workspace\/Agent|settings\/)|pages\/WorkPage\.tsx$)/.test(s)) found.add('src/lib/acp-desk.browser.test.ts');
-      if (s.startsWith('src/components/layout/')) ['shell-runtime', 'shell-mockup-parity', 'shell-mockup-parity-sections'].forEach((x) => found.add(`src/lib/${x}.browser.test.ts`));
-      if (s.startsWith('src/pages/graphify/')) ['freeze-prototype.browser', 'startup-bundle-guard'].forEach((x) => found.add(`src/lib/${x}.test.ts`));
+      if (s.startsWith('src/components/layout/')) found.add('src/lib/shell-runtime.browser.test.ts');
     }
     if (!found.size) {
       const d = dirname(seed);

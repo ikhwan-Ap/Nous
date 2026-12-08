@@ -2,8 +2,7 @@
 // Copyright (C) 2026 Ikhwan Aditya Putra
 
 import React from 'react';
-import { Link, useInRouterContext } from 'react-router';
-import { ChevronDown, ChevronRight, Database, ExternalLink, GitCommitHorizontal, Shield } from 'lucide-react';
+import { ChevronDown, ChevronRight, Database, GitCommitHorizontal, Shield } from 'lucide-react';
 import type { AgentThread, RecordedActivity, ThreadRecordedFactCategory } from '@/lib/acp-desk';
 import { harnessDisplayLabel } from '@/lib/settings-logic';
 import { shortExecutionId } from '@/components/workspace/AgentThreadSidebar';
@@ -118,32 +117,6 @@ const CATEGORY_CLASS: Readonly<Record<ThreadRecordedFactCategory, string>> = Obj
   other: 'border-border bg-muted text-muted-foreground',
 });
 
-function DeepLink({
-  to,
-  children,
-}: {
-  readonly to: '/evidence' | '/checks';
-  readonly children: React.ReactNode;
-}) {
-  const inRouter = useInRouterContext();
-  const className =
-    'inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-[11px] text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
-  if (inRouter) {
-    return (
-      <Link to={to} className={className}>
-        {children}
-        <ExternalLink aria-hidden="true" className="h-2.5 w-2.5 text-muted-foreground" />
-      </Link>
-    );
-  }
-  return (
-    <a href={to} className={className}>
-      {children}
-      <ExternalLink aria-hidden="true" className="h-2.5 w-2.5 text-muted-foreground" />
-    </a>
-  );
-}
-
 export interface AgentRecordedPanelProps {
   readonly thread: AgentThread;
   readonly evidence: readonly RecordedActivity[];
@@ -245,11 +218,6 @@ export function AgentRecordedPanel({
               continued from {shortExecutionId(thread.priorExecutionId)}
             </span>
           ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          <DeepLink to="/evidence">Evidence</DeepLink>
-          <DeepLink to="/checks">Checks</DeepLink>
         </div>
       </div>
 

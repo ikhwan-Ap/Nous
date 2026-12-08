@@ -62,7 +62,7 @@ export const DEFAULT_DESKTOP_PG_DB = 'nous';
 export const MIGRATIONS_TABLE = 'nous_schema_migrations';
 export const VITE_DEV_PORT = 4501;
 
-const ROOT_BUILD_INPUTS = ['index.html', 'vite.config.ts', 'tailwind.config.js', 'postcss.config.js'] as const;
+const ROOT_BUILD_INPUTS = ['index.html', 'vite.config.ts', 'postcss.config.js'] as const;
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MIGRATIONS_LOCK_KEY = 'nous:desktop-migrations:v1';
 

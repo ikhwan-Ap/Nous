@@ -160,15 +160,13 @@ function productionSources(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-test('the rendered Tauri work stage mounts one h1, Agent desk, collapsed diagnostics with no dangling aria-controls, and omits legacy composer and HostSessionPane', () => {
+test('the rendered Tauri work stage mounts one h1, Agent desk, no dangling aria-controls, and omits legacy composer and HostSessionPane', () => {
   withTauri(true, () => {
     const html = renderWorkPage();
     assert.deepEqual(headingTexts(html, 'h1'), ['Agent']);
     assert.match(html, /aria-label="Agent desk"/);
     assert.doesNotMatch(html, /aria-label="Work composer"/);
-    assert.match(html, /Host PTY Diagnostics/);
-    assert.match(html, /aria-expanded="false"[^>]*>Host PTY Diagnostics<\/button>/);
-    assert.doesNotMatch(html, /aria-controls="host-pty-diagnostics"/);
+    assert.doesNotMatch(html, /Host PTY Diagnostics/);
     assert.doesNotMatch(html, /id="host-pty-diagnostics"/);
     assert.deepEqual(danglingAriaControls(html), []);
     assert.doesNotMatch(html, /Live host output/);
@@ -184,8 +182,7 @@ test('the web preview keeps the work composer, renders one h1, and does not moun
     assert.deepEqual(danglingAriaControls(html), []);
     assert.match(html, /aria-label="Work composer"/);
     assert.match(html, /No work yet/);
-    assert.match(html, /aria-label="Browser"/);
-    assert.match(html, /Focus canvas/);
+    assert.doesNotMatch(html, /aria-label="Browser"/);
     assert.doesNotMatch(html, /aria-label="Agent desk"/);
     assert.doesNotMatch(html, /Live host output/);
     assert.doesNotMatch(html, /Host PTY Diagnostics/);
@@ -629,11 +626,6 @@ test('no Tauri invoke arguments contain login', () => {
   assert.match(page, /resolveWorkSurfaceMode\(/);
   assert.match(page, /primarySurface === 'acp_desk'/);
   assert.match(page, /flex min-h-0 flex-1 flex-col/);
-  assert.match(page, /Host PTY Diagnostics/);
-  assert.match(page, /const \[diagnosticsOpen, setDiagnosticsOpen\] = React\.useState\(false\)/);
-  assert.match(page, /showDiagnostics: diagnosticsOpen/);
+  assert.doesNotMatch(page, /Host PTY Diagnostics|HostSessionPane|DesktopHostStatus|BrowserSurface/);
   assert.match(page, /surface\.hideLegacyComposer \? null/);
-  const paneAt = page.indexOf('<HostSessionPane');
-  const composerAt = page.indexOf('aria-label="Work composer"');
-  assert.ok(paneAt > composerAt);
 });

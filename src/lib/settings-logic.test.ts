@@ -389,9 +389,9 @@ test('OQ-4 consent toggle is completely absent from logic, patches, and rendered
   assert.match(html, /data-secret-status="set"/);
   assert.match(html, /data-secret-status="not set"/);
   assert.match(html, /data-redacted-secret="true"/);
-  assert.match(html, /Jev K2 adapter/);
-  assert.match(html, /Jev K2 endpoint/);
-  assert.match(html, /Jev K2 selected model/);
+  assert.match(html, /data-provider-card="cursor-agent"/);
+  assert.match(html, /data-provider-card="agy"/);
+  assert.doesNotMatch(html, /data-provider-card="(?:claude-code|grok-build|jev)"/);
   // XSS in diagnostics stderrExcerpt must be escaped, never raw <script>.
   assert.doesNotMatch(html, /<script>window\.__xss=1<\/script>/);
   assert.match(html, /&lt;script&gt;window\.__xss=1&lt;\/script&gt;/);
@@ -770,8 +770,7 @@ test('AgentRecordedPanel renders K5 badge, activeSource only when present, links
   assert.match(html, /1111111→2222222/);
   assert.match(html, /continued from prior99/);
   assert.match(html, new RegExp(TWO_CHANNEL_EXPLAINER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/&/g, '&amp;')));
-  assert.match(html, /href="\/evidence"/);
-  assert.match(html, /href="\/checks"/);
+  assert.doesNotMatch(html, /href="\/(?:evidence|checks)"/);
   assert.match(html, /sha256:cccccccccc/);
   assert.doesNotMatch(html, /<img src=x/);
   assert.doesNotMatch(html, /<script>alert/);

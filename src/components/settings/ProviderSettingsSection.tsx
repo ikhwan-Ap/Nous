@@ -48,9 +48,6 @@ const DEFAULT_ENV_HINT: Readonly<Record<ProviderId, string>> = Object.freeze({
 const PROVIDER_DISPLAY_ORDER: readonly ProviderId[] = [
   'cursor-agent',
   'agy',
-  'claude-code',
-  'grok-build',
-  'jev',
 ];
 
 function provenanceFor(

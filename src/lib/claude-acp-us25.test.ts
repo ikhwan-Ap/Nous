@@ -170,7 +170,7 @@ test('listContinueTargets and parseResumableThreads support held claude-code', (
   assert.equal(parsed[0]?.harness, 'claude-code');
 });
 
-test('ProviderSettingsSection and AgentDesk visibly render CLAUDE_LOGIN_NOTE and API key only toggle', () => {
+test('ProviderSettingsSection hides post-v0.1 provider cards while AgentDesk retains ClaudeLoginNotice', () => {
   const defaults = createDefaultGlobalSettings();
   const effective: EffectiveSettingsDto = {
     useOsKeychain: defaults.useOsKeychain,
@@ -214,24 +214,11 @@ test('ProviderSettingsSection and AgentDesk visibly render CLAUDE_LOGIN_NOTE and
   // HTML-unescape quotes/apostrophes for exact verbatim content check.
   const unescapeHtml = (s: string) =>
     s.replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&');
-  assert.ok(
-    unescapeHtml(settingsHtml).includes(EXPECTED_CLAUDE_LOGIN_NOTE),
-    'ProviderSettingsSection must render CLAUDE_LOGIN_NOTE verbatim',
-  );
-  assert.equal(
-    settingsHtml.match(/data-claude-login-note="true"/g)?.length,
-    1,
-    'ProviderSettingsSection must render CLAUDE_LOGIN_NOTE exactly once',
-  );
-  assert.equal(
-    settingsHtml.match(/id="claude-api-key-only"/g)?.length,
-    1,
-    'ProviderSettingsSection must render the API key only switch exactly once',
-  );
-  assert.match(settingsHtml, /API key only/);
-  assert.match(settingsHtml, /--hide-claude-auth/);
-  assert.match(settingsHtml, /acceptance held \(live unproven\)/);
-  assert.match(settingsHtml, /signed in/);
+  assert.match(settingsHtml, /data-provider-card="cursor-agent"/);
+  assert.match(settingsHtml, /data-provider-card="agy"/);
+  assert.doesNotMatch(settingsHtml, /data-provider-card="(?:claude-code|grok-build|jev)"/);
+  assert.doesNotMatch(settingsHtml, /data-claude-login-note="true"/);
+  assert.doesNotMatch(settingsHtml, /id="claude-api-key-only"/);
 
   const deskClaudeNoteHtml = renderToStaticMarkup(
     createElement(ClaudeLoginNotice, { harness: 'claude-code' }),

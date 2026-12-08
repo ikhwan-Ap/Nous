@@ -308,20 +308,13 @@ describe('disabled copy is truthful and promises nothing', () => {
   });
 });
 
-describe('the header mode slot is consumed, not redesigned', () => {
-  test('the canvas takes shell state through the existing outlet props', () => {
+describe('the canvas stays decoupled from shell chrome', () => {
+  test('the canvas does not import shell chrome or render removed side panels', () => {
     const source = workCanvas();
-    assert.match(source, /useOutletContext/, 'shell state arrives through the existing seam');
-    // Details and Focus are shell state the canvas both shows and changes.
-    assert.match(source, /details/, 'the Details control reads shell state');
-    assert.match(source, /onToggleFocus/, 'the Focus control changes shell state');
     assert.doesNotMatch(source, /from '@\/components\/layout\/(?:Header|Sidebar)'/,
       'the canvas must not import or redesign shell chrome');
-    // The work column is chrome now, so the canvas must not render a second
-    // one. One marker on screen is what keeps the parity suite's width
-    // measurement unambiguous.
     assert.doesNotMatch(source, /data-shell-work|<SessionPanel/,
-      'the work column belongs to the shell; the canvas must not draw its own');
+      'removed side panels must not reappear in the canvas');
   });
 
   test('the canvas measures no viewport of its own', () => {
