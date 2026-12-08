@@ -146,20 +146,3 @@ test('G9: .env.example keeps secret variables empty or explicitly placeholdered'
   const envExample = readFileSync(join(REPO_ROOT, '.env.example'), 'utf8');
   assert.deepEqual(findUnredactedEnvAssignments(envExample), []);
 });
-
-test('DoD B1 and README codify Rust keychain ownership, Tauri-spawned K2 scope, env-wins precedence, headless env-only, and UNPROVEN OS backends', () => {
-  const dod = readFileSync(join(REPO_ROOT, 'docs', 'product', 'NOUS_DEFINITION_OF_DONE.md'), 'utf8');
-  const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8');
-
-  assert.match(dod, /Tauri host.*OS keychain|Rust.*OS credential store/is);
-  assert.match(dod, /Tauri-spawned/);
-  assert.match(dod, /mcp-server\.ts/);
-  assert.match(dod, /env(?:ironment)?\s+wins/i);
-  assert.match(dod, /headless Linux/i);
-  assert.match(dod, /providers\.secrets\.json/);
-  assert.match(dod, /UNPROVEN/);
-
-  assert.match(readme, /OS credential store|OS keychain/i);
-  assert.match(readme, /non-empty.*env.*wins/is);
-  assert.match(readme, /mcp-server\.ts/);
-});

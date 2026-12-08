@@ -63,6 +63,7 @@ const { Client } = pg;
 export const POSTGRES_SUITES = [
   'architecture/src/lib/persistence/__tests__/artifact-promotion.acceptance.test.ts',
   'architecture/src/lib/orchestration/__tests__/orchestration-submissions.acceptance.test.ts',
+  'architecture/src/lib/orchestration/__tests__/orchestration-submissions-migrations.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/main-resume-delivery.test.ts',
   'architecture/src/lib/lifecycle/__tests__/graphify-publication-reconcile.test.ts',
   'architecture/src/lib/browser-tasks/__tests__/browser-tasks-concurrency.test.ts',
@@ -73,6 +74,7 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/persistence/__tests__/artifact-run-receipt.acceptance.test.ts',
   'architecture/src/lib/persistence/__tests__/evidence-binding-promotion.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/decision-invalidation-visibility.acceptance.test.ts',
+  'architecture/src/lib/lifecycle/__tests__/decision-invalidation-visibility-halt.acceptance.test.ts',
   // The PRODUCER side of the same lane: a PM ratification typed at the CLI,
   // through appendNousEvent, consumed by the invalidation worker, landing as an
   // authority row. Registered beside the visibility suite because the two are
@@ -135,14 +137,17 @@ export const POSTGRES_SUITES = [
   // continuing to serve it as current. Only live data can prove that; the
   // sibling logic suite can only prove the statement's text.
   'architecture/src/lib/knowledge/__tests__/knowledge-resolution.acceptance.test.ts',
-  // K3 PARENT LIFECYCLE. It is the only suite that drives the whole parent
-  // closure end to end on live data: durable lineage actually retiring a record,
-  // a committed retirement refusing to be revived by a later plan, a merge
-  // preserving every source, scoped aliases failing closed on ambiguity, and —
-  // the two claims that cannot be faked — a changed CHILD staling its parent
-  // summary through real composition edges, and reconciliation consuming the
-  // state the EXISTING E5 worker wrote without ever restoring it.
+  // K3 PARENT LIFECYCLE. Split into two sibling suites that drive the whole
+  // parent closure end to end on live data:
+  //   - knowledge-parent-lifecycle.acceptance.test.ts: durable lineage retiring
+  //     a record, committed retirement refusing revival, merges preserving every
+  //     source, and scoped aliases failing closed on ambiguity;
+  //   - knowledge-parent-lifecycle-freshness.acceptance.test.ts: the two claims
+  //     that cannot be faked — a changed CHILD staling its parent summary
+  //     through real composition edges, and reconciliation consuming the state
+  //     the EXISTING E5 worker wrote without ever restoring it.
   'architecture/src/lib/knowledge/__tests__/knowledge-parent-lifecycle.acceptance.test.ts',
+  'architecture/src/lib/knowledge/__tests__/knowledge-parent-lifecycle-freshness.acceptance.test.ts',
   // K4 ORIENTATION OVERVIEW — the bounded read-only caller. The sibling logic
   // suite proves the statement text against a fake client; only a real server
   // can prove the three claims that are properties of live data rather than of
