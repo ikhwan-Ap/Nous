@@ -11,7 +11,7 @@ import {
   hasForbiddenLookupText,
   type CanonicalKnowledgeIdentity,
   type CanonicalKnowledgeIdentityInput,
-} from './canonical-identity.js';
+} from './canonical-identity-core.js';
 
 /** MASTER_PLAN S9.2: 1,000 UTF-8 bytes per normalized statement. */
 export const STATEMENT_MAX_BYTES = 1_000;

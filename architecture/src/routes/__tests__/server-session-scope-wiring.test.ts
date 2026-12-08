@@ -13,22 +13,40 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const serverSource = readFileSync(join(import.meta.dirname, '..', '..', 'server.ts'), 'utf8');
+const routeHandlersSource = readFileSync(
+  join(import.meta.dirname, '..', '..', 'lib', 'server', 'route-handlers.ts'),
+  'utf8',
+);
+const sessionResolutionSource = readFileSync(
+  join(import.meta.dirname, '..', '..', 'lib', 'server', 'session-resolution.ts'),
+  'utf8',
+);
 const governanceSource = readFileSync(join(import.meta.dirname, '..', 'governance-routes.ts'), 'utf8');
 
+const SERVER_WIRING_MODULES = [
+  ['server.ts', serverSource],
+  ['lib/server/route-handlers.ts', routeHandlersSource],
+  ['lib/server/session-resolution.ts', sessionResolutionSource],
+] as const;
+
 test('wiring: the server declares no reassignable module-scope active project', () => {
-  assert.doesNotMatch(
-    serverSource,
-    /^let activeProjectSlug/m,
-    'a mutable module-scope slug is what let two sessions interfere',
-  );
+  for (const [label, source] of SERVER_WIRING_MODULES) {
+    assert.doesNotMatch(
+      source,
+      /^let activeProjectSlug/m,
+      `a mutable module-scope slug is what let two sessions interfere (${label})`,
+    );
+  }
 });
 
 test('wiring: no handler assigns to a shared active-project variable', () => {
-  assert.doesNotMatch(
-    serverSource,
-    /activeProjectSlug\s*=\s*[^=]/,
-    'the active project must never be reassigned at process scope',
-  );
+  for (const [label, source] of SERVER_WIRING_MODULES) {
+    assert.doesNotMatch(
+      source,
+      /activeProjectSlug\s*=\s*[^=]/,
+      `the active project must never be reassigned at process scope (${label})`,
+    );
+  }
   assert.doesNotMatch(
     governanceSource,
     /setActiveProjectSlug/,
@@ -39,25 +57,40 @@ test('wiring: no handler assigns to a shared active-project variable', () => {
 test('wiring: route contexts receive a per-request scope, not a captured global', () => {
   // Every `activeProjectSlug:` passed into a route context must be fed by the
   // per-request resolution, never a bare captured identifier.
-  const contextFields = [...serverSource.matchAll(/activeProjectSlug:\s*([^,\n]+)/g)].map((m) => m[1].trim());
-  assert.ok(contextFields.length > 0, 'route contexts still take an active project');
-  for (const field of contextFields) {
-    assert.notEqual(field, 'activeProjectSlug', 'a captured module-scope slug must not be forwarded to a route');
+  for (const [label, source] of [
+    ['server.ts', serverSource],
+    ['lib/server/route-handlers.ts', routeHandlersSource],
+  ] as const) {
+    const contextFields = [...source.matchAll(/activeProjectSlug:\s*([^,\n]+)/g)].map((m) => m[1].trim());
+    assert.ok(contextFields.length > 0, `route contexts still take an active project (${label})`);
+    for (const field of contextFields) {
+      assert.notEqual(field, 'activeProjectSlug', `a captured module-scope slug must not be forwarded to a route (${label})`);
+    }
   }
 });
 
 test('wiring: the browser route scope is per-request too', () => {
-  const projectSlugFields = [...serverSource.matchAll(/projectSlug:\s*([^,\n}]+)/g)].map((m) => m[1].trim());
-  for (const field of projectSlugFields) {
-    assert.notEqual(field, 'activeProjectSlug', 'browser routes must not be scoped by a shared mutable slug');
+  for (const [label, source] of [
+    ['server.ts', serverSource],
+    ['lib/server/route-handlers.ts', routeHandlersSource],
+  ] as const) {
+    const projectSlugFields = [...source.matchAll(/projectSlug:\s*([^,\n}]+)/g)].map((m) => m[1].trim());
+    for (const field of projectSlugFields) {
+      assert.notEqual(field, 'activeProjectSlug', `route contexts must not be scoped by a shared mutable slug (${label})`);
+    }
   }
 });
 
 test('wiring: the server resolves a session scope before dispatching routes', () => {
   assert.match(
     serverSource,
-    /resolveSessionProjectSlug|sessionBindings/,
+    /requestSessionScope|sessionBindings/,
     'the server must resolve a session-bound project for each request',
+  );
+  assert.match(
+    sessionResolutionSource,
+    /resolveSessionProjectSlug/,
+    'session-resolution.ts must delegate per-request scope to resolveSessionProjectSlug',
   );
 });
 

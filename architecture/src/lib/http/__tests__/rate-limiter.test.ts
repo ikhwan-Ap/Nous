@@ -320,10 +320,27 @@ describe('FixedWindowLimiter bounded bucket behavior', () => {
       serverSource,
       /import\s*\{[^}]*\bcreateServerRateLimiters\b[^}]*\}\s*from\s*'\.\/lib\/http\/rate-limit\.js';/,
     );
-    assert.match(serverSource, /createServerRateLimiters\(\{[\s\S]*?rateLimit:\s*RATE_LIMIT[\s\S]*?mutationRateLimit:\s*MUTATION_RATE_LIMIT/);
-    assert.doesNotMatch(serverSource, /\bconst\s+rateBuckets\s*=\s*new\s+Map\b/);
-    assert.doesNotMatch(serverSource, /\bconst\s+mutationBuckets\s*=\s*new\s+Map\b/);
-    assert.match(rateLimitSource, /import\s*\{[\s\S]*?\bFixedWindowLimiter\b[\s\S]*?\bMAX_BUCKETS\b[\s\S]*?\}\s*from\s*'\.\/rate-limiter\.js';/);
+    const limiterCallMatch = serverSource.match(/createServerRateLimiters\(\{[^}]*\}\)/);
+    assert.ok(limiterCallMatch, 'server.ts must call createServerRateLimiters({...})');
+    const limiterCall = limiterCallMatch[0];
+    assert.match(limiterCall, /rateLimit:\s*RATE_LIMIT[\s\S]*?mutationRateLimit:\s*MUTATION_RATE_LIMIT/);
+    assert.doesNotMatch(limiterCall, /\bcleanupIntervalMs\b/, 'server.ts must keep the default 60_000 ms cleanup sweep interval');
+    assert.doesNotMatch(limiterCall, /\bwindowMs\b/, 'server.ts must keep the default 60_000 ms fixed window');
+
+    for (const [label, src] of [
+      ['server.ts', serverSource],
+      ['lib/http/rate-limit.ts', rateLimitSource],
+    ] as const) {
+      assert.doesNotMatch(src, /\bconst\s+rateBuckets\s*=\s*new\s+Map\b/, label);
+      assert.doesNotMatch(src, /\bconst\s+mutationBuckets\s*=\s*new\s+Map\b/, label);
+    }
+
+    assert.match(
+      rateLimitSource,
+      /import\s*\{[^}]*\bFixedWindowLimiter\b[^}]*\bMAX_BUCKETS\b[^}]*\}\s*from\s*'\.\/rate-limiter\.js';/,
+    );
+    assert.match(rateLimitSource, /\bconst\s+windowMs\s*=\s*options\.windowMs\s*\?\?\s*60_000;/);
+    assert.match(rateLimitSource, /\bconst\s+cleanupIntervalMs\s*=\s*options\.cleanupIntervalMs\s*\?\?\s*60_000;/);
     assert.match(rateLimitSource, /new\s+FixedWindowLimiter\s*\([\s\S]*?limit:\s*options\.rateLimit[\s\S]*?maxBuckets:\s*MAX_BUCKETS/);
     assert.match(rateLimitSource, /new\s+FixedWindowLimiter\s*\([\s\S]*?limit:\s*options\.mutationRateLimit[\s\S]*?maxBuckets:\s*MAX_BUCKETS/);
     assert.match(rateLimitSource, /setInterval\s*\([\s\S]*?rateLimiter\.sweep\([\s\S]*?mutationLimiter\.sweep\([\s\S]*?cleanupIntervalMs\s*\)\.unref\(\)/);
