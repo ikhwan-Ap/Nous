@@ -47,7 +47,7 @@ Required checks cover Node compatibility with the release baseline (`engines.nod
 and `vite`, the same PostgreSQL executable discovery used by `local-pg.ts`, and
 the isolation guard when `NOUS_ACCEPTANCE_DATABASE_URL` is explicitly supplied.
 An unset acceptance URL and an unavailable Claude CLI are warnings. The opt-in
-`claude-host-control-native.acceptance.test.ts` suite is the only suite that
+`architecture/src/lib/integrations/claude/__tests__/host-control-native.acceptance.test.ts` suite is the only suite that
 requires a working, authenticated Claude CLI on `PATH`; the doctor only probes
 its version, using a native executable on Windows.
 
@@ -90,7 +90,7 @@ A `--suites` subset must name only built-in suites and include at least one Post
 
 Ordinary `npm test` still runs the same files without PostgreSQL; the 29 live suites skip when `NOUS_ACCEPTANCE_DATABASE_URL` is unset.
 
-The opt-in `architecture/src/lib/integrations/__tests__/claude-host-control-native.acceptance.test.ts` suite is the only suite that requires the Claude Code CLI on `PATH` (gated behind `NOUS_GENUINE_HOST_ACCEPTANCE=1`). When opted in, it runs a real `claude` process configured through a throwaway `--settings` file written outside the repository without touching `.claude/settings.json`, and skips honestly when the flag or CLI is absent. The orientation acceptance suite (`orientation-projection.acceptance.test.ts`) runs directly against the disposable PostgreSQL cluster and does not require the Claude CLI or a hook CLI.
+The opt-in `architecture/src/lib/integrations/claude/__tests__/host-control-native.acceptance.test.ts` suite is the only suite that requires the Claude Code CLI on `PATH` (gated behind `NOUS_GENUINE_HOST_ACCEPTANCE=1`). When opted in, it runs a real `claude` process configured through a throwaway `--settings` file written outside the repository without touching `.claude/settings.json`, and skips honestly when the flag or CLI is absent. The orientation acceptance suite (`orientation-projection.acceptance.test.ts`) runs directly against the disposable PostgreSQL cluster and does not require the Claude CLI or a hook CLI.
 
 ## Fail-closed invariants
 

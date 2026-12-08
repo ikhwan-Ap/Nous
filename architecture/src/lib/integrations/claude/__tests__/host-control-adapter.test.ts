@@ -10,13 +10,13 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { EventPersistResult } from '../../events/types.js';
-import type { LifecycleEventEnvelope } from '../../lifecycle/contracts.js';
-import { compileTaskContext } from '../../context/task-context-compiler.js';
+import type { EventPersistResult } from '../../../events/types.js';
+import type { LifecycleEventEnvelope } from '../../../lifecycle/contracts.js';
+import { compileTaskContext } from '../../../context/task-context-compiler.js';
 import {
   createHostControlService,
   type CanonicalExecutionResolution,
-} from '../host-control-adapter.js';
+} from '../../host-control-adapter.js';
 import {
   CLAUDE_HOST_CONTROL_CONTROLS,
   buildClaudeStartIntent,
@@ -24,7 +24,7 @@ import {
   createClaudeHostControlEventIngest,
   mapHostControlEventToLifecycle,
   type ClaudeStartIntent,
-} from '../claude-host-control-adapter.js';
+} from '../host-control-adapter.js';
 
 const canonical = {
   projectId: 'nous',

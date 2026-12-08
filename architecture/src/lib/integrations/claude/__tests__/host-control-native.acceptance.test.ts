@@ -45,7 +45,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildClaudeStartIntent } from '../claude-host-control-adapter.js';
+import { buildClaudeStartIntent } from '../host-control-adapter.js';
 
 /** Explicit opt-in only. Any value other than '1' leaves the gate off. */
 const OPT_IN = process.env.NOUS_GENUINE_HOST_ACCEPTANCE === '1';
@@ -181,8 +181,8 @@ test('this suite is not registered as PostgreSQL acceptance evidence', async () 
   // It opens no database. Listing it as a PostgreSQL suite would inflate the
   // headline acceptance count with something that proves nothing about
   // PostgreSQL, so it must stay out of that manifest.
-  const { POSTGRES_SUITES } = await import('../../../../../scripts/acceptance/run-acceptance.js');
-  const name = 'architecture/src/lib/integrations/__tests__/claude-host-control-native.acceptance.test.ts';
+  const { POSTGRES_SUITES } = await import('../../../../../../scripts/acceptance/run-acceptance.js');
+  const name = 'architecture/src/lib/integrations/claude/__tests__/host-control-native.acceptance.test.ts';
   assert.equal(POSTGRES_SUITES.includes(name), false);
   const source = readFileSync(fileURLToPath(import.meta.url), 'utf8');
   // Both patterns are assembled from parts so these assertions do not match
@@ -216,7 +216,7 @@ test('a genuine configured Claude Code host consumes the production-built bounde
     // SCAFFOLDING, not product surface: a thin launcher that imports the
     // production adapter and emits its bytes in the host's hook protocol. It
     // adds no logic of its own — the intent is built by the imported module.
-    const adapterUrl = new URL('../claude-host-control-adapter.ts', import.meta.url).href;
+    const adapterUrl = new URL('../host-control-adapter.ts', import.meta.url).href;
     const launcher = join(hostDir, 'deliver-start-intent.mjs');
     writeFileSync(
       launcher,
@@ -331,7 +331,7 @@ test('a genuine configured Claude Code host consumes the production-built bounde
     assert.doesNotMatch(injectedText, /prompt|transcript|model|command|executable|cwd|worktree|apiKey|credential/i);
 
     // The repository's own settings were never involved in that run.
-    const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+    const repoRoot = fileURLToPath(new URL('../../../../../../', import.meta.url));
     assert.equal(settingsPath.startsWith(repoRoot), false, 'host settings must live outside the repository');
     t.diagnostic(`genuine_host_gate_proven: start delivery consumed by ${claudeCli}`);
   } finally {

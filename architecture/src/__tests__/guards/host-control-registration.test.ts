@@ -214,7 +214,7 @@ test('host-control persistence resolver adds no schema or migration of its own',
  * confident lie, so the honest shape is pinned here rather than left to review.
  */
 const CLAUDE_ADAPTER = readFileSync(
-  join(ROOT, 'architecture/src/lib/integrations/claude-host-control-adapter.ts'),
+  join(ROOT, 'architecture/src/lib/integrations/claude/host-control-adapter.ts'),
   'utf8',
 );
 
@@ -308,7 +308,7 @@ test('fake-host adapter tests are never labelled native proof', () => {
   // and it must not spawn a host — otherwise a reader could cite it as
   // evidence that a real Claude Code process was involved.
   const unit = readFileSync(
-    join(ROOT, 'architecture/src/lib/integrations/__tests__/claude-host-control-adapter.test.ts'),
+    join(ROOT, 'architecture/src/lib/integrations/claude/__tests__/host-control-adapter.test.ts'),
     'utf8',
   );
   assert.match(unit, /NOT NATIVE PROOF/);
@@ -317,7 +317,7 @@ test('fake-host adapter tests are never labelled native proof', () => {
   // The genuine gate must stay opt-in: CLI presence alone must never start a
   // real billable process during an ordinary test run.
   const native = readFileSync(
-    join(ROOT, 'architecture/src/lib/integrations/__tests__/claude-host-control-native.acceptance.test.ts'),
+    join(ROOT, 'architecture/src/lib/integrations/claude/__tests__/host-control-native.acceptance.test.ts'),
     'utf8',
   );
   assert.match(native, /NOUS_GENUINE_HOST_ACCEPTANCE/);

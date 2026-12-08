@@ -83,9 +83,9 @@ import {
   TASK_CONTEXT_COMPILER_VERSION,
   TASK_CONTEXT_PURPOSE,
   TASK_CONTEXT_RENDERER_VERSION,
-} from '../context/task-context-compiler.js';
-import { MANDATORY_TASK_PROJECTION_CONTRACT } from '../context/task-context-limits.js';
-import type { EventPersistResult } from '../events/types.js';
+} from '../../context/task-context-compiler.js';
+import { MANDATORY_TASK_PROJECTION_CONTRACT } from '../../context/task-context-limits.js';
+import type { EventPersistResult } from '../../events/types.js';
 import {
   ID_RE,
   LIFECYCLE_CONTRACT_VERSION,
@@ -93,14 +93,14 @@ import {
   type CanonicalHostExecution,
   type HostControlEvent,
   type LifecycleEventEnvelope,
-} from '../lifecycle/contracts.js';
+} from '../../lifecycle/contracts.js';
 import {
   validateHostControlEvent,
   type AdapterControlCapabilities,
   type CanonicalExecutionResolution,
   type HostControlAdapter,
   type HostStartExecution,
-} from './host-control-adapter.js';
+} from '../host-control-adapter.js';
 
 /**
  * Frozen honest capability set for THIS adapter, which is handed an injected

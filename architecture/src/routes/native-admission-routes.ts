@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ID_RE } from '../lib/lifecycle/contracts.js';
 import { readJson } from '../lib/http/json.js';
 import { resolveAdmittedStartExecution, type StartAdmissionOptions } from '../lib/integrations/host-control-admission.js';
-import { buildClaudeStartIntent } from '../lib/integrations/claude-host-control-adapter.js';
+import { buildClaudeStartIntent } from '../lib/integrations/claude/host-control-adapter.js';
 import { isNativeAdmissionPath } from '../lib/integrations/host-endpoint-startup.js';
 
 const VERSION = 'nous_local_host/v1';

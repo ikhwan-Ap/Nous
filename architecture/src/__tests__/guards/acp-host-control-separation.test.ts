@@ -7,7 +7,7 @@ import {
   createHostControlService,
   UNAVAILABLE_HOST_CONTROL_CAPABILITIES,
 } from '../../lib/integrations/host-control-adapter.js';
-import { CLAUDE_HOST_CONTROL_CONTROLS } from '../../lib/integrations/claude-host-control-adapter.js';
+import { CLAUDE_HOST_CONTROL_CONTROLS } from '../../lib/integrations/claude/host-control-adapter.js';
 
 /**
  * WP-03 separation guard:
@@ -110,7 +110,7 @@ test('server.ts keeps createHostControlService unbound (connected: false) while 
     'utf8',
   );
   const claudeAdapter = readFileSync(
-    join(REPO_ROOT, 'architecture', 'src', 'lib', 'integrations', 'claude-host-control-adapter.ts'),
+    join(REPO_ROOT, 'architecture', 'src', 'lib', 'integrations', 'claude', 'host-control-adapter.ts'),
     'utf8',
   );
   for (const src of [hostAdapter, claudeAdapter]) {

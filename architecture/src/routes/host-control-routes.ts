@@ -4,7 +4,7 @@ import type { LifecycleEventEnvelope } from '../lib/lifecycle/contracts.js';
 import { corsHeaders } from '../lib/http/cors.js';
 import { errorStatus } from '../lib/http/errors.js';
 import { readJson } from '../lib/http/json.js';
-import { createClaudeHostControlEventIngest } from '../lib/integrations/claude-host-control-adapter.js';
+import { createClaudeHostControlEventIngest } from '../lib/integrations/claude/host-control-adapter.js';
 import { resolveHostExecution } from '../lib/integrations/host-control-admission.js';
 import {
   validateHostControlEvent,
