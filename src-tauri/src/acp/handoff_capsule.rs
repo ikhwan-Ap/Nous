@@ -18,7 +18,7 @@
 
 use super::context_bridge::is_k5_context_echo;
 use super::protocol::is_forbidden_control_or_format_char;
-use super::resume::{
+use super::continue_thread::{
     contains_reserved_host_context_delimiter, fold_delimiter_confusable,
     is_continuity_handoff_echo, sanitize_handoff_token,
 };

@@ -413,6 +413,84 @@ impl HarnessDriver for AgyDriver {
     }
 }
 
+/// Evaluate OQ-2 fail-closed safe-default guarantee against **wire-state**
+/// `outcome` (MUST run BEFORE `normalize_options_for_harness` so local hiding
+/// cannot rewrite `current_value` to mask a failed wire override).
+pub(in crate::acp) fn agy_missing_non_claude_default(
+    harness: &str,
+    desired_model: &str,
+    created: &Value,
+    outcome: &PostCreateSessionOutcome,
+) -> bool {
+    if harness != "agy" {
+        return false;
+    }
+    let desired = desired_model.trim();
+    let explicit_pick_succeeded =
+        !desired.is_empty() && desired != "default" && !outcome.clear_selected_model;
+    if explicit_pick_succeeded {
+        return false;
+    }
+    let raw_created_opts = parse_session_config_options(created);
+    let model_opt = outcome
+        .config_options
+        .iter()
+        .find(|opt| opt.id == "model" || opt.category == "model");
+    if let Some(opt) = model_opt {
+        if opt
+            .current_value
+            .as_deref()
+            .is_some_and(is_third_party_agy_model_id)
+        {
+            return true;
+        }
+        if !opt.options.is_empty()
+            && opt
+                .options
+                .iter()
+                .all(|choice| is_third_party_agy_model_id(&choice.id))
+        {
+            return true;
+        }
+        if opt.current_value.is_none() {
+            if opt
+                .options
+                .first()
+                .is_some_and(|choice| is_third_party_agy_model_id(&choice.id))
+            {
+                return true;
+            }
+            if reported_agy_current_model(created, &raw_created_opts)
+                .as_deref()
+                .is_some_and(is_third_party_agy_model_id)
+            {
+                return true;
+            }
+        }
+    } else {
+        if !outcome.advertised_models.is_empty()
+            && outcome
+                .advertised_models
+                .iter()
+                .all(|choice| is_third_party_agy_model_id(&choice.id))
+        {
+            return true;
+        }
+        if outcome.clear_selected_model
+            && (reported_agy_current_model(created, &raw_created_opts)
+                .as_deref()
+                .is_some_and(is_third_party_agy_model_id)
+                || outcome
+                    .advertised_models
+                    .first()
+                    .is_some_and(|choice| is_third_party_agy_model_id(&choice.id)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::policy::THIRD_PARTY_AGY_BADGE;

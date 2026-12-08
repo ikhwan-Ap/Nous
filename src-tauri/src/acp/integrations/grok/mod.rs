@@ -1,5 +1,7 @@
 //! Grok Build (`grok agent stdio`) harness profile.
 
+pub(crate) mod xai_ext;
+
 use super::super::protocol::clip;
 use super::super::{ConfigOptionChoiceDto, ConfigOptionDto, ModelChoice};
 use super::{AuthChoice, HarnessDriver, PostCreateSessionOutcome};

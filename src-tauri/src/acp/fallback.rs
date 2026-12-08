@@ -5,9 +5,10 @@
 
 use super::protocol::RpcError;
 use super::provider_env::is_third_party_agy_model_id;
+use super::turn_settlement::{settle_open_tools, settle_thread_thinking};
 use super::turn_watchdog::{
-    settle_open_tools, settle_thread_thinking, PromptOutcome, REASON_HARNESS_KILLED_AFTER_CANCEL,
-    REASON_TURN_IDLE_TIMEOUT, REASON_TURN_MAX_DURATION_EXCEEDED,
+    PromptOutcome, REASON_HARNESS_KILLED_AFTER_CANCEL, REASON_TURN_IDLE_TIMEOUT,
+    REASON_TURN_MAX_DURATION_EXCEEDED,
 };
 use super::{
     agy_missing_non_claude_default, initial_model_for_harness, parse_session_config_options,

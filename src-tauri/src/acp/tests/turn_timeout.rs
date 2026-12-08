@@ -3,9 +3,11 @@
 
 #[cfg(test)]
 use super::super::fallback::classify_fallback_reason_code;
+use super::super::turn_settlement::{
+    merge_tool_call_update, normalize_explicit_tool_id, settle_open_tools, TOOL_ID_LIMIT,
+};
 use super::super::turn_watchdog::{
-    merge_tool_call_update, normalize_explicit_tool_id, settle_open_tools, BoundedIdRing,
-    HOST_SLEEP_OVERRUN_TOLERANCE, MAX_CLOSED_TURN_IDS, TOOL_ID_LIMIT,
+    BoundedIdRing, HOST_SLEEP_OVERRUN_TOLERANCE, MAX_CLOSED_TURN_IDS,
 };
 use super::super::*;
 #[cfg(unix)]

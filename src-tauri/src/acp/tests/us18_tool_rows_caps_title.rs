@@ -14,7 +14,7 @@ use super::super::thread_index::{
     sanitize_persisted_thread_title, ResumableThreadRow, ThreadIndexStore,
     MAX_PERSISTED_TITLE_CHARS,
 };
-use super::super::turn_watchdog::merge_tool_call_update;
+use super::super::turn_settlement::merge_tool_call_update;
 use super::super::*;
 
 #[test]
