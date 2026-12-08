@@ -808,6 +808,12 @@ export async function resumeThreadViaHost(input: {
     const harness = typeof reply.harness === 'string' ? reply.harness : (input.harness ?? null);
     const executionId = typeof reply.executionId === 'string' ? reply.executionId : (ok ? execId : null);
     const status = typeof reply.status === 'string' ? reply.status : null;
+    const refusalContext = {
+      idleTimeoutSecs: typeof reply.idleTimeoutSecs === 'number' ? reply.idleTimeoutSecs : undefined,
+      resetAt: typeof reply.resetAt === 'string' ? reply.resetAt : undefined,
+      errorMessage: typeof reply.errorMessage === 'string' ? reply.errorMessage : undefined,
+      errorCode: typeof reply.errorCode === 'number' ? reply.errorCode : undefined,
+    };
     return {
       ok,
       executionId,
@@ -817,7 +823,8 @@ export async function resumeThreadViaHost(input: {
       reason,
       errorMessage: ok
         ? null
-        : describeAcpRefusal(reason ?? 'resume_unavailable', harness ?? '') ?? 'Could not resume this thread.',
+        : describeAcpRefusal(reason ?? 'resume_unavailable', harness ?? '', refusalContext)
+          ?? 'Could not resume this thread.',
       rawReply: raw,
     };
   } catch {
@@ -873,6 +880,12 @@ export async function continueThreadViaHost(input: {
     const executionId = typeof reply.executionId === 'string' ? reply.executionId : null;
     const priorExecutionId = typeof reply.priorExecutionId === 'string' ? reply.priorExecutionId : priorId;
     const status = typeof reply.status === 'string' ? reply.status : null;
+    const refusalContext = {
+      idleTimeoutSecs: typeof reply.idleTimeoutSecs === 'number' ? reply.idleTimeoutSecs : undefined,
+      resetAt: typeof reply.resetAt === 'string' ? reply.resetAt : undefined,
+      errorMessage: typeof reply.errorMessage === 'string' ? reply.errorMessage : undefined,
+      errorCode: typeof reply.errorCode === 'number' ? reply.errorCode : undefined,
+    };
     return {
       ok,
       executionId,
@@ -882,7 +895,8 @@ export async function continueThreadViaHost(input: {
       reason,
       errorMessage: ok
         ? null
-        : describeAcpRefusal(reason, harness) ?? `Could not continue this thread in ${harnessDisplayLabel(input.targetHarness)}.`,
+        : describeAcpRefusal(reason, harness, refusalContext)
+          ?? `Could not continue this thread in ${harnessDisplayLabel(input.targetHarness)}.`,
       rawReply: raw,
     };
   } catch {

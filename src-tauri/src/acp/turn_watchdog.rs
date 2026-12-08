@@ -25,14 +25,16 @@
 //!   rows, and isolates late updates from ended turns so they cannot leak into
 //!   subsequent turns.
 
+use super::agy_turn_outcome::{AgyTurnEvidence, AgyTurnFailure};
 use super::protocol::{
-    classify_jsonrpc_error, classify_tool_category, clip, extract_message_id, tool_diff, tool_sha,
-    tool_target,
+    classify_tool_category, clip, extract_message_id, parse_jsonrpc_error, tool_diff, tool_sha,
+    tool_target, RpcError,
 };
 use super::provider_env::is_third_party_agy_model_id;
+use super::resume::merge_resumed_config_options;
 use super::{
     agy_missing_non_claude_default, initial_model_for_harness, parse_session_config_options,
-    AcpReply, AcpRuntime, RuntimeState, Thread, ToolRow, HOST_STATE_POISONED,
+    AcpReply, AcpRuntime, ConfigOptionDto, RuntimeState, Thread, ToolRow, HOST_STATE_POISONED,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -66,6 +68,12 @@ pub const REASON_TURN_MAX_DURATION_EXCEEDED: &str = "turn_max_duration_exceeded"
 
 /// Maximum bounded IDs retained per thread for stale-update suppression.
 pub(in crate::acp) const MAX_CLOSED_TURN_IDS: usize = 512;
+
+/// Maximum client-side follow-up prompts queued per thread while a turn runs (US-23 / G5).
+pub const MAX_QUEUED_FOLLOWUPS: usize = 8;
+
+/// Maximum characters surfaced per queued follow-up preview in `ThreadSnapshot` / IPC.
+const QUEUED_PREVIEW_CHARS: usize = 200;
 
 /// Maximum characters preserved for a normalized ACP `toolCallId` (matching
 /// `messageId` and frontend `optionalId`, accommodating 92-char `agy` IDs).
@@ -281,12 +289,81 @@ pub(in crate::acp) struct ThreadTurnState {
     pub(in crate::acp) suppress_recovery_updates: bool,
     pub(in crate::acp) active: Option<ActivePromptControl>,
     /// True after a child process was killed/crashed so the next prompt restarts
-    /// the child and reattaches (`session/load`, falling back to `session/new`).
+    /// the child and reattaches (`session/resume` or `session/load`, falling back
+    /// to `session/new`).
     pub(in crate::acp) needs_session_recovery: bool,
+    /// True when the native session history is irreparably broken (e.g.
+    /// `INVALID_THINKING_SIGNATURE`) so recovery must open a fresh `session/new`.
+    pub(in crate::acp) force_new_session_on_recovery: bool,
+    /// Bounded per-turn `agy` error evidence collected during `apply_update` (US-23 / G1).
+    pub(in crate::acp) agy_evidence: AgyTurnEvidence,
+    /// Client-side FIFO queue of follow-up user prompts received while a turn runs (US-23 / G5).
+    pub(in crate::acp) queued_followups: VecDeque<String>,
     /// Bounded tool IDs from prior closed turns to reject late stale updates.
     pub(in crate::acp) closed_tool_ids: BoundedIdRing,
     /// Bounded message IDs from prior closed turns to reject late stale chunks.
     pub(in crate::acp) closed_message_ids: BoundedIdRing,
+}
+
+/// Format bounded single-line previews of queued follow-up messages for Channel-1 DTOs.
+pub(in crate::acp) fn queued_message_previews(queue: &VecDeque<String>) -> Vec<String> {
+    queue
+        .iter()
+        .take(MAX_QUEUED_FOLLOWUPS)
+        .map(|text| {
+            let single_line: String = text
+                .chars()
+                .map(|c| if c.is_whitespace() { ' ' } else { c })
+                .filter(|c| !c.is_control())
+                .collect();
+            clip(single_line.trim(), QUEUED_PREVIEW_CHARS)
+        })
+        .collect()
+}
+
+/// Optional rich error context attached to a turn failure (G1 / G3) for
+/// Channel-1 `AcpReply` and `kind: "error"` IPC emission (never persisted to `nous_events`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::acp) struct TurnErrorDetail {
+    pub(in crate::acp) rpc_code: Option<i64>,
+    pub(in crate::acp) provider_code: Option<String>,
+    pub(in crate::acp) message: Option<String>,
+    pub(in crate::acp) reset_at: Option<String>,
+}
+
+impl TurnErrorDetail {
+    pub(in crate::acp) fn from_agy_failure(failure: &AgyTurnFailure) -> Self {
+        Self {
+            rpc_code: None,
+            provider_code: failure.code.clone(),
+            message: Some(failure.message.clone()),
+            reset_at: failure.reset_at.clone(),
+        }
+    }
+
+    pub(in crate::acp) fn from_rpc_error(err: &RpcError) -> Option<Self> {
+        if err.code.is_none() && err.message.is_none() {
+            return None;
+        }
+        Some(Self {
+            rpc_code: err.code,
+            provider_code: None,
+            message: err.message.clone(),
+            reset_at: None,
+        })
+    }
+}
+
+/// Next step returned by `finalize_prompt_turn_or_next`: either the turn loop
+/// finished (`Done`) or another queued follow-up was atomically dequeued (`RunNextQueued`).
+pub(in crate::acp) enum TurnFinishStep {
+    Done(AcpReply),
+    RunNextQueued {
+        next_user_text: String,
+        acp_session_id: String,
+        thread_harness: String,
+        needs_recovery: bool,
+    },
 }
 
 /// Outcome of a single `run_prompt_with_watchdog` invocation.
@@ -296,7 +373,7 @@ pub(in crate::acp) enum PromptOutcome {
     IdleTimeoutCancelled,
     MaxDurationCancelled,
     KilledAfterCancel { cause: CancelReason },
-    RpcError(String),
+    RpcError(RpcError),
     Poisoned,
 }
 
@@ -311,15 +388,19 @@ impl PromptOutcome {
         )
     }
 
-    pub(in crate::acp) fn into_result(self) -> Result<Value, String> {
+    pub(in crate::acp) fn into_result(self) -> Result<Value, RpcError> {
         match self {
             Self::Completed(val) => Ok(val),
             Self::UserCancelled => Ok(json!({ "stopReason": "cancelled" })),
-            Self::IdleTimeoutCancelled => Err(REASON_TURN_IDLE_TIMEOUT.to_string()),
-            Self::MaxDurationCancelled => Err(REASON_TURN_MAX_DURATION_EXCEEDED.to_string()),
-            Self::KilledAfterCancel { .. } => Err(REASON_HARNESS_KILLED_AFTER_CANCEL.to_string()),
+            Self::IdleTimeoutCancelled => Err(RpcError::reason_only(REASON_TURN_IDLE_TIMEOUT)),
+            Self::MaxDurationCancelled => {
+                Err(RpcError::reason_only(REASON_TURN_MAX_DURATION_EXCEEDED))
+            }
+            Self::KilledAfterCancel { .. } => {
+                Err(RpcError::reason_only(REASON_HARNESS_KILLED_AFTER_CANCEL))
+            }
             Self::RpcError(err) => Err(err),
-            Self::Poisoned => Err(HOST_STATE_POISONED.to_string()),
+            Self::Poisoned => Err(RpcError::reason_only(HOST_STATE_POISONED)),
         }
     }
 }
@@ -591,16 +672,16 @@ pub(in crate::acp) fn allow_and_touch_session_update(
         // tests pushing a synthetic `Thread` and calling `apply_update`).
         return true;
     };
-    if ts.suppress_recovery_updates {
+    let is_session_meta = matches!(
+        kind,
+        "config_option_update" | "current_mode_update" | "session_info_update"
+    );
+    if ts.suppress_recovery_updates && !is_session_meta {
         return false;
     }
     if loading_session {
         return true;
     }
-    let is_session_meta = matches!(
-        kind,
-        "config_option_update" | "current_mode_update" | "session_info_update"
-    );
     if !is_session_meta {
         if !ts.accepting_updates {
             return false;
@@ -636,10 +717,14 @@ pub(in crate::acp) fn mark_all_threads_for_session_recovery_in_rt(rt: &mut Runti
         .map(|t| t.execution_id.clone())
         .collect();
     for exec_id in exec_ids {
-        rt.turn_states
+        let entry = rt
+            .turn_states
             .entry(exec_id)
-            .or_default()
-            .needs_session_recovery = true;
+            .or_insert_with(|| ThreadTurnState {
+                accepting_updates: true,
+                ..ThreadTurnState::default()
+            });
+        entry.needs_session_recovery = true;
     }
 }
 
@@ -651,6 +736,7 @@ pub(in crate::acp) fn begin_prompt_turn_in_rt(rt: &mut RuntimeState, execution_i
     entry.generation = entry.generation.saturating_add(1);
     entry.accepting_updates = true;
     entry.suppress_recovery_updates = false;
+    entry.agy_evidence.clear();
     entry.active = Some(ActivePromptControl::new(now));
     needs_recovery
 }
@@ -683,9 +769,19 @@ impl Drop for ActiveTurnGuard<'_> {
             return;
         }
         let waiters = if let Ok(mut rt) = self.runtime.shared.lock_runtime() {
+            if let Some(thread) = rt
+                .threads
+                .iter_mut()
+                .find(|t| t.execution_id == self.execution_id)
+            {
+                thread.queued_prompts = 0;
+                thread.loading_session = false;
+            }
             if let Some(ts) = rt.turn_states.get_mut(&self.execution_id) {
                 ts.accepting_updates = false;
                 ts.suppress_recovery_updates = false;
+                ts.agy_evidence.clear();
+                ts.queued_followups.clear();
                 ts.active.take().map(|a| a.waiters).unwrap_or_default()
             } else {
                 Vec::new()
@@ -733,6 +829,7 @@ impl AcpRuntime {
         if let Ok(mut rt) = self.shared.lock_runtime()
             && let Some(ts) = rt.turn_states.get_mut(execution_id) {
                 ts.needs_session_recovery = false;
+                ts.force_new_session_on_recovery = false;
                 // Fresh `session/new` has its own session ID namespace, so
                 // closed IDs from the replaced session cannot collide.
                 ts.closed_tool_ids.clear();
@@ -767,24 +864,101 @@ impl AcpRuntime {
         let _ = self.stop_child(Duration::from_secs(2));
     }
 
+    fn load_session_for_recovery(
+        self: &Arc<Self>,
+        execution_id: &str,
+        thread_harness: &str,
+        current_session_id: &str,
+        cwd: &std::path::Path,
+    ) -> Result<Value, RpcError> {
+        let has_existing_messages = {
+            let mut rt = self
+                .shared
+                .lock_runtime()
+                .map_err(RpcError::reason_only)?;
+            let has_msgs = rt
+                .threads
+                .iter()
+                .find(|t| t.execution_id == execution_id)
+                .is_some_and(|t| !t.messages.is_empty());
+            if has_msgs {
+                if let Some(ts) = rt.turn_states.get_mut(execution_id) {
+                    ts.suppress_recovery_updates = true;
+                }
+            } else {
+                if let Some(ts) = rt.turn_states.get_mut(execution_id) {
+                    ts.suppress_recovery_updates = false;
+                }
+                if let Some(thread) = rt
+                    .threads
+                    .iter_mut()
+                    .find(|t| t.execution_id == execution_id)
+                {
+                    thread.loading_session = true;
+                }
+            }
+            has_msgs
+        };
+
+        let res = self.request(
+            "session/load",
+            json!({
+                "sessionId": current_session_id,
+                "cwd": cwd,
+                "mcpServers": [],
+            }),
+            self.session_load_timeout_for(thread_harness),
+        );
+
+        let mut rt = self
+            .shared
+            .lock_runtime()
+            .map_err(RpcError::reason_only)?;
+        if let Some(ts) = rt.turn_states.get_mut(execution_id) {
+            ts.suppress_recovery_updates = false;
+        }
+        if !has_existing_messages
+            && let Some(thread) = rt
+                .threads
+                .iter_mut()
+                .find(|t| t.execution_id == execution_id)
+        {
+            thread.loading_session = false;
+            if res.is_err() {
+                thread.messages.clear();
+                thread.agent_bytes = 0;
+            }
+        }
+        res
+    }
+
     /// Recover a thread's harness process & ACP session after a prior kill or
-    /// unexpected child exit: restarts the child via `ensure()`, tries
-    /// `session/load` (suppressing duplicate replay into the live in-RAM
-    /// transcript), and falls back to `session/new` if `session/load` is
-    /// unavailable.
+    /// unexpected child exit: restarts the child via `ensure()`, prefers
+    /// `session/resume` when advertised (US-23 / G7) falling back to
+    /// `session/load` (suppressing duplicate replay when in-RAM messages are
+    /// already present, or loading history before the new user prompt when
+    /// empty), and falls back to `session/new` if neither succeeds or the
+    /// native session history is marked broken (`INVALID_THINKING_SIGNATURE`).
     pub(in crate::acp) fn recover_session_after_kill(
         self: &Arc<Self>,
         execution_id: &str,
         thread_harness: &str,
         current_session_id: &str,
-    ) -> Result<String, String> {
+    ) -> Result<String, RpcError> {
         let needs_switch = {
-            let rt = self.shared.lock_runtime().map_err(str::to_string)?;
+            let rt = self
+                .shared
+                .lock_runtime()
+                .map_err(RpcError::reason_only)?;
             rt.meta.harness != thread_harness
         };
         if needs_switch {
             self.stop_child(Duration::from_secs(2));
-            let mut rt = self.shared.lock_runtime().map_err(str::to_string)?;
+            let mut rt = self
+                .shared
+                .lock_runtime()
+                .map_err(RpcError::reason_only)?;
+            mark_all_threads_for_session_recovery_in_rt(&mut rt);
             rt.meta.harness = thread_harness.to_string();
             rt.meta.model = initial_model_for_harness(thread_harness);
             if thread_harness == "agy" && is_third_party_agy_model_id(&rt.meta.model) {
@@ -793,13 +967,28 @@ impl AcpRuntime {
             rt.meta.models.clear();
             rt.meta.ready = false;
             rt.meta.reason = None;
+            rt.meta.error_code = None;
+            rt.meta.error_message = None;
         }
         self.ensure()?;
-        let (cwd, fallback_meta_model, stored_model, stored_options, prior_uses_modes) = {
-            let mut rt = self.shared.lock_runtime().map_err(str::to_string)?;
-            if let Some(ts) = rt.turn_states.get_mut(execution_id) {
-                ts.suppress_recovery_updates = true;
-            }
+        let (
+            cwd,
+            fallback_meta_model,
+            stored_model,
+            stored_options,
+            prior_uses_modes,
+            supports_resume,
+            supports_load,
+            force_new,
+        ) = {
+            let rt = self
+                .shared
+                .lock_runtime()
+                .map_err(RpcError::reason_only)?;
+            let force_new = rt
+                .turn_states
+                .get(execution_id)
+                .is_some_and(|ts| ts.force_new_session_on_recovery);
             let (stored_model, stored_options, prior_uses_modes) = rt
                 .threads
                 .iter()
@@ -818,99 +1007,137 @@ impl AcpRuntime {
                 stored_model,
                 stored_options,
                 prior_uses_modes,
+                rt.agent_supports_session_resume,
+                rt.agent_supports_load_session,
+                force_new,
             )
         };
 
-        let load_res = self.request(
-            "session/load",
-            json!({
-                "sessionId": current_session_id,
-                "cwd": cwd,
-                "mcpServers": [],
-            }),
-            self.session_load_timeout_for(thread_harness),
-        );
-        if let Ok(mut rt) = self.shared.lock_runtime() {
-            if let Some(ts) = rt.turn_states.get_mut(execution_id) {
-                ts.suppress_recovery_updates = false;
-            }
-        } else {
-            return Err(HOST_STATE_POISONED.to_string());
-        }
-
-        match load_res {
-            Ok(loaded_val) => {
-                let loaded_sid = loaded_val
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty() && s.len() <= 200)
-                    .unwrap_or(current_session_id)
-                    .to_string();
-                let mut parsed_opts = parse_session_config_options(&loaded_val);
-                let _ = self.with_driver(thread_harness, |driver| {
-                    driver.post_load_session(
-                        &loaded_sid,
-                        &loaded_val,
-                        &mut parsed_opts,
-                        &mut |method, params, timeout| self.request(method, params, timeout),
-                    );
-                });
-                let uses_modes = loaded_val.get("modes").and_then(Value::as_object).is_some()
-                    || prior_uses_modes;
-                let applied_model = self
-                    .reapply_persisted_thread_options(
-                        &loaded_sid,
+        if !force_new {
+            let driver_prefers_resume = self
+                .with_driver(thread_harness, |driver| driver.prefer_session_resume())
+                .unwrap_or(false);
+            let try_resume_first = supports_resume && (driver_prefers_resume || !supports_load);
+            let reattach_res = if try_resume_first {
+                match self.request(
+                    "session/resume",
+                    json!({
+                        "sessionId": current_session_id,
+                        "cwd": cwd,
+                        "mcpServers": [],
+                    }),
+                    self.session_load_timeout_for(thread_harness),
+                ) {
+                    Ok(val) => Ok(val),
+                    Err(err)
+                        if err.reason == HOST_STATE_POISONED || err.reason == "auth_required" =>
+                    {
+                        Err(err)
+                    }
+                    Err(_) => self.load_session_for_recovery(
+                        execution_id,
                         thread_harness,
-                        uses_modes,
-                        stored_model.as_deref(),
-                        &stored_options,
-                        &mut parsed_opts,
-                    )
-                    .map_err(str::to_string)?;
-                let normalized = if !parsed_opts.is_empty() {
-                    self.normalize_options_for_harness(thread_harness, &parsed_opts)
-                } else {
-                    Vec::new()
-                };
+                        current_session_id,
+                        &cwd,
+                    ),
+                }
+            } else {
+                self.load_session_for_recovery(
+                    execution_id,
+                    thread_harness,
+                    current_session_id,
+                    &cwd,
+                )
+            };
+
+            match reattach_res {
+                Ok(loaded_val) => {
+                    let loaded_sid = loaded_val
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty() && s.len() <= 200)
+                        .unwrap_or(current_session_id)
+                        .to_string();
+                    let mut parsed_opts = parse_session_config_options(&loaded_val);
+                    let _ = self.with_driver(thread_harness, |driver| {
+                        driver.post_load_session(
+                            &loaded_sid,
+                            &loaded_val,
+                            &mut parsed_opts,
+                            &mut |method, params, timeout| {
+                                self.request(method, params, timeout).map_err(|e| e.reason)
+                            },
+                        );
+                    });
+                    let uses_modes = loaded_val.get("modes").and_then(Value::as_object).is_some()
+                        || prior_uses_modes;
+                    let applied_model = self
+                        .reapply_persisted_thread_options(
+                            &loaded_sid,
+                            thread_harness,
+                            uses_modes,
+                            stored_model.as_deref(),
+                            &stored_options,
+                            &mut parsed_opts,
+                        )
+                        .map_err(RpcError::reason_only)?;
+                    let normalized = if !parsed_opts.is_empty() {
+                        self.normalize_options_for_harness(thread_harness, &parsed_opts)
+                    } else {
+                        Vec::new()
+                    };
+                    let mut emitted_options: Vec<ConfigOptionDto> = Vec::new();
+                    {
+                        let mut rt = self
+                            .shared
+                            .lock_runtime()
+                            .map_err(RpcError::reason_only)?;
+                        if let Some(ref model_val) = applied_model
+                            && rt.meta.harness == thread_harness
+                        {
+                            rt.meta.model = model_val.clone();
+                        }
+                        if let Some(thread) = rt
+                            .threads
+                            .iter_mut()
+                            .find(|t| t.execution_id == execution_id)
+                        {
+                            thread.acp_session_id = loaded_sid.clone();
+                            if !normalized.is_empty() {
+                                let merged = merge_resumed_config_options(
+                                    &thread.config_options,
+                                    normalized,
+                                );
+                                thread.config_options = merged.clone();
+                                emitted_options = merged;
+                            }
+                            if uses_modes {
+                                thread.uses_modes = true;
+                            }
+                        }
+                        if let Some(ts) = rt.turn_states.get_mut(execution_id) {
+                            ts.needs_session_recovery = false;
+                            ts.force_new_session_on_recovery = false;
+                        }
+                    }
+                    if !emitted_options.is_empty() {
+                        self.emit_config_options(execution_id, &emitted_options, "running");
+                    }
+                    self.persist_thread_index_row(execution_id);
+                    return Ok(loaded_sid);
+                }
+                Err(err)
+                    if err.reason == HOST_STATE_POISONED || err.reason == "auth_required" =>
                 {
-                    let mut rt = self.shared.lock_runtime().map_err(str::to_string)?;
-                    if let Some(ref model_val) = applied_model
-                        && rt.meta.harness == thread_harness
-                    {
-                        rt.meta.model = model_val.clone();
+                    if err.reason == "auth_required" {
+                        self.fail_with_rpc(&err);
                     }
-                    if let Some(thread) = rt
-                        .threads
-                        .iter_mut()
-                        .find(|t| t.execution_id == execution_id)
-                    {
-                        thread.acp_session_id = loaded_sid.clone();
-                        if !normalized.is_empty() {
-                            thread.config_options = normalized.clone();
-                        }
-                        if uses_modes {
-                            thread.uses_modes = true;
-                        }
-                    }
-                    if let Some(ts) = rt.turn_states.get_mut(execution_id) {
-                        ts.needs_session_recovery = false;
-                    }
+                    return Err(err);
                 }
-                if !normalized.is_empty() {
-                    self.emit_config_options(execution_id, &normalized, "running");
+                Err(_) => {
+                    // Fall back to `session/new` on the freshly restarted child so
+                    // the thread stays reusable even if the harness rejects resume/load.
                 }
-                self.persist_thread_index_row(execution_id);
-                return Ok(loaded_sid);
-            }
-            Err(ref err) if err == HOST_STATE_POISONED || err == "auth_required" => {
-                if err == "auth_required" {
-                    self.fail("auth_required");
-                }
-                return Err(err.clone());
-            }
-            Err(_) => {
-                // Fall back to `session/new` on the freshly restarted child so
-                // the thread stays reusable even if the harness rejects `session/load`.
             }
         }
 
@@ -925,7 +1152,7 @@ impl AcpRuntime {
             .unwrap_or("")
             .to_string();
         if new_sid.is_empty() || new_sid.len() > 200 {
-            return Err("harness_refused".to_string());
+            return Err(RpcError::reason_only("harness_refused"));
         }
         let raw_desired_model = stored_model
             .as_deref()
@@ -945,7 +1172,9 @@ impl AcpRuntime {
                     &new_sid,
                     &created,
                     desired_model,
-                    &mut |method, params, timeout| self.request(method, params, timeout),
+                    &mut |method, params, timeout| {
+                        self.request(method, params, timeout).map_err(|e| e.reason)
+                    },
                 )
             })
             .unwrap_or_default();
@@ -957,10 +1186,12 @@ impl AcpRuntime {
             if let Ok(mut rt) = self.shared.lock_runtime() {
                 rt.meta.ready = false;
                 rt.meta.reason = Some("no_default_model".into());
+                rt.meta.error_code = None;
+                rt.meta.error_message = None;
             } else {
-                return Err(HOST_STATE_POISONED.to_string());
+                return Err(RpcError::reason_only(HOST_STATE_POISONED));
             }
-            return Err("no_default_model".to_string());
+            return Err(RpcError::reason_only("no_default_model"));
         }
         let uses_modes = created.get("modes").and_then(Value::as_object).is_some();
         let non_model_options: BTreeMap<String, String> = stored_options
@@ -978,7 +1209,7 @@ impl AcpRuntime {
                     &non_model_options,
                     &mut outcome.config_options,
                 )
-                .map_err(str::to_string)?;
+                .map_err(RpcError::reason_only)?;
         }
         outcome.config_options =
             self.normalize_options_for_harness(thread_harness, &outcome.config_options);
@@ -990,9 +1221,12 @@ impl AcpRuntime {
         } else {
             None
         };
-        let emitted_opts = outcome.config_options.clone();
+        let mut emitted_opts: Vec<ConfigOptionDto> = Vec::new();
         {
-            let mut rt = self.shared.lock_runtime().map_err(str::to_string)?;
+            let mut rt = self
+                .shared
+                .lock_runtime()
+                .map_err(RpcError::reason_only)?;
             if rt.meta.harness == thread_harness {
                 if let Some(ref model_val) = applied_new_model {
                     rt.meta.model = model_val.clone();
@@ -1008,11 +1242,17 @@ impl AcpRuntime {
                 thread.acp_session_id = new_sid.clone();
                 thread.uses_modes = uses_modes;
                 if !outcome.config_options.is_empty() {
-                    thread.config_options = outcome.config_options;
+                    let merged = merge_resumed_config_options(
+                        &thread.config_options,
+                        outcome.config_options,
+                    );
+                    thread.config_options = merged.clone();
+                    emitted_opts = merged;
                 }
             }
             if let Some(ts) = rt.turn_states.get_mut(execution_id) {
                 ts.needs_session_recovery = false;
+                ts.force_new_session_on_recovery = false;
                 // Fresh `session/new` has its own session ID namespace, so
                 // closed IDs from the replaced session cannot collide.
                 ts.closed_tool_ids.clear();
@@ -1060,6 +1300,7 @@ impl AcpRuntime {
                 .or_default();
             ts.accepting_updates = true;
             ts.suppress_recovery_updates = false;
+            ts.agy_evidence.clear();
             if let Some(ref mut active) = ts.active {
                 active.stage = PromptStage::WritingPrompt;
                 active.prompt_written = false;
@@ -1123,7 +1364,7 @@ impl AcpRuntime {
             if reason == HOST_STATE_POISONED {
                 return PromptOutcome::Poisoned;
             }
-            return PromptOutcome::RpcError(reason.to_string());
+            return PromptOutcome::RpcError(RpcError::reason_only(reason));
         }
 
         // Prompt line has now been written to child stdin. If a cancel arrived
@@ -1196,10 +1437,10 @@ impl AcpRuntime {
                 let cfg = rt.turn_watchdog_config;
                 let poll = cfg.poll_interval.max(Duration::from_millis(1));
                 let Some(ts) = rt.turn_states.get_mut(execution_id) else {
-                    break PromptOutcome::RpcError("unknown_thread".to_string());
+                    break PromptOutcome::RpcError(RpcError::reason_only("unknown_thread"));
                 };
                 let Some(ref mut active) = ts.active else {
-                    break PromptOutcome::RpcError("unknown_thread".to_string());
+                    break PromptOutcome::RpcError(RpcError::reason_only("unknown_thread"));
                 };
 
                 match active.stage {
@@ -1373,9 +1614,7 @@ impl AcpRuntime {
                             }
                             None => {
                                 if let Some(err) = value.get("error") {
-                                    break PromptOutcome::RpcError(
-                                        classify_jsonrpc_error(err).to_string(),
-                                    );
+                                    break PromptOutcome::RpcError(parse_jsonrpc_error(err));
                                 }
                                 break PromptOutcome::Completed(
                                     value.get("result").cloned().unwrap_or(json!({})),
@@ -1427,7 +1666,9 @@ impl AcpRuntime {
                             (ftl, cause)
                         };
                         if frame_too_large {
-                            break PromptOutcome::RpcError("protocol_frame_too_large".to_string());
+                            break PromptOutcome::RpcError(RpcError::reason_only(
+                                "protocol_frame_too_large",
+                            ));
                         }
                         if let Some(cause) = cancel_cause {
                             // Child exited while cancelling; reap cleanly and mark recovery.
@@ -1440,7 +1681,7 @@ impl AcpRuntime {
                                 }
                             };
                         }
-                        break PromptOutcome::RpcError("harness_exited".to_string());
+                        break PromptOutcome::RpcError(RpcError::reason_only("harness_exited"));
                     }
                 },
             }
@@ -1465,17 +1706,20 @@ impl AcpRuntime {
     }
 
     /// Finalize a managed turn: settle thinking & open tool rows, isolate late
-    /// updates, emit settled tools and final thread status, persist index,
-    /// record durable fact, and notify any waiting `interrupt()` callers.
+    /// updates, emit settled tools and optional Channel-1 error banner, persist
+    /// index, record durable fact, and either atomically dequeue the next
+    /// queued follow-up prompt (US-23 / G5) or complete the turn loop and notify
+    /// any waiting `interrupt()` callers.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::acp) fn finalize_prompt_turn(
+    pub(in crate::acp) fn finalize_prompt_turn_or_next(
         &self,
         execution_id: &str,
         thread_harness: &str,
-        result: &Result<Value, String>,
+        result: &Result<Value, RpcError>,
+        error_detail: Option<&TurnErrorDetail>,
         pending_stop: Option<&str>,
         is_user_stop: bool,
-    ) -> AcpReply {
+    ) -> TurnFinishStep {
         let (status, outcome, activity, record_reason_code, tools_succeeded) = match result {
             Ok(value) => {
                 let stop = value
@@ -1489,7 +1733,10 @@ impl AcpRuntime {
                     ("waiting", "succeeded", "turn_completed", None, true)
                 }
             }
-            Err(reason) if reason == REASON_TURN_IDLE_TIMEOUT || reason == REASON_TURN_MAX_DURATION_EXCEEDED => {
+            Err(err)
+                if err.reason == REASON_TURN_IDLE_TIMEOUT
+                    || err.reason == REASON_TURN_MAX_DURATION_EXCEEDED =>
+            {
                 (
                     "interrupted",
                     "cancelled",
@@ -1498,7 +1745,7 @@ impl AcpRuntime {
                     false,
                 )
             }
-            Err(reason) if reason == REASON_HARNESS_KILLED_AFTER_CANCEL => (
+            Err(err) if err.reason == REASON_HARNESS_KILLED_AFTER_CANCEL => (
                 "interrupted",
                 "cancelled",
                 "turn_cancelled",
@@ -1509,29 +1756,57 @@ impl AcpRuntime {
                 }),
                 false,
             ),
+            Err(err) if err.reason == "rate_limit" => {
+                ("done", "failed", "turn_completed", Some("rate_limit"), false)
+            }
+            Err(err) if err.reason == "auth_required" => (
+                "done",
+                "failed",
+                "turn_completed",
+                Some("auth_required"),
+                false,
+            ),
             Err(_) => ("done", "failed", "turn_completed", None, false),
         };
 
-        let (bytes, settled_tools, waiters, idle_timeout_secs) = {
+        struct DequeuedFollowup {
+            next_user_text: String,
+            acp_session_id: String,
+            thread_harness: String,
+            needs_recovery: bool,
+            remaining_count: usize,
+            remaining_previews: Vec<String>,
+        }
+
+        let (bytes, settled_tools, waiters, idle_timeout_secs, next_queued, queue_cleared) = {
             let Ok(mut rt) = self.shared.lock_runtime() else {
-                return AcpReply::failure(HOST_STATE_POISONED);
+                return TurnFinishStep::Done(AcpReply::failure(HOST_STATE_POISONED));
             };
+            let now = rt.turn_clock.now();
             let idle_timeout_secs = rt.turn_watchdog_config.idle_timeout.as_secs();
-            if matches!(result, Err(reason) if reason == "auth_required")
+            if matches!(result, Err(err) if err.reason == "auth_required")
                 && rt.meta.harness == thread_harness
             {
                 rt.meta.reason = Some("auth_required".into());
+                if let Err(err) = result {
+                    rt.meta.error_code = err.code;
+                    rt.meta.error_message = err.message.clone();
+                }
             } else if result.is_ok()
                 && rt.meta.harness == thread_harness
                 && rt.meta.reason.as_deref() == Some("auth_required")
             {
                 rt.meta.reason = None;
+                rt.meta.error_code = None;
+                rt.meta.error_message = None;
             }
-            let (bytes, settled_tools) = if let Some(thread) = rt
+            let rt = &mut *rt;
+            let thread_snapshot_idx = rt
                 .threads
-                .iter_mut()
-                .find(|thread| thread.execution_id == execution_id)
-            {
+                .iter()
+                .position(|thread| thread.execution_id == execution_id);
+            let (bytes, settled_tools) = if let Some(idx) = thread_snapshot_idx {
+                let thread = &mut rt.threads[idx];
                 thread.status = status.into();
                 settle_thread_thinking(thread);
                 let settled = settle_open_tools(thread, tools_succeeded);
@@ -1539,25 +1814,69 @@ impl AcpRuntime {
             } else {
                 (0, Vec::new())
             };
-            let rt = &mut *rt;
-            let thread_snapshot_idx = rt
-                .threads
-                .iter()
-                .position(|thread| thread.execution_id == execution_id);
-            let waiters = {
-                let ts = rt
-                    .turn_states
-                    .entry(execution_id.to_string())
-                    .or_default();
-                ts.accepting_updates = false;
-                ts.suppress_recovery_updates = false;
+
+            let ts = rt
+                .turn_states
+                .entry(execution_id.to_string())
+                .or_default();
+            ts.accepting_updates = false;
+            ts.suppress_recovery_updates = false;
+            ts.agy_evidence.clear();
+            if let Some(idx) = thread_snapshot_idx {
+                record_closed_turn_ids(ts, &rt.threads[idx]);
+            }
+
+            let cancel_pending = ts
+                .active
+                .as_ref()
+                .is_some_and(|a| a.cancel_requested.is_some());
+            let can_dequeue = status == "waiting" && !cancel_pending && thread_snapshot_idx.is_some();
+
+            if can_dequeue {
+                if let Some(next_user_text) = ts.queued_followups.pop_front() {
+                    let remaining_count = ts.queued_followups.len();
+                    let remaining_previews = queued_message_previews(&ts.queued_followups);
+                    ts.generation = ts.generation.saturating_add(1);
+                    ts.accepting_updates = true;
+                    ts.active = Some(ActivePromptControl::new(now));
+                    let needs_recovery = ts.needs_session_recovery;
+                    let idx = thread_snapshot_idx.unwrap();
+                    let thread = &mut rt.threads[idx];
+                    thread.queued_prompts = remaining_count;
+                    thread.status = "running".into();
+                    thread.pending_stop_reason = None;
+                    thread.watchdog_tripped = false;
+                    thread.unconsumed_user_prompt = None;
+                    thread.consumed_prompt_message_id = None;
+                    let dequeued = DequeuedFollowup {
+                        next_user_text,
+                        acp_session_id: thread.acp_session_id.clone(),
+                        thread_harness: thread.harness.clone(),
+                        needs_recovery,
+                        remaining_count,
+                        remaining_previews,
+                    };
+                    (
+                        bytes,
+                        settled_tools,
+                        Vec::new(),
+                        idle_timeout_secs,
+                        Some(dequeued),
+                        false,
+                    )
+                } else {
+                    let w = ts.active.take().map(|a| a.waiters).unwrap_or_default();
+                    (bytes, settled_tools, w, idle_timeout_secs, None, false)
+                }
+            } else {
+                let had_queued = !ts.queued_followups.is_empty();
+                ts.queued_followups.clear();
                 let w = ts.active.take().map(|a| a.waiters).unwrap_or_default();
                 if let Some(idx) = thread_snapshot_idx {
-                    record_closed_turn_ids(ts, &rt.threads[idx]);
+                    rt.threads[idx].queued_prompts = 0;
                 }
-                w
-            };
-            (bytes, settled_tools, waiters, idle_timeout_secs)
+                (bytes, settled_tools, w, idle_timeout_secs, None, had_queued)
+            }
         };
 
         for payload in settled_tools {
@@ -1583,6 +1902,70 @@ impl AcpRuntime {
             obj.insert("reasonCode".into(), json!(code));
         }
         self.record(execution_id, activity, record_body);
+
+        let fallback_detail = match result {
+            Err(err) if error_detail.is_none() => TurnErrorDetail::from_rpc_error(err),
+            _ => None,
+        };
+        let effective_detail = error_detail.or(fallback_detail.as_ref());
+
+        if let Err(err) = result
+            && (matches!(
+                err.reason.as_str(),
+                "rate_limit" | "provider_error" | "harness_error"
+            ) || effective_detail.is_some())
+        {
+            let mut err_payload = json!({
+                "executionId": execution_id,
+                "kind": "error",
+                "reason": err.reason,
+                "harness": thread_harness,
+                "status": status,
+            });
+            if let Some(obj) = err_payload.as_object_mut()
+                && let Some(detail) = effective_detail
+            {
+                if let Some(code) = detail.rpc_code {
+                    obj.insert("code".into(), json!(code));
+                }
+                if let Some(ref pcode) = detail.provider_code {
+                    obj.insert("providerCode".into(), json!(pcode));
+                }
+                if let Some(ref msg) = detail.message {
+                    obj.insert("message".into(), json!(msg));
+                }
+                if let Some(ref reset_at) = detail.reset_at {
+                    obj.insert("resetAt".into(), json!(reset_at));
+                }
+            }
+            self.emit(err_payload);
+        }
+
+        if let Some(next) = next_queued {
+            self.emit(json!({
+                "executionId": execution_id,
+                "kind": "queue",
+                "queuedPrompts": next.remaining_count,
+                "queuedMessages": next.remaining_previews,
+                "status": "running",
+            }));
+            return TurnFinishStep::RunNextQueued {
+                next_user_text: next.next_user_text,
+                acp_session_id: next.acp_session_id,
+                thread_harness: next.thread_harness,
+                needs_recovery: next.needs_recovery,
+            };
+        }
+
+        if queue_cleared {
+            self.emit(json!({
+                "executionId": execution_id,
+                "kind": "queue",
+                "queuedPrompts": 0,
+                "queuedMessages": [],
+                "status": status,
+            }));
+        }
         self.emit(json!({
             "executionId": execution_id,
             "kind": "status",
@@ -1591,36 +1974,70 @@ impl AcpRuntime {
 
         let final_reply = match result {
             Ok(_) => AcpReply::success(Some(execution_id.to_string()), thread_harness, status),
-            Err(reason) => {
-                let reply = AcpReply::failure_for_thread(
+            Err(err) => {
+                let mut reply = AcpReply::failure_for_thread(
                     execution_id.to_string(),
                     thread_harness,
                     status,
-                    reason,
+                    &err.reason,
                 );
-                if reason == REASON_TURN_IDLE_TIMEOUT {
-                    reply.with_idle_timeout_secs(idle_timeout_secs)
-                } else {
-                    reply
+                if err.reason == REASON_TURN_IDLE_TIMEOUT {
+                    reply = reply.with_idle_timeout_secs(idle_timeout_secs);
                 }
+                if let Some(detail) = effective_detail {
+                    reply = reply
+                        .with_error_detail(detail.rpc_code, detail.message.clone())
+                        .with_reset_at(detail.reset_at.clone());
+                }
+                reply
             }
         };
         for tx in waiters {
             let _ = tx.send(final_reply.clone());
         }
-        final_reply
+        TurnFinishStep::Done(final_reply)
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::acp) fn finalize_prompt_turn(
+        &self,
+        execution_id: &str,
+        thread_harness: &str,
+        result: &Result<Value, String>,
+        pending_stop: Option<&str>,
+        is_user_stop: bool,
+    ) -> AcpReply {
+        let mapped = match result {
+            Ok(v) => Ok(v.clone()),
+            Err(reason) => Err(RpcError::reason_only(reason.clone())),
+        };
+        match self.finalize_prompt_turn_or_next(
+            execution_id,
+            thread_harness,
+            &mapped,
+            None,
+            pending_stop,
+            is_user_stop,
+        ) {
+            TurnFinishStep::Done(reply) => reply,
+            TurnFinishStep::RunNextQueued { .. } => {
+                AcpReply::success(Some(execution_id.to_string()), thread_harness, "running")
+            }
+        }
     }
 
     /// Finalize early-exit turn paths (such as grok permission watchdog or
     /// declined fallback confirmation) so open tool rows settle, late updates
-    /// are isolated, and any waiting `interrupt()` callers unblock cleanly.
+    /// are isolated, queued follow-ups are cleared, and any waiting
+    /// `interrupt()` callers unblock cleanly.
     pub(in crate::acp) fn finalize_early_turn_exit(
         &self,
         execution_id: &str,
         final_status: &str,
         reply: AcpReply,
     ) -> AcpReply {
-        let (settled_tools, waiters) = {
+        let (settled_tools, waiters, queue_cleared) = {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
             };
@@ -1630,6 +2047,7 @@ impl AcpRuntime {
                 .find(|t| t.execution_id == execution_id)
             {
                 thread.status = final_status.into();
+                thread.queued_prompts = 0;
                 settle_thread_thinking(thread);
                 settle_open_tools(thread, false)
             } else {
@@ -1640,23 +2058,35 @@ impl AcpRuntime {
                 .threads
                 .iter()
                 .position(|t| t.execution_id == execution_id);
-            let waiters = {
+            let (waiters, had_queued) = {
                 let ts = rt
                     .turn_states
                     .entry(execution_id.to_string())
                     .or_default();
                 ts.accepting_updates = false;
                 ts.suppress_recovery_updates = false;
+                ts.agy_evidence.clear();
+                let had_queued = !ts.queued_followups.is_empty();
+                ts.queued_followups.clear();
                 let w = ts.active.take().map(|a| a.waiters).unwrap_or_default();
                 if let Some(i) = idx {
                     record_closed_turn_ids(ts, &rt.threads[i]);
                 }
-                w
+                (w, had_queued)
             };
-            (settled_tools, waiters)
+            (settled_tools, waiters, had_queued)
         };
         for payload in settled_tools {
             self.emit(payload);
+        }
+        if queue_cleared {
+            self.emit(json!({
+                "executionId": execution_id,
+                "kind": "queue",
+                "queuedPrompts": 0,
+                "queuedMessages": [],
+                "status": final_status,
+            }));
         }
         for tx in waiters {
             let _ = tx.send(reply.clone());
@@ -1692,21 +2122,27 @@ impl AcpRuntime {
             },
         }
 
-        let plan = {
+        let (plan, queue_cleared) = {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
             };
-            let Some((acp_session_id, harness)) = rt
+            let Some(thread_idx) = rt
                 .threads
                 .iter()
-                .find(|thread| thread.execution_id == execution_id)
-                .map(|t| (t.acp_session_id.clone(), t.harness.clone()))
+                .position(|thread| thread.execution_id == execution_id)
             else {
                 return AcpReply::failure("unknown_thread");
             };
+            let acp_session_id = rt.threads[thread_idx].acp_session_id.clone();
+            let harness = rt.threads[thread_idx].harness.clone();
             let now = rt.turn_clock.now();
             let cancel_wait = rt.turn_watchdog_config.cancel_wait_timeout;
-            if let Some(ts) = rt.turn_states.get_mut(execution_id) {
+            let mut cleared_queue = false;
+            let plan = if let Some(ts) = rt.turn_states.get_mut(execution_id) {
+                if !ts.queued_followups.is_empty() {
+                    ts.queued_followups.clear();
+                    cleared_queue = true;
+                }
                 if let Some(ref mut active) = ts.active {
                     let (tx, rx) = mpsc::channel();
                     active.waiters.push(tx);
@@ -1743,8 +2179,22 @@ impl AcpRuntime {
                     acp_session_id,
                     harness,
                 }
+            };
+            if cleared_queue {
+                rt.threads[thread_idx].queued_prompts = 0;
             }
+            (plan, cleared_queue)
         };
+
+        if queue_cleared {
+            self.emit(json!({
+                "executionId": execution_id,
+                "kind": "queue",
+                "queuedPrompts": 0,
+                "queuedMessages": [],
+                "status": "interrupted",
+            }));
+        }
 
         self.disarm_grok_watchdog(execution_id);
         self.clear_thread_grants_and_pending(execution_id);

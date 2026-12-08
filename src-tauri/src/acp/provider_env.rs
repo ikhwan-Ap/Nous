@@ -32,6 +32,9 @@ pub const K2_ACTIVE_SOURCE_ENV: &str = "NOUS_K2_ACTIVE_SOURCE";
 pub const K2_DISPATCH_ONCE_SCRIPT: &str = "architecture/src/scripts/k2-dispatch-once.ts";
 pub const THIRD_PARTY_AGY_BADGE: &str = "third-party via agy";
 pub const AGY_AUTH_MODE_ENV: &str = "NOUS_AGY_AUTH_MODE";
+/// Antigravity troubleshooting docs specify `"true"` (`"1"` keeps self-updating).
+pub const AGY_CLI_DISABLE_AUTO_UPDATE_ENV: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
+pub const AGY_CLI_DISABLE_AUTO_UPDATE_VALUE: &str = "true";
 
 const CLAUDE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const HARNESS_API_KEY_ENVS: &[&str] = &[
@@ -483,11 +486,14 @@ impl ChildSpawnSpec {
     }
 
     /// Read non-secret operational env vars (`CLAUDE_CODE_EXECUTABLE`,
-    /// `CLAUDE_AGENT_ACP_PROTOCOL`) without ever exposing credential values.
+    /// `CLAUDE_AGENT_ACP_PROTOCOL`, `AGY_CLI_DISABLE_AUTO_UPDATE`) without ever
+    /// exposing credential values.
     pub fn non_secret_env_value(&self, key: &str) -> Option<&str> {
         if !matches!(
             key,
-            CLAUDE_CODE_EXECUTABLE_ENV | CLAUDE_AGENT_ACP_PROTOCOL_ENV
+            CLAUDE_CODE_EXECUTABLE_ENV
+                | CLAUDE_AGENT_ACP_PROTOCOL_ENV
+                | AGY_CLI_DISABLE_AUTO_UPDATE_ENV
         ) {
             return None;
         }
@@ -635,6 +641,12 @@ where
         {
             env_set.push((own_env.to_string(), secret.clone()));
         }
+
+    if harness_kind == "agy"
+        && let Some(val) = SecretString::new(AGY_CLI_DISABLE_AUTO_UPDATE_VALUE)
+    {
+        env_set.push((AGY_CLI_DISABLE_AUTO_UPDATE_ENV.to_string(), val));
+    }
 
     if harness_kind == "claude-code" {
         let claude_exec =
@@ -1086,5 +1098,56 @@ mod tests {
             headless_env_spec.env_value_for_test("GEMINI_API_KEY"),
             Some("headless-env-gemini-key")
         );
+    }
+
+    #[test]
+    fn agy_spawn_spec_sets_disable_auto_update_true_and_other_harnesses_do_not() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let keychain = InMemoryKeychain::new();
+
+        for auth_mode in [AuthMode::CliLogin, AuthMode::ApiKey] {
+            let mut settings = ProviderSettings::default_for("agy");
+            settings.auth_mode = auth_mode;
+            let (spec, _) = build_harness_spawn_spec(
+                "agy",
+                Path::new("/usr/bin/agy"),
+                dir.path(),
+                &settings,
+                true,
+                Some(true),
+                &keychain,
+                |_| None,
+            )
+            .expect("agy spawn spec");
+            assert_eq!(
+                spec.non_secret_env_value(AGY_CLI_DISABLE_AUTO_UPDATE_ENV),
+                Some("true"),
+                "agy must set AGY_CLI_DISABLE_AUTO_UPDATE=true (mode={auth_mode:?})"
+            );
+            assert_eq!(
+                spec.env_value_for_test(AGY_CLI_DISABLE_AUTO_UPDATE_ENV),
+                Some("true")
+            );
+        }
+
+        for other in ["cursor-agent", "grok-build"] {
+            let settings = ProviderSettings::default_for(other);
+            let (spec, _) = build_harness_spawn_spec(
+                other,
+                Path::new("/usr/bin/other"),
+                dir.path(),
+                &settings,
+                true,
+                Some(true),
+                &keychain,
+                |_| None,
+            )
+            .expect("other harness spawn spec");
+            assert_eq!(
+                spec.env_value_for_test(AGY_CLI_DISABLE_AUTO_UPDATE_ENV),
+                None,
+                "{other} must not set AGY_CLI_DISABLE_AUTO_UPDATE"
+            );
+        }
     }
 }

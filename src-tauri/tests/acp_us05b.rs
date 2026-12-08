@@ -339,6 +339,7 @@ function send(obj) {{
   fs.writeSync(1, JSON.stringify(obj) + '\n');
 }}
 const rl = readline.createInterface({{ input: process.stdin, crlfDelay: Infinity }});
+let promptCount = 0;
 rl.on('line', (line) => {{
   if (!line.trim()) return;
   const msg = JSON.parse(line);
@@ -364,6 +365,7 @@ rl.on('line', (line) => {{
   }} else if (msg.method === 'session/set_config_option') {{
     send({{ jsonrpc: '2.0', id: msg.id, result: {{}} }});
   }} else if (msg.method === 'session/prompt') {{
+    promptCount += 1;
     const sid = (msg.params && msg.params.sessionId) || 'sess';
     const blocks = (msg.params && msg.params.prompt) || [];
     for (const blk of blocks) {{
@@ -420,7 +422,7 @@ rl.on('line', (line) => {{
           sessionId: sid,
           update: {{
             sessionUpdate: 'agent_message_chunk',
-            messageId: 'm-cursor-1',
+            messageId: 'm-cursor-' + promptCount,
             content: {{ type: 'text', text: 'SENTINEL_CURSOR_ASSISTANT_REPLY_DO_NOT_LEAK' }}
           }}
         }}
@@ -433,7 +435,7 @@ rl.on('line', (line) => {{
           sessionId: sid,
           update: {{
             sessionUpdate: 'agent_message_chunk',
-            messageId: 'm-agy-1',
+            messageId: 'm-agy-' + promptCount,
             content: {{ type: 'text', text: 'Agy continued cleanly.' }}
           }}
         }}
@@ -1042,6 +1044,7 @@ function send(obj) {{
   fs.writeSync(1, JSON.stringify(obj) + '\n');
 }}
 const rl = readline.createInterface({{ input: process.stdin, crlfDelay: Infinity }});
+let promptCount = 0;
 rl.on('line', (line) => {{
   if (!line.trim()) return;
   const msg = JSON.parse(line);
@@ -1075,6 +1078,7 @@ rl.on('line', (line) => {{
     }}
     send({{ jsonrpc: '2.0', id: msg.id, result: {{ sessionId: sid }} }});
   }} else if (msg.method === 'session/prompt') {{
+    promptCount += 1;
     const sid = (msg.params && msg.params.sessionId) || 'sess';
     const updates = Array.isArray(cfg.promptUpdates) ? cfg.promptUpdates : [];
     for (const upd of updates) {{
@@ -1091,7 +1095,7 @@ rl.on('line', (line) => {{
         sessionId: sid,
         update: {{
           sessionUpdate: 'agent_message_chunk',
-          messageId: 'm-custom-1',
+          messageId: 'm-custom-' + promptCount,
           content: {{ type: 'text', text: cfg.replyText || 'ok' }}
         }}
       }}

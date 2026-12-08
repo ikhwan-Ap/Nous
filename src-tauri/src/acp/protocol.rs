@@ -1,7 +1,9 @@
 //! ACP JSON-RPC framing, path normalization, tool classification, and prompt updates.
 
+use super::stderr_ring::sanitize_stderr_excerpt;
 use super::turn_watchdog::close_accepting_updates_for_rpc_in_rt;
 use super::{AcpRuntime, Message, HOST_STATE_POISONED};
+use crate::settings_store::looks_like_raw_secret_token;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::Path;
@@ -11,6 +13,96 @@ use std::time::Duration;
 
 pub(in crate::acp) const MESSAGE_LIMIT: usize = 48;
 pub(in crate::acp) const TEXT_LIMIT: usize = 64_000;
+pub(in crate::acp) const MAX_VISIBLE_ERROR_CHARS: usize = 200;
+
+/// Sanitize and redact an error message for Channel-1 IPC/UI display:
+/// strips control/format characters, collapses whitespace, runs `sanitize_stderr_excerpt`
+/// plus PEM / `key=val` / `looks_like_raw_secret_token` redaction, and clips to 200 chars.
+pub(in crate::acp) fn sanitize_visible_error_text(raw: &str) -> Option<String> {
+    let mut cleaned = String::with_capacity(raw.len().min(256));
+    let mut prev_space = true;
+    for ch in raw.chars().take(2048) {
+        if ch.is_whitespace() {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else if !is_forbidden_control_or_format_char(ch) {
+            cleaned.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("-----BEGIN ") && trimmed.contains("PRIVATE KEY-----") {
+        return Some("[REDACTED_SECRET]".into());
+    }
+    let base = sanitize_stderr_excerpt(trimmed, &[]).replace("[redacted]", "[REDACTED_SECRET]");
+    let redacted = base
+        .split(' ')
+        .map(|tok| {
+            if let Some((lhs, rhs)) = tok.split_once('=') {
+                let key = lhs
+                    .trim_matches(['"', '\'', '(', '{', '['])
+                    .to_ascii_lowercase();
+                let val = rhs.trim_matches(['"', '\'', ',', ';', ')']);
+                let sensitive = matches!(
+                    key.as_str(),
+                    "api_key" | "apikey" | "x-api-key" | "authorization" | "access_token"
+                        | "refresh_token" | "auth_token" | "token" | "secret" | "client_secret"
+                        | "password" | "passwd" | "private_key"
+                );
+                if (!val.is_empty() && sensitive) || looks_like_raw_secret_token(val) {
+                    return format!("{lhs}=[REDACTED_SECRET]");
+                }
+            }
+            let unq = tok.trim_matches(['"', '\'', '`', '(', ')', '[', ']', '{', '}', ',', ';', ':']);
+            if looks_like_raw_secret_token(unq) || unq.starts_with("ya29.") {
+                "[REDACTED_SECRET]".into()
+            } else {
+                tok.into()
+            }
+        })
+        .collect::<Vec<String>>()
+        .join(" ");
+    let final_trimmed = redacted.trim();
+    (!final_trimmed.is_empty()).then(|| clip(final_trimmed, MAX_VISIBLE_ERROR_CHARS))
+}
+
+/// Exact prefix returned by `agy` 1.5 with JSON-RPC `-32603` when running
+/// headless/without browser and not signed in (matches T3 `antigravityAuthSupport.ts`).
+const AGY_NO_BROWSER_ERROR_PREFIX: &str = "No browser is available here";
+
+/// Structured ACP JSON-RPC / transport error preserving bounded redacted detail
+/// (`{code, message}`) through `AcpRuntime::request` (US-23 / G3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::acp) struct RpcError {
+    pub(in crate::acp) reason: String,
+    pub(in crate::acp) code: Option<i64>,
+    pub(in crate::acp) message: Option<String>,
+}
+
+impl RpcError {
+    pub(in crate::acp) fn reason_only(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            code: None,
+            message: None,
+        }
+    }
+
+    pub(in crate::acp) fn from_jsonrpc_error(err: &Value) -> Self {
+        parse_jsonrpc_error(err)
+    }
+}
+
+impl PartialEq<&str> for RpcError {
+    fn eq(&self, other: &&str) -> bool {
+        self.reason == *other
+    }
+}
 
 pub(in crate::acp) fn classify_jsonrpc_error(err: &Value) -> &'static str {
     let msg = err.get("message").and_then(Value::as_str).unwrap_or("");
@@ -43,19 +135,28 @@ pub(in crate::acp) fn classify_jsonrpc_error(err: &Value) -> &'static str {
         return "auth_required";
     }
     if code == Some(-32000) {
-        let lower = msg.trim().to_ascii_lowercase();
-        if lower.contains("auth")
-            || lower.contains("sign in")
-            || lower.contains("login")
-            || lower.contains("logged out")
-            || lower.contains("subscription")
-            || lower.contains("api key")
-            || lower.contains("console account")
-        {
-            return "auth_required";
-        }
+        return "auth_required";
     }
-    "harness_refused"
+    if code == Some(-32603) && msg.trim_start().starts_with(AGY_NO_BROWSER_ERROR_PREFIX) {
+        return "auth_required";
+    }
+    "harness_error"
+}
+
+pub(in crate::acp) fn parse_jsonrpc_error(err: &Value) -> RpcError {
+    let reason = classify_jsonrpc_error(err).to_string();
+    let code = err.get("code").and_then(Value::as_i64);
+    let raw_msg = err
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| err.pointer("/data/message").and_then(Value::as_str))
+        .unwrap_or("");
+    let message = sanitize_visible_error_text(raw_msg);
+    RpcError {
+        reason,
+        code,
+        message,
+    }
 }
 
 impl AcpRuntime {
@@ -64,7 +165,7 @@ impl AcpRuntime {
         method: &str,
         params: Value,
         timeout: Duration,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, RpcError> {
         self.request_inner(None, method, params, timeout)
     }
 
@@ -75,7 +176,7 @@ impl AcpRuntime {
         method: &str,
         params: Value,
         timeout: Duration,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, RpcError> {
         self.request_inner(Some(execution_id), method, params, timeout)
     }
 
@@ -85,11 +186,16 @@ impl AcpRuntime {
         method: &str,
         params: Value,
         timeout: Duration,
-    ) -> Result<Value, String> {
-        self.shared.check_not_poisoned().map_err(str::to_string)?;
+    ) -> Result<Value, RpcError> {
+        self.shared
+            .check_not_poisoned()
+            .map_err(RpcError::reason_only)?;
         let (sender, receiver): (Sender<Value>, Receiver<Value>) = mpsc::channel();
         let id = {
-            let mut rt = self.shared.lock_runtime().map_err(str::to_string)?;
+            let mut rt = self
+                .shared
+                .lock_runtime()
+                .map_err(RpcError::reason_only)?;
             let id = rt.next_id;
             rt.next_id += 1;
             rt.pending.insert(id, sender);
@@ -115,12 +221,12 @@ impl AcpRuntime {
                         thread.active_prompt_rpc_id = None;
                     }
             }
-            return Err(reason.into());
+            return Err(RpcError::reason_only(reason));
         }
         let result = match receiver.recv_timeout(timeout) {
             Ok(value) => {
                 if let Some(err) = value.get("error") {
-                    Err(classify_jsonrpc_error(err).into())
+                    Err(RpcError::from_jsonrpc_error(err))
                 } else {
                     Ok(value.get("result").cloned().unwrap_or(json!({})))
                 }
@@ -134,15 +240,15 @@ impl AcpRuntime {
                     Err(_) => true,
                 };
                 if poisoned || self.shared.is_poisoned() {
-                    Err(HOST_STATE_POISONED.into())
+                    Err(RpcError::reason_only(HOST_STATE_POISONED))
                 } else {
-                    Err("harness_timeout".into())
+                    Err(RpcError::reason_only("harness_timeout"))
                 }
             }
         };
         if let Some(execution_id) = active_execution {
             let Ok(mut rt) = self.shared.lock_runtime() else {
-                return Err(HOST_STATE_POISONED.into());
+                return Err(RpcError::reason_only(HOST_STATE_POISONED));
             };
             if let Some(thread) = rt.threads.iter_mut().find(|thread| {
                 thread.execution_id == execution_id && thread.active_prompt_rpc_id == Some(id)
@@ -647,5 +753,43 @@ mod tests {
                 assert!(parsed.is_object(), "{file} line {} must be a JSON object", idx + 1);
             }
         }
+    }
+
+    #[test]
+    fn parse_jsonrpc_error_maps_auth_and_preserves_clipped_redacted_harness_error() {
+        // -32000 always maps to auth_required (except grok watchdog sentinel).
+        let e1 = parse_jsonrpc_error(&json!({ "code": -32000, "message": "Token expired" }));
+        assert_eq!(e1.reason, "auth_required");
+        assert_eq!(e1.code, Some(-32000));
+        assert_eq!(e1.message.as_deref(), Some("Token expired"));
+
+        // -32603 starting with "No browser is available here" maps to auth_required.
+        let e2 = parse_jsonrpc_error(&json!({
+            "code": -32603,
+            "message": "No browser is available here to complete sign-in."
+        }));
+        assert_eq!(e2.reason, "auth_required");
+        assert_eq!(e2.code, Some(-32603));
+
+        // Other -32603 internal errors map to harness_error with clipped, redacted message.
+        let e3 = parse_jsonrpc_error(&json!({
+            "code": -32603,
+            "message": format!(
+                "Internal error: failed MCP init with Bearer secret_token_12345 {}",
+                "a".repeat(300)
+            )
+        }));
+        assert_eq!(e3.reason, "harness_error");
+        assert_eq!(e3.code, Some(-32603));
+        let msg = e3.message.expect("visible error message");
+        assert!(msg.starts_with("Internal error: failed MCP init with Bearer [REDACTED_SECRET]"));
+        assert!(!msg.contains("secret_token_12345"));
+        assert!(msg.chars().count() <= 200);
+
+        // -32002 / -32602 map to harness_error.
+        let e4 = parse_jsonrpc_error(&json!({ "code": -32002, "message": "no such session" }));
+        assert_eq!(e4.reason, "harness_error");
+        assert_eq!(e4.code, Some(-32002));
+        assert_eq!(e4.message.as_deref(), Some("no such session"));
     }
 }

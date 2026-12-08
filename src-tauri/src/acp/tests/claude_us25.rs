@@ -27,18 +27,18 @@ fn runtime_timeout_for_honors_per_harness_driver_defaults_when_override_is_zero(
     );
     assert_eq!(
         runtime.session_new_timeout_for("claude-code"),
-        Duration::from_secs(60)
+        Duration::from_secs(90)
     );
     for kind in ["cursor-agent", "agy", "grok-build"] {
         assert_eq!(
             runtime.session_load_timeout_for(kind),
-            Duration::from_secs(30),
-            "expected 30s session_load_timeout_for({kind})"
+            Duration::from_secs(90),
+            "expected 90s session_load_timeout_for({kind})"
         );
         assert_eq!(
             runtime.session_new_timeout_for(kind),
-            Duration::from_secs(30),
-            "expected 30s session_new_timeout_for({kind})"
+            Duration::from_secs(90),
+            "expected 90s session_new_timeout_for({kind})"
         );
     }
 
@@ -99,13 +99,36 @@ fn classify_jsonrpc_error_handles_startup_failure_reasons_and_preserves_non_auth
         "auth_required"
     );
 
-    // Non-auth -32000 (e.g. missing session on session/load) stays `harness_refused`.
+    // ACP -32000 (even without English auth keywords) and -32603 "No browser is available here"
+    // map to `auth_required` (US-23 / G3); non-auth JSON-RPC errors (e.g. -32002 missing
+    // session or -32603 internal error) map to `harness_error`.
     assert_eq!(
         classify_jsonrpc_error(&json!({
             "code": -32000,
+            "message": "Token expired"
+        })),
+        "auth_required"
+    );
+    assert_eq!(
+        classify_jsonrpc_error(&json!({
+            "code": -32603,
+            "message": "No browser is available here"
+        })),
+        "auth_required"
+    );
+    assert_eq!(
+        classify_jsonrpc_error(&json!({
+            "code": -32002,
             "message": "no such session"
         })),
-        "harness_refused"
+        "harness_error"
+    );
+    assert_eq!(
+        classify_jsonrpc_error(&json!({
+            "code": -32603,
+            "message": "Internal error: invalid MCP config"
+        })),
+        "harness_error"
     );
 
     // Grok watchdog sentinel stays intact.

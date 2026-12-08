@@ -25,7 +25,7 @@ pub(crate) struct ClaudeDriver;
 /// Issue #1721: long Claude session replays over `session/load` can take 100–170 s.
 pub(crate) const CLAUDE_SESSION_LOAD_TIMEOUT: Duration = Duration::from_secs(180);
 /// `session/new` starts the underlying Claude Code SDK query and account check.
-pub(crate) const CLAUDE_SESSION_NEW_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const CLAUDE_SESSION_NEW_TIMEOUT: Duration = Duration::from_secs(90);
 pub(crate) const HIDE_CLAUDE_AUTH_ARG: &str = "--hide-claude-auth";
 pub(crate) const CLAUDE_CODE_EXECUTABLE_ENV: &str = "CLAUDE_CODE_EXECUTABLE";
 pub(crate) const CLAUDE_AGENT_ACP_PROTOCOL_ENV: &str = "CLAUDE_AGENT_ACP_PROTOCOL";
@@ -725,7 +725,7 @@ mod tests {
             ClaudeDriver.session_load_timeout(),
             Duration::from_secs(180)
         );
-        assert_eq!(ClaudeDriver.session_new_timeout(), Duration::from_secs(60));
+        assert_eq!(ClaudeDriver.session_new_timeout(), Duration::from_secs(90));
         assert_eq!(ClaudeDriver.choose_auth(&[], false), AuthChoice::Skip);
         assert_eq!(ClaudeDriver.choose_auth(&[], true), AuthChoice::Skip);
         assert_eq!(

@@ -434,6 +434,7 @@ fn mock_grok_prompt_turn_echo_dedup_and_watchdog_unblocks_prompt() {
     runtime.set_grok_permission_watchdog_timeout(Duration::from_millis(60));
     {
         let mut rt = runtime.shared.runtime.lock().expect("threads");
+        rt.meta.harness = "grok-build".into();
         rt.threads.push(Thread {
             execution_id: "exec-turn".into(),
             prior_execution_id: None,

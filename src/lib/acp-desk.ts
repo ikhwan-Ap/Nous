@@ -172,6 +172,15 @@ export interface ThreadRecordedFact {
   readonly activeSource?: ActiveCredentialSource;
 }
 
+/** Transient Channel-1 error banner emitted on rate-limit, provider, or RPC errors. */
+export interface ThreadErrorNotice {
+  readonly reason: string;
+  readonly message: string;
+  readonly code?: number;
+  readonly providerCode?: string;
+  readonly resetAt?: string;
+}
+
 export interface AgentThread {
   executionId: string;
   priorExecutionId?: string | null;
@@ -202,6 +211,11 @@ export interface AgentThread {
   pendingFallbackReplay?: FallbackReplayPendingPayload | null;
   /** Dismissible banner after confirmed or declined/expired fallback replay. */
   fallbackNotice?: ThreadFallbackNotice | null;
+  /** Transient Channel-1 error banner from `kind: "error"` (US-23 G1/G3). */
+  lastError?: ThreadErrorNotice | null;
+  /** Client-side queued follow-up count and bounded previews (US-23 G5). */
+  queuedPrompts?: number;
+  queuedMessages?: readonly string[];
   /** Live credential source enum from runtime or `acp_list_resumable` (never fabricated). */
   activeSource?: ActiveCredentialSource;
   /** K5 task-capsule attachment state from `context_status` / `acp_context_status`. */
@@ -1146,6 +1160,7 @@ export function applyAcpUpdate(
     const turnIndex = optionalTurnIndex(payload.turnIndex);
     next = {
       ...next,
+      ...(role === 'user' ? { lastError: null } : {}),
       messages: appendMessage(next.messages, role, text(payload.text, TEXT_LIMIT), messageId, turnIndex),
     };
     if (role === 'thought') {
@@ -1460,6 +1475,45 @@ export function applyAcpUpdate(
         : {}),
       ...(nextRecordedFacts ? { recordedFacts: nextRecordedFacts } : {}),
     };
+  } else if (payload.kind === 'error') {
+    const reason = optionalId(payload.reason, 64) ?? 'harness_error';
+    const harnessForCopy = text(payload.harness, 32) || next.harness;
+    const rawMsg = text(payload.message, 200).replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+    const resetAt = optionalId(payload.resetAt, 64);
+    const code = finiteNumber(payload.code);
+    const providerCode = optionalId(payload.providerCode, 64);
+    const message =
+      describeAcpRefusal(reason, harnessForCopy, {
+        resetAt,
+        errorMessage: rawMsg || null,
+        errorCode: code ?? null,
+      }) ?? (rawMsg || 'The harness reported an error.');
+    next = {
+      ...next,
+      lastError: {
+        reason,
+        message,
+        ...(code !== undefined ? { code: Math.trunc(code) } : {}),
+        ...(providerCode ? { providerCode } : {}),
+        ...(resetAt ? { resetAt } : {}),
+      },
+    };
+  } else if (payload.kind === 'queue') {
+    const queuedPrompts = boundedCount(payload.queuedPrompts);
+    const queuedMessages = Array.isArray(payload.queuedMessages)
+      ? payload.queuedMessages
+          .slice(0, 8)
+          .flatMap((entry) => {
+            if (typeof entry !== 'string') return [];
+            const cleaned = entry.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200);
+            return cleaned ? [cleaned] : [];
+          })
+      : [];
+    next = {
+      ...next,
+      queuedPrompts,
+      queuedMessages,
+    };
   }
 
   const copy = threads.slice();
@@ -1611,6 +1665,8 @@ export function replaceThreads(snapshots: unknown, previous: readonly AgentThrea
     const thinkingActivePresent = typeof item.thinkingActive === 'boolean';
     const thinkingMsPresent = finiteNumber(item.thinkingMs) !== undefined;
     const configPresent = Array.isArray(item.configOptions);
+    const queuedPromptsPresent = finiteNumber(item.queuedPrompts) !== undefined;
+    const queuedMessagesPresent = Array.isArray(item.queuedMessages);
     const headPresent = typeof item.headSha === 'string' || item.headSha === null;
     const basePresent = typeof item.baseSha === 'string' || item.baseSha === null;
     const nextStatus = statusOf(item.status, prior?.status ?? 'idle');
@@ -1714,6 +1770,25 @@ export function replaceThreads(snapshots: unknown, previous: readonly AgentThrea
         ? { pendingFallbackReplay: prior.pendingFallbackReplay }
         : {}),
       ...(prior?.fallbackNotice !== undefined ? { fallbackNotice: prior.fallbackNotice } : {}),
+      ...(prior?.lastError !== undefined ? { lastError: prior.lastError } : {}),
+      ...(queuedPromptsPresent
+        ? { queuedPrompts: boundedCount(item.queuedPrompts) }
+        : prior?.queuedPrompts !== undefined
+          ? { queuedPrompts: prior.queuedPrompts }
+          : {}),
+      ...(queuedMessagesPresent
+        ? {
+            queuedMessages: (item.queuedMessages as unknown[])
+              .slice(0, 8)
+              .flatMap((entry) => {
+                if (typeof entry !== 'string') return [];
+                const cleaned = entry.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200);
+                return cleaned ? [cleaned] : [];
+              }),
+          }
+        : prior?.queuedMessages !== undefined
+          ? { queuedMessages: prior.queuedMessages }
+          : {}),
       ...(prior?.activeSource !== undefined ? { activeSource: prior.activeSource } : {}),
       ...(prior?.k5Attached !== undefined ? { k5Attached: prior.k5Attached } : {}),
       ...(prior?.k5CapsuleId !== undefined ? { k5CapsuleId: prior.k5CapsuleId } : {}),
@@ -1913,6 +1988,15 @@ function formatIdleTimeoutBound(secs: number | null | undefined): string {
 
 export interface AcpRefusalContext {
   readonly idleTimeoutSecs?: number | null;
+  readonly resetAt?: string | null;
+  readonly errorMessage?: string | null;
+  readonly errorCode?: number | null;
+}
+
+function cleanVisibleError(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned ? cleaned.slice(0, 200) : null;
 }
 
 export function describeAcpRefusal(
@@ -1921,6 +2005,37 @@ export function describeAcpRefusal(
   context?: AcpRefusalContext,
 ): string | null {
   if (!reason) return null;
+  if (reason === 'rate_limit') {
+    const label = refusalHarnessLabel(harness);
+    const resetAt = cleanVisibleError(context?.resetAt);
+    if (resetAt) {
+      return `${label} reached its usage or rate limit (resets at ${resetAt}). Try again later or switch harnesses.`;
+    }
+    const detail = cleanVisibleError(context?.errorMessage);
+    if (detail) {
+      return `${label} reached its usage or rate limit: ${detail}`;
+    }
+    return `${label} reached its usage or rate limit. Try again later or switch harnesses.`;
+  }
+  if (reason === 'provider_error') {
+    const label = refusalHarnessLabel(harness);
+    const detail = cleanVisibleError(context?.errorMessage);
+    if (detail) {
+      return `${label}: ${detail}`;
+    }
+    return `${label} stopped this turn because of an upstream provider error.`;
+  }
+  if (reason === 'harness_error') {
+    const label = refusalHarnessLabel(harness);
+    const detail = cleanVisibleError(context?.errorMessage);
+    if (detail) {
+      return `${label}: ${detail}`;
+    }
+    return `${label} returned an internal error.`;
+  }
+  if (reason === 'queue_full') {
+    return 'Too many follow-up messages are already queued for this thread. Wait for the current turn to finish.';
+  }
   if (reason === 'auth_required' && harness === 'cursor-agent') {
     return 'Authentication required. Run NO_OPEN_BROWSER=1 cursor-agent login once and approve the link it prints. Nous will not start another login.';
   }

@@ -634,7 +634,7 @@ fn session_load_error_clears_the_replay_window() {
             &json!({
                 "jsonrpc": "2.0",
                 "id": request["id"],
-                "error": { "code": -32000, "message": "no such session" }
+                "error": { "code": -32002, "message": "no such session" }
             })
             .to_string(),
         );
