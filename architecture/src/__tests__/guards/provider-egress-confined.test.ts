@@ -15,7 +15,6 @@ const REPO_ROOT = normalize(join(dirname(fileURLToPath(import.meta.url)), '..', 
 const ARCH_SRC = join(REPO_ROOT, 'architecture', 'src');
 
 const ALLOWED_NETWORK_CALLERS = new Set([
-  'routes/control-room-routes.ts',
   'lib/browser/engine.ts',
   'lib/integrations/session-start-task-context.ts',
   'lib/knowledge/k2-jev-adapter.ts',

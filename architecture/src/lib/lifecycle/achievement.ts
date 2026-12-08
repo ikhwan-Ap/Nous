@@ -59,6 +59,8 @@ export type AchievementCheckpointRequest = {
   metadata: Record<string, unknown>;
 };
 
+export type QueryClient = MemoryQueryClient;
+
 export type AchievementDeps = {
   inspectPointer(pointer: EvidencePointer, projectSlug: string): Promise<
     | {
@@ -69,7 +71,10 @@ export type AchievementDeps = {
       }
     | { ok: false; error: string }
   >;
-  checkpoint(request: AchievementCheckpointRequest): Promise<
+  checkpoint(
+    request: AchievementCheckpointRequest,
+    opts?: { client?: QueryClient },
+  ): Promise<
     | {
         ok: true;
         checkpointId: string;
@@ -89,10 +94,20 @@ export type AchievementDeps = {
     projectSlug: string;
     planPath: string;
   }): Promise<{ ok: true } | { ok: false; error: string }>;
-  appendEvent(event: LifecycleEventEnvelope): Promise<
+  appendEvent(
+    event: LifecycleEventEnvelope,
+    opts?: { client?: QueryClient },
+  ): Promise<
     | { ok: true; eventId: string; deduped: boolean }
     | { ok: false; error: string }
   >;
+  /**
+   * Optional PostgreSQL QueryClient (REL-05). When supplied, `achieveLifecyclePlan`
+   * runs `checkpoint` and `appendEvent` inside a single `BEGIN`..`COMMIT`/`ROLLBACK`
+   * transaction on this client so an event or plan-move failure never leaves an
+   * orphaned checkpoint behind.
+   */
+  client?: QueryClient;
   now?: () => Date;
 };
 
@@ -110,8 +125,10 @@ export type AchievementWorkerDeps = {
   ) => ReturnType<typeof memoryCheckpoint>;
   appendNousEvent?: (
     event: LifecycleEventEnvelope,
+    opts?: { client?: QueryClient },
   ) => Promise<EventPersistResult>;
   memory?: Pick<MemoryHybridDeps, 'getPool' | 'resolveProjectId'>;
+  client?: QueryClient;
   now?: () => Date;
 };
 
@@ -194,7 +211,40 @@ export function createAchievementWorkerDeps(
         mustRevalidate: true,
       };
     },
-    checkpoint: async (request) => {
+    checkpoint: async (request, opts) => {
+      const txClient = opts?.client ?? deps.client;
+      if (txClient && !deps.memoryCheckpoint) {
+        const inserted = await insertValidatedMemoryCheckpointWithClient({
+          idempotencyKey: request.idempotencyKey,
+          projectSlug: request.projectSlug,
+          sessionId: request.sessionId,
+          content: request.content,
+          ...request.checkpointRef,
+          evidenceFreshness: 'fresh',
+          recordClass: 'briefing',
+          metadata: {
+            ...request.metadata,
+            evidencePointers: request.pointers,
+            mustRevalidate: true,
+          },
+        }, {
+          nousRoot: deps.nousRoot,
+          defaultProjectSlug: request.projectSlug,
+          artifactRegistry: deps.artifactRegistry,
+          lookupArtifact: deps.lookupArtifact,
+          inspectEvidence: inspect,
+          resolveGitRevision: resolveGitRev,
+          resolveProjectId: deps.memory?.resolveProjectId,
+          now: deps.now,
+        }, txClient);
+        if (!inserted.ok) return { ok: false, error: inserted.error };
+        return {
+          ok: true,
+          checkpointId: inserted.record.id,
+          deduped: inserted.deduped,
+          mustRevalidate: true,
+        };
+      }
       const result = await checkpoint({
         idempotencyKey: request.idempotencyKey,
         projectSlug: request.projectSlug,
@@ -229,8 +279,11 @@ export function createAchievementWorkerDeps(
       movePlanToAchieved(deps.nousRoot, projectSlug, planPath),
     rollbackPlanMove: async ({ projectSlug, planPath }) =>
       rollbackAchievedPlan(deps.nousRoot, projectSlug, planPath),
-    appendEvent: async (event) => {
-      const result = await append(event);
+    appendEvent: async (event, opts) => {
+      const txClient = opts?.client ?? deps.client;
+      const result = txClient
+        ? await append(event, { client: txClient })
+        : await append(event);
       if (!result.ok) return { ok: false, error: result.error };
       return {
         ok: true,
@@ -238,6 +291,7 @@ export function createAchievementWorkerDeps(
         deduped: result.status === 'deduped',
       };
     },
+    client: deps.client,
     now: deps.now,
   };
 }
@@ -359,7 +413,7 @@ export async function evaluateAchievement(
   return { ok: true, pointers, checkpointRef };
 }
 
-type AchievementQueryClient = MemoryQueryClient;
+type AchievementQueryClient = QueryClient;
 
 export type AtomicAchievementDeps = AchievementWorkerDeps & {
   databaseUrl?: string;
@@ -701,6 +755,7 @@ export async function repairPendingWorkspaceProjections(
 export async function achieveLifecyclePlan(
   input: AchievementInput,
   deps: AchievementDeps,
+  opts?: { client?: QueryClient },
 ): Promise<
   | {
       ok: true;
@@ -760,25 +815,114 @@ export async function achieveLifecyclePlan(
     };
   }
 
-  const checkpoint = await deps.checkpoint({
-    idempotencyKey: `achievement-checkpoint:${identity}`,
-    projectSlug: input.projectSlug,
-    sessionId: input.sessionId,
-    content: `${input.plan.planId}@${input.plan.planVersion} verified snapshot; live revalidation required before achievement.`,
-    pointers: gate.pointers.map((pointer) => pointer.uri),
-    checkpointRef: gate.checkpointRef,
-    mustRevalidate: true,
-    metadata: {
-      planId: input.plan.planId,
-      planVersion: input.plan.planVersion,
-      dependencyFingerprints: input.currentDependencies.map((item) => ({
-        kind: item.kind,
-        ref: item.ref,
-        digest: item.digest,
-      })),
-      claimsLivePass: false,
-    },
-  });
+  const checkpointRequest = achievementCheckpointRequest(input, identity, gate);
+  const txClient = opts?.client ?? deps.client;
+  if (txClient) {
+    let txPhase: 'checkpoint' | 'movement' | 'event' = 'checkpoint';
+    let checkpointId: string | undefined;
+    let movedPlan = false;
+    try {
+      await txClient.query('BEGIN');
+    } catch {
+      return { ok: false, phase: 'checkpoint', error: 'checkpoint_transaction_failed' };
+    }
+    try {
+      const checkpoint = await deps.checkpoint(checkpointRequest, { client: txClient });
+      if (!checkpoint.ok) {
+        await txClient.query('ROLLBACK').catch(() => undefined);
+        return { ok: false, phase: 'checkpoint', error: checkpoint.error };
+      }
+      if (checkpoint.mustRevalidate !== true) {
+        await txClient.query('ROLLBACK').catch(() => undefined);
+        return {
+          ok: false,
+          phase: 'checkpoint',
+          error: 'checkpoint_revalidation_contract_missing',
+        };
+      }
+      checkpointId = checkpoint.checkpointId;
+
+      const finalEnvelope: LifecycleEventEnvelope = {
+        ...preflightEnvelope,
+        payload: {
+          plan: achievedPlan,
+          checkpoint: { id: checkpoint.checkpointId },
+        },
+      };
+      const finalValidation = validateEventEnvelope(finalEnvelope);
+      if (!finalValidation.ok) {
+        await txClient.query('ROLLBACK').catch(() => undefined);
+        return {
+          ok: false,
+          phase: 'checkpoint',
+          error: finalValidation.errors.map((item) => item.code).join(','),
+          checkpointId: checkpoint.checkpointId,
+        };
+      }
+
+      txPhase = 'event';
+      const event = await deps.appendEvent(finalEnvelope, { client: txClient });
+      if (!event.ok) {
+        await txClient.query('ROLLBACK').catch(() => undefined);
+        return {
+          ok: false,
+          phase: 'event',
+          error: event.error,
+          checkpointId: checkpoint.checkpointId,
+        };
+      }
+
+      txPhase = 'movement';
+      const moved = await deps.movePlan({
+        projectSlug: input.projectSlug,
+        planPath: input.planPath,
+      });
+      if (!moved.ok) {
+        await txClient.query('ROLLBACK').catch(() => undefined);
+        return {
+          ok: false,
+          phase: 'movement',
+          error: moved.error,
+          checkpointId: checkpoint.checkpointId,
+        };
+      }
+      movedPlan = true;
+
+      txPhase = 'event';
+      await txClient.query('COMMIT');
+      return {
+        ok: true,
+        eventId: event.eventId,
+        checkpointId: checkpoint.checkpointId,
+        eventDeduped: event.deduped,
+        checkpointDeduped: checkpoint.deduped,
+        mustRevalidate: true,
+      };
+    } catch {
+      await txClient.query('ROLLBACK').catch(() => undefined);
+      if (movedPlan) {
+        const rollback = await deps.rollbackPlanMove({
+          projectSlug: input.projectSlug,
+          planPath: input.planPath,
+        });
+        return {
+          ok: false,
+          phase: txPhase,
+          error: `${txPhase}_transaction_failed`,
+          checkpointId,
+          moveRolledBack: rollback.ok,
+        };
+      }
+      return {
+        ok: false,
+        phase: txPhase,
+        error: `${txPhase}_transaction_failed`,
+        ...(checkpointId ? { checkpointId } : {}),
+      };
+    }
+  }
+
+  const checkpoint = await deps.checkpoint(checkpointRequest);
   if (!checkpoint.ok) {
     return { ok: false, phase: 'checkpoint', error: checkpoint.error };
   }

@@ -894,6 +894,33 @@ test('bundle reuse is idempotent and re-arms the reclaim grace window', () => {
 // Worker-thread timeout + Graphify ESM fixture + no child_process
 // ---------------------------------------------------------------------------
 
+test('filterWorkerExecArgv forwards only deduplicated loader flags and strips Node v24 test-runner flags', async () => {
+  const { filterWorkerExecArgv } = await import('../graphify-schedule-worker.js');
+  const filtered = filterWorkerExecArgv([
+    '--test-isolation=process',
+    '--stack-trace-limit=10',
+    '--secure-heap=0',
+    '--v8-pool-size=4',
+    '--tls-cipher-list=TLS_AES_256_GCM_SHA384',
+    '--import=file:///opt/tsx/loader.mjs',
+    '--require=/opt/tsx/preflight.cjs',
+    '--require',
+    '/opt/tsx/preflight.cjs',
+    '--import',
+    'file:///opt/tsx/loader.mjs',
+    '--conditions=node',
+    '--node-snapshot',
+  ]);
+  assert.deepEqual(filtered, [
+    '--import',
+    'file:///opt/tsx/loader.mjs',
+    '--require',
+    '/opt/tsx/preflight.cjs',
+    '--conditions',
+    'node',
+  ]);
+});
+
 test('prepare timeout actually terminates a synthetic hanging worker', async () => {
   const { runPrepareInWorker } = await import('../graphify-schedule-worker.js');
   const started = Date.now();

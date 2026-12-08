@@ -23,6 +23,7 @@ import {
   type AchievementDeps,
   type AchievementInput,
   type AtomicAchievementDeps,
+  type QueryClient,
 } from '../achievement.js';
 import {
   movePlanToAchieved,
@@ -1433,4 +1434,211 @@ test('atomic achievement fails closed when worker database URL is blank and neve
     if (previousDevUrl === undefined) delete process.env.NOUS_DATABASE_URL;
     else process.env.NOUS_DATABASE_URL = previousDevUrl;
   }
+});
+
+// ── REL-05: single-transaction QueryClient seam across checkpoint + appendEvent ──
+
+test('REL-05: achieveLifecyclePlan with worker client commits checkpoint and event in one PG transaction', async () => {
+  const root = workspaceRoot();
+  const plans = join(root, 'projects', 'nous', 'nous-workspace', 'plans');
+  mkdirSync(plans, { recursive: true });
+  const planPath = join(plans, 'TX_ACHIEVE.md');
+  writeFileSync(planPath, '# Single-tx plan\n', 'utf8');
+
+  const calls: AchievementSqlCall[] = [];
+  const client: QueryClient = atomicClient(calls);
+  const worker = createAchievementWorkerDeps({
+    nousRoot: root,
+    artifactRegistry: { getCase: () => null },
+    inspectEvidence: async () => ({
+      ok: true,
+      contract: 'evidence_inspect/v1',
+      sourceType: 'evidence',
+      freshness: 'fresh',
+      claimClass: 'historical',
+      maySupportClaim: true,
+      mustRevalidate: true,
+      recommendedCheckOrder: ['repo_status'],
+      exists: true,
+      promotedAt: null,
+      path: null,
+      caseId: null,
+      artifactId: 'task-2-report',
+      trustLabel: 'promoted',
+      notes: [],
+      dualPromoteHint: '',
+    }),
+    memory: {
+      resolveProjectId: async () => 'project-uuid',
+    },
+    client,
+    now: () => new Date(now),
+  });
+
+  const result = await achieveLifecyclePlan({ ...input(), planPath }, worker);
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.checkpointId, 'mem-atomic-1');
+  assert.equal(result.eventId, '11');
+  assert.equal(existsSync(planPath), false);
+  const sql = calls.map((call) => call.sql.trim());
+  const begin = sql.indexOf('BEGIN');
+  const checkpointIdx = sql.findIndex((value) => value.includes('INSERT INTO memory_records'));
+  const eventIdx = sql.findIndex((value) => value.includes('INSERT INTO nous_events'));
+  const commit = sql.indexOf('COMMIT');
+  assert.equal(sql.filter((value) => value === 'BEGIN').length, 1, 'must open exactly one transaction');
+  assert.equal(sql.filter((value) => value === 'COMMIT').length, 1, 'must commit once');
+  assert.equal(sql.includes('ROLLBACK'), false);
+  assert.ok(begin >= 0 && begin < checkpointIdx && checkpointIdx < eventIdx && eventIdx < commit);
+});
+
+test('REL-05: achieveLifecyclePlan rolls back shared transaction when event append fails and leaves plan untouched', async () => {
+  const root = workspaceRoot();
+  const plans = join(root, 'projects', 'nous', 'nous-workspace', 'plans');
+  mkdirSync(plans, { recursive: true });
+  const planPath = join(plans, 'TX_ROLLBACK.md');
+  writeFileSync(planPath, '# Rollback plan\n', 'utf8');
+
+  const calls: AchievementSqlCall[] = [];
+  const base = atomicClient(calls);
+  const client: QueryClient = {
+    async query(sql, params = []) {
+      if (sql.includes('INSERT INTO nous_events')) {
+        calls.push({ sql, params });
+        throw new Error('simulated event write failure');
+      }
+      return base.query(sql, params);
+    },
+  };
+  const worker = createAchievementWorkerDeps({
+    nousRoot: root,
+    artifactRegistry: { getCase: () => null },
+    inspectEvidence: async () => ({
+      ok: true,
+      contract: 'evidence_inspect/v1',
+      sourceType: 'evidence',
+      freshness: 'fresh',
+      claimClass: 'historical',
+      maySupportClaim: true,
+      mustRevalidate: true,
+      recommendedCheckOrder: ['repo_status'],
+      exists: true,
+      promotedAt: null,
+      path: null,
+      caseId: null,
+      artifactId: 'task-2-report',
+      trustLabel: 'promoted',
+      notes: [],
+      dualPromoteHint: '',
+    }),
+    memory: {
+      resolveProjectId: async () => 'project-uuid',
+    },
+    client,
+    now: () => new Date(now),
+  });
+
+  const result = await achieveLifecyclePlan({ ...input(), planPath }, worker);
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.phase, 'event');
+  assert.equal(calls.some(({ sql }) => sql.trim() === 'BEGIN'), true);
+  assert.equal(calls.some(({ sql }) => sql.includes('INSERT INTO memory_records')), true);
+  assert.equal(calls.some(({ sql }) => sql.trim() === 'ROLLBACK'), true);
+  assert.equal(calls.some(({ sql }) => sql.trim() === 'COMMIT'), false);
+  assert.equal(existsSync(planPath), true, 'plan file must not move when transaction rolls back');
+});
+
+test('REL-05: achieveLifecyclePlan rolls back both PG writes on movement failure and compensates move on COMMIT failure', async () => {
+  const root = workspaceRoot();
+  const plans = join(root, 'projects', 'nous', 'nous-workspace', 'plans');
+  mkdirSync(plans, { recursive: true });
+  const planPath = join(plans, 'TX_COMMIT_FAIL.md');
+  writeFileSync(planPath, '# Commit failure plan\n', 'utf8');
+
+  // 1) Movement failure rolls back checkpoint + event inside the single transaction.
+  const moveFailSql: string[] = [];
+  const receivedClients: Array<QueryClient | undefined> = [];
+  const moveFailClient: QueryClient = {
+    async query(sql) {
+      moveFailSql.push(sql.trim());
+      return { rows: [] };
+    },
+  };
+  const moveFailResult = await achieveLifecyclePlan(
+    input(),
+    deps([], {
+      checkpoint: async (_req, opts) => {
+        receivedClients.push(opts?.client);
+        return { ok: true, checkpointId: 'mem-tx-1', deduped: false, mustRevalidate: true };
+      },
+      appendEvent: async (_event, opts) => {
+        receivedClients.push(opts?.client);
+        return { ok: true, eventId: 'ev-tx-1', deduped: false };
+      },
+      movePlan: async () => ({ ok: false, error: 'move_denied' }),
+    }),
+    { client: moveFailClient },
+  );
+  assert.deepEqual(moveFailResult, {
+    ok: false,
+    phase: 'movement',
+    error: 'move_denied',
+    checkpointId: 'mem-tx-1',
+  });
+  assert.deepEqual(receivedClients, [moveFailClient, moveFailClient]);
+  assert.deepEqual(moveFailSql, ['BEGIN', 'ROLLBACK']);
+
+  // 2) COMMIT failure after plan move rolls back PG and compensates the file move.
+  const commitFailCalls: AchievementSqlCall[] = [];
+  const base = atomicClient(commitFailCalls);
+  const commitFailClient: QueryClient = {
+    async query(sql, params = []) {
+      if (sql.trim() === 'COMMIT') {
+        commitFailCalls.push({ sql, params });
+        throw new Error('commit_lost_connection');
+      }
+      return base.query(sql, params);
+    },
+  };
+  const worker = createAchievementWorkerDeps({
+    nousRoot: root,
+    artifactRegistry: { getCase: () => null },
+    inspectEvidence: async () => ({
+      ok: true,
+      contract: 'evidence_inspect/v1',
+      sourceType: 'evidence',
+      freshness: 'fresh',
+      claimClass: 'historical',
+      maySupportClaim: true,
+      mustRevalidate: true,
+      recommendedCheckOrder: ['repo_status'],
+      exists: true,
+      promotedAt: null,
+      path: null,
+      caseId: null,
+      artifactId: 'task-2-report',
+      trustLabel: 'promoted',
+      notes: [],
+      dualPromoteHint: '',
+    }),
+    memory: {
+      resolveProjectId: async () => 'project-uuid',
+    },
+    client: commitFailClient,
+    now: () => new Date(now),
+  });
+
+  const commitFailResult = await achieveLifecyclePlan({ ...input(), planPath }, worker);
+  assert.deepEqual(commitFailResult, {
+    ok: false,
+    phase: 'event',
+    error: 'event_transaction_failed',
+    checkpointId: 'mem-atomic-1',
+    moveRolledBack: true,
+  });
+  assert.equal(commitFailCalls.some(({ sql }) => sql.trim() === 'ROLLBACK'), true);
+  assert.equal(existsSync(planPath), true, 'plan file must be restored when COMMIT fails');
 });

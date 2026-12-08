@@ -160,6 +160,52 @@ function workerEntryPath(): string {
   return fileURLToPath(new URL('./graphify-prepare-worker.ts', import.meta.url));
 }
 
+const WORKER_LOADER_FLAGS = new Set([
+  '--import',
+  '--require',
+  '-r',
+  '--loader',
+  '--experimental-loader',
+  '--conditions',
+  '-C',
+]);
+
+/**
+ * Forward only module-loader / preload flags from `process.execArgv` into the
+ * prepare Worker thread. Under Node v24+ `tsx --test`, `process.execArgv`
+ * includes process-only flags (`--stack-trace-limit`, `--secure-heap`,
+ * `--v8-pool-size`, `--tls-cipher-list`, `--test-*`, etc.) that `new Worker()`
+ * rejects with `ERR_WORKER_INVALID_EXEC_ARGV`.
+ */
+export function filterWorkerExecArgv(argv: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    const eq = token.indexOf('=');
+    if (eq > 0) {
+      const flag = token.slice(0, eq);
+      const value = token.slice(eq + 1);
+      if (!WORKER_LOADER_FLAGS.has(flag) || !value) continue;
+      const key = `${flag}=${value}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(flag, value);
+      continue;
+    }
+    if (WORKER_LOADER_FLAGS.has(token) && i + 1 < argv.length) {
+      const value = argv[i + 1];
+      i += 1;
+      if (!value) continue;
+      const key = `${token}=${value}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(token, value);
+    }
+  }
+  return out;
+}
+
 export async function runPrepareInWorker(input: {
   mode: 'hang' | 'graphify';
   stagingDir: string;
@@ -185,7 +231,7 @@ export async function runPrepareInWorker(input: {
         // never yields to the event loop (not a setInterval idle worker).
         worker = new Worker(
           `const end = Date.now() + 1e9; while (Date.now() < end) {}`,
-          { eval: true },
+          { eval: true, execArgv: [] },
         );
       } else {
         worker = new Worker(workerEntryPath(), {
@@ -195,7 +241,7 @@ export async function runPrepareInWorker(input: {
             nousRoot: input.nousRoot,
             outPath: input.outPath,
           },
-          execArgv: process.execArgv,
+          execArgv: filterWorkerExecArgv(process.execArgv),
         });
       }
     } catch {

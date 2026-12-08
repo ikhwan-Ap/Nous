@@ -2,7 +2,7 @@
  * K4 truth resolution — logic suite.
  *
  * Proves the bounded facade over the K3 resolver: the closed six-outcome
- * vocabulary ratified in `NOUS_MASTER_PLAN.md` 9.1, total and fail-closed
+ * vocabulary ratified in `NOUS_MASTER_PLAN.md` 6.1 (historically 9.1), total and fail-closed
  * mapping from every K3 freshness state and every K3 refusal, preservation of
  * canonical target / provenance / version / freshness / next action, and the
  * absence of any PASS/usable verdict or authority broadening.

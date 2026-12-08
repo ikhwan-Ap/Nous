@@ -1,7 +1,7 @@
 /**
  * K4 truth resolution — bounded facade over the K3 current-publication resolver.
  *
- * `NOUS_MASTER_PLAN.md` 9.1 ratifies the surface this module implements:
+ * `NOUS_MASTER_PLAN.md` 6.1 (historically 9.1) ratifies the surface this module implements:
  *
  *   "Truth resolution returns `answered | qualified | drift | conflict |
  *    unknown | unavailable` plus canonical target, live implementation when

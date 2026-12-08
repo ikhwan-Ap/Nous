@@ -364,12 +364,8 @@ function controlRoomCtx(overrides: Record<string, unknown> = {}) {
     nousRoot: 'root',
     databaseUrl: 'postgres://local',
     activeProjectSlug: 'nous',
-    n8nBaseUrl: 'http://127.0.0.1:1',
-    n8nApiKey: '',
-    n8nStatusCache: { at: 0, ttlMs: 10_000, value: null },
     controlRoomHealth: () => ({ status: 'ok', database: { configured: true, state: 'unprobed' } }),
     backupStatus: () => ({ exists: false, count: 0 }),
-    controlRoomDbUnavailable: () => false,
     ...overrides,
   } as never;
 }
