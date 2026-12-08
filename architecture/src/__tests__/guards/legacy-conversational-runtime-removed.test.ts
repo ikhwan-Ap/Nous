@@ -33,6 +33,8 @@ const PRODUCTION_FILES = [
   'architecture/src/lib/core/runtime-config.ts',
   'architecture/src/lib/conversation/workspace-state.ts',
   'architecture/src/server.ts',
+  'architecture/src/lib/server/http-app.ts',
+  'architecture/src/lib/server/route-handlers.ts',
 ];
 
 const BANNED_PRODUCTION = [

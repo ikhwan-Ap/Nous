@@ -5,7 +5,7 @@
  * a fake start delivery, a fake canonical resolver, a fake append. That proves
  * the binding's decisions and bounds, and nothing at all about a real Claude
  * Code process. The opt-in genuine-host gate lives in
- * `claude-host-control-native.acceptance.test.ts`, and only that file may be
+ * `claude/__tests__/host-control-native.acceptance.test.ts`, and only that file may be
  * cited as host evidence.
  */
 import assert from 'node:assert/strict';

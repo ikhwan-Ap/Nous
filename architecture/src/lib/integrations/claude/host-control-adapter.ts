@@ -63,7 +63,7 @@
  * `connected: true, start: true` while no delivery could occur — the seam
  * would confidently advertise a control it cannot perform. So web/dev stays
  * fail-closed (`connected: false`), which is the truthful state, and the
- * genuine gate in `claude-host-control-native.acceptance.test.ts` proves the
+ * genuine gate in `claude/__tests__/host-control-native.acceptance.test.ts` proves the
  * delivery path that does exist.
  *
  * Read that as a statement about what this repository has built, not about

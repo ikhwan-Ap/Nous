@@ -3,7 +3,7 @@
  *
  * WHAT THIS FILE IS FOR
  *
- * `claude-host-control-adapter.test.ts` drives the adapter with in-process
+ * `claude/__tests__/host-control-adapter.test.ts` drives the adapter with in-process
  * fakes. It proves decisions and bounds; it proves nothing about a real host.
  * This file is the only place in this lane that may be cited as host evidence,
  * and it earns that by making a real `claude` process do the work: the host
