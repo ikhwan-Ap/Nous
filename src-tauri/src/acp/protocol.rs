@@ -738,12 +738,46 @@ mod tests {
     #[test]
     fn wire_fixtures_are_valid_jsonl_and_secret_free() {
         let integrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/integrations");
-        for (integration, file) in [
-            ("antigravity", "agy-init-new.jsonl"),
-            ("cursor", "cursor-init-new.jsonl"),
-            ("grok", "grok-init-new.jsonl"),
-        ] {
-            let path = integrations.join(integration).join("__fixtures__").join(file);
+        let mut integration_dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&integrations)
+            .expect("read src/integrations")
+            .filter_map(|entry| {
+                let entry = entry.expect("read src/integrations entry");
+                entry
+                    .file_type()
+                    .expect("read src/integrations entry file type")
+                    .is_dir()
+                    .then(|| entry.path())
+            })
+            .collect();
+        integration_dirs.sort();
+
+        let mut fixture_paths: Vec<std::path::PathBuf> = Vec::new();
+        for dir in integration_dirs {
+            let fixtures_dir = dir.join("__fixtures__");
+            if !fixtures_dir.is_dir() {
+                continue;
+            }
+            let mut dir_fixtures: Vec<std::path::PathBuf> = std::fs::read_dir(&fixtures_dir)
+                .expect("read integration __fixtures__")
+                .filter_map(|entry| {
+                    let entry = entry.expect("read fixture entry");
+                    let path = entry.path();
+                    (path.is_file()
+                        && path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+                    .then_some(path)
+                })
+                .collect();
+            dir_fixtures.sort();
+            fixture_paths.extend(dir_fixtures);
+        }
+
+        let mut checked = 0usize;
+        for path in fixture_paths {
+            let file = path
+                .strip_prefix(&integrations)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
             let raw = std::fs::read_to_string(&path).expect("read wire fixture");
             assert!(!raw.trim().is_empty(), "{file} must not be empty");
             assert!(!raw.contains('@'), "{file} must not contain email or @");
@@ -756,7 +790,12 @@ mod tests {
                     .unwrap_or_else(|err| panic!("{file} line {} invalid JSON: {err}", idx + 1));
                 assert!(parsed.is_object(), "{file} line {} must be a JSON object", idx + 1);
             }
+            checked += 1;
         }
+        assert!(
+            checked >= 3,
+            "expected at least 3 integration wire fixtures, checked {checked}"
+        );
     }
 
     #[test]
