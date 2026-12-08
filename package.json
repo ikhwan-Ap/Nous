@@ -57,7 +57,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cytoscape": "^3.35.0",
-    "dotenv": "^17.4.2",
+    "dotenv": "^18.0.10",
     "js-tiktoken": "^1.0.21",
     "lucide-react": "^0.562.0",
     "pg": "^8.23.1",
