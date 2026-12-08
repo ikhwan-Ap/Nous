@@ -72,7 +72,7 @@
   },
   "devDependencies": {
     "@sentropic/graphify": "0.17.1",
-    "@types/node": "^25.9.12",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
