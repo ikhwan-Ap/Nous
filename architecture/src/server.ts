@@ -7,6 +7,7 @@ import { parseServerEnv, parseRateLimit, type ServerEnv, DEFAULTS } from './lib/
 import { listKnownProjects, isKnownProject, projectRoot, NOUS_META_SLUG } from './lib/core/domain.js';
 import { runtimeStateSummary } from './lib/core/runtime-state.js';
 import { isAuthorized as checkAuth } from './lib/security/auth.js';
+import { redactSecrets } from './lib/security/redaction.js';
 import { corsHeaders } from './lib/http/cors.js';
 import { HttpError } from './lib/http/errors.js';
 import { createServerRateLimiters } from './lib/http/rate-limit.js';
@@ -365,7 +366,15 @@ const nativeEndpoint = attachHostEndpoint(server);
 const port = Number(env.NOUS_V2_PORT) || Number(DEFAULTS.V2_PORT);
 server.listen(port, env.NOUS_V2_BIND, () => {
   void ensureNousEventsTable(env.NOUS_DATABASE_URL).then((result) => {
-    if (!result.ok && process.env.NOUS_DEBUG) console.error('Nous events schema init failed', result.error);
+    if (!result.ok) {
+      const safeError = redactSecrets(result.error)
+        .redacted
+        .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s]+/gi, '[REDACTED_URL]')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 300);
+      console.error(`Nous events schema init failed: ${safeError || 'unknown_error'}`);
+    }
   });
   void ensureBrowserSelectionsTable(env.NOUS_DATABASE_URL).then((result) => {
     if (!result.ok && process.env.NOUS_DEBUG) console.error('Browser selections schema init failed', result.error);

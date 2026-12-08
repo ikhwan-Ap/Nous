@@ -64,9 +64,48 @@ ALTER TABLE nous_events
   ADD COLUMN IF NOT EXISTS trust_level VARCHAR(20),
   ADD COLUMN IF NOT EXISTS occurred_at TIMESTAMPTZ DEFAULT NOW(),
   ADD COLUMN IF NOT EXISTS received_at TIMESTAMPTZ DEFAULT NOW();
-ALTER TABLE nous_events ALTER COLUMN task_id TYPE TEXT USING task_id::text;
-ALTER TABLE nous_events ALTER COLUMN subject_id TYPE VARCHAR(160);
-ALTER TABLE nous_events ALTER COLUMN session_id TYPE VARCHAR(160);
+DO $$
+DECLARE
+  v_schema TEXT;
+BEGIN
+  SELECT n.nspname INTO v_schema
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE c.oid = to_regclass('nous_events');
+
+  IF EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = v_schema
+      AND table_name = 'nous_events'
+      AND column_name = 'task_id'
+      AND data_type <> 'text'
+  ) THEN
+    ALTER TABLE nous_events ALTER COLUMN task_id TYPE TEXT USING task_id::text;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = v_schema
+      AND table_name = 'nous_events'
+      AND column_name = 'subject_id'
+      AND (data_type <> 'character varying' OR character_maximum_length IS DISTINCT FROM 160)
+  ) THEN
+    ALTER TABLE nous_events ALTER COLUMN subject_id TYPE VARCHAR(160);
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = v_schema
+      AND table_name = 'nous_events'
+      AND column_name = 'session_id'
+      AND (data_type <> 'character varying' OR character_maximum_length IS DISTINCT FROM 160)
+  ) THEN
+    ALTER TABLE nous_events ALTER COLUMN session_id TYPE VARCHAR(160);
+  END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_nous_events_idempotency ON nous_events (idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_events_unconsumed ON nous_events (created_at) WHERE consumed_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_events_type_created ON nous_events (event_type, created_at DESC);
