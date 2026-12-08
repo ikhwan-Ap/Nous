@@ -2,7 +2,10 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { existsSync, readdirSync, realpathSync, statSync, type Dirent } from 'fs';
 import { isAbsolute, relative, resolve } from 'path';
 import { corsHeaders } from '../lib/http/cors.js';
-import { projectsRoot } from '../lib/reporting/control-room.js';
+
+function projectsRoot(nousRoot: string): string {
+  return resolve(process.env.NOUS_PROJECTS_ROOT || resolve(nousRoot, '..', '..'));
+}
 
 export interface BrowseDirsRouteContext {
   allowedOrigins: string[];

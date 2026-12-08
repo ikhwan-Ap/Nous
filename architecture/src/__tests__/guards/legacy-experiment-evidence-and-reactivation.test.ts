@@ -159,29 +159,17 @@ test('no tracked file outside the justified allowlist names the retired experime
 
 test('no tracked settings, hook wrapper, or MCP config can reactivate the retired runtime', () => {
   // Read-only: these files are never modified by this guard.
-  // Repo-local `.claude/` and `.mcp.json` are untracked/gitignored; if any
-  // path in SETTINGS_PATHS is ever re-tracked, it must still parse cleanly
-  // and carry no retired-runtime references.
+  // Repo-local `.claude/` settings and `.mcp.json` must stay untracked and
+  // git-ignored so they cannot reactivate the retired runtime.
   for (const rel of SETTINGS_PATHS) {
     assert.equal(TRACKED_SET.has(rel), false, `${rel} must not be tracked in Git`);
   }
-  for (const rel of ['.claude/settings.json', '.mcp.json']) {
+  for (const rel of SETTINGS_PATHS) {
     const ignored = execFileSync('git', ['check-ignore', '-v', rel], {
       cwd: ROOT,
       encoding: 'utf8',
     });
     assert.ok(ignored.trim().length > 0, `${rel} must remain git-ignored`);
-  }
-  for (const rel of SETTINGS_PATHS) {
-    if (!TRACKED_SET.has(rel)) continue;
-    const source = readTracked(rel);
-    assert.ok(source !== null, `${rel} is tracked and must be readable`);
-    assert.doesNotMatch(source, /omni/i, `${rel} must not reference the retired runtime`);
-    if (rel === '.claude/settings.json') {
-      const parsed = JSON.parse(source) as { hooks?: Record<string, unknown> };
-      const hooks = JSON.stringify(parsed.hooks ?? {});
-      assert.doesNotMatch(hooks, /omni/i, 'no hook may invoke the retired runtime');
-    }
   }
 });
 

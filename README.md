@@ -440,7 +440,6 @@ Nous currently remains one local product. After stability, a possible open-core/
 | `src/` | React operator UI (`App.tsx`, `components/`, `pages/`, `lib/`) |
 | `src-tauri/` | Rust/Tauri host: PTY, ACP runtime and drivers (`src/acp/`), OS keychain custody (`keychain.rs`), settings store, and `tests/` |
 | `scripts/` | Desktop supervisor, local doctor, security audit, project bootstrap, and `acceptance/` harnesses |
-| `config/graphify-presets/` | Graphify ignore presets per stack |
 | `docs/` | Product, architecture, plans, contracts, decisions, and contributor docs (see Documentation) |
 
 ## Security posture

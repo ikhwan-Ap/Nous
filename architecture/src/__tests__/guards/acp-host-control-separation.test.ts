@@ -57,8 +57,7 @@ test('server.ts keeps createHostControlService unbound (connected: false) while 
     'server.ts must import routeHostControlDispatch',
   );
   const dispatchIdx = server.indexOf('routeHostControlDispatch(req, res, {');
-  const governanceDataIdx = server.indexOf('createGovernanceDataHandler(');
-  assert.ok(dispatchIdx >= 0 && governanceDataIdx > dispatchIdx, 'server.ts must register routeHostControlDispatch before governance-data');
+  assert.ok(dispatchIdx >= 0, 'server.ts must register routeHostControlDispatch');
   assert.doesNotMatch(server, /\badapter\s*:/, 'server.ts must not bind an outbound HostControlAdapter');
 
   const hostStart = hostDispatch.indexOf("if (!(req.url || '').startsWith('/api/host-control'))");

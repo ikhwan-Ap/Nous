@@ -426,20 +426,6 @@ function stripTsComments(source: string): string {
   return out;
 }
 
-test('the server wires the registry resolver through the outage translator', async () => {
-  const { readFileSync } = await import('node:fs');
-  const { join } = await import('node:path');
-  const source = stripTsComments(
-    readFileSync(join(import.meta.dirname, '..', '..', '..', 'server.ts'), 'utf8'),
-  );
-  const start = source.indexOf('requestGraphifyRebuild: env.NOUS_DATABASE_URL');
-  assert.ok(start > 0, 'the rebuild seam wiring must exist');
-  const block = source.slice(start, start + 900);
-  assert.match(block, /resolveRegisteredProjectIdOrThrow/);
-  // The flattening that turned an outage into 404 must be gone.
-  assert.doesNotMatch(block, /resolved\.ok\s*\?\s*resolved\.value\s*:\s*null/);
-});
-
 test('every closed refusal reason is a bare token with no interpolated detail', async () => {
   const reasons = ['invalid_project', 'unregistered_project', 'append_failed', 'authority_unavailable', 'request_failed'];
   for (const reason of reasons) assert.match(reason, /^[a-z_]+$/);

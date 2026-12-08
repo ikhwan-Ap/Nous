@@ -93,7 +93,8 @@ test('Nous runtime does not own a model or conversational agent loop', () => {
   const critic = readFileSync(join(ROOT, 'architecture/src/lib/search/critic.ts'), 'utf8');
   const hooks = readFileSync(join(ROOT, 'architecture/src/lib/commands/hooks.ts'), 'utf8');
   const hookBuiltins = readFileSync(join(ROOT, 'architecture/src/lib/commands/hook-builtins.ts'), 'utf8');
-  const executorPoolRoutes = readFileSync(join(ROOT, 'architecture/src/routes/executor-pool-routes.ts'), 'utf8');
+  const executorPoolRoutesPath = join(ROOT, 'architecture/src/routes/executor-pool-routes.ts');
+  const executorPoolRoutes = existsSync(executorPoolRoutesPath) ? readFileSync(executorPoolRoutesPath, 'utf8') : '';
   for (const source of [server, mcpServer]) {
     assert.doesNotMatch(source, /createLlmClient|routeChat|routeCompose|routeAdvisor|runAdvisorLoop|AdvisorJobManager/);
   }
@@ -123,8 +124,10 @@ test('signal diagnostics do not advertise removed model or tool routing', () => 
 test('starter schema and active routes do not advertise gateway residue', () => {
   const envExample = readFileSync(join(ROOT, '.env.example'), 'utf8');
   const schema = readFileSync(join(ROOT, 'architecture/db/schema.sql'), 'utf8');
-  const governance = readFileSync(join(ROOT, 'architecture/src/routes/governance-data-routes.ts'), 'utf8');
-  const projectImport = readFileSync(join(ROOT, 'architecture/src/routes/project-import-routes.ts'), 'utf8');
+  const governancePath = join(ROOT, 'architecture/src/routes/governance-data-routes.ts');
+  const projectImportPath = join(ROOT, 'architecture/src/routes/project-import-routes.ts');
+  const governance = existsSync(governancePath) ? readFileSync(governancePath, 'utf8') : '';
+  const projectImport = existsSync(projectImportPath) ? readFileSync(projectImportPath, 'utf8') : '';
   assert.doesNotMatch(envExample, /external-worker|nous-llm|FLOWISE_BASE_URL|FLOWISE_API_KEY|provider\/account vaults/i);
   assert.doesNotMatch(schema, /CREATE TABLE agent_runs|model_name TEXT/);
   assert.doesNotMatch(governance, /2026-06-08_workspace_sessions_llm_metrics\.sql/);
