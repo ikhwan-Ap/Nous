@@ -737,9 +737,13 @@ mod tests {
 
     #[test]
     fn wire_fixtures_are_valid_jsonl_and_secret_free() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/lib/__fixtures__/acp-wire");
-        for file in ["agy-init-new.jsonl", "cursor-init-new.jsonl", "grok-init-new.jsonl"] {
-            let path = dir.join(file);
+        let integrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/integrations");
+        for (integration, file) in [
+            ("antigravity", "agy-init-new.jsonl"),
+            ("cursor", "cursor-init-new.jsonl"),
+            ("grok", "grok-init-new.jsonl"),
+        ] {
+            let path = integrations.join(integration).join("__fixtures__").join(file);
             let raw = std::fs::read_to_string(&path).expect("read wire fixture");
             assert!(!raw.trim().is_empty(), "{file} must not be empty");
             assert!(!raw.contains('@'), "{file} must not contain email or @");

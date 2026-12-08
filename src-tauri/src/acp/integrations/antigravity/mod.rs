@@ -499,7 +499,7 @@ mod tests {
 
     fn agy_fixture_session_result() -> Value {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../src/lib/__fixtures__/acp-wire/agy-init-new.jsonl");
+            .join("../src/integrations/antigravity/__fixtures__/agy-init-new.jsonl");
         let raw = std::fs::read_to_string(path).expect("agy wire fixture");
         let line = raw
             .lines()

@@ -12,7 +12,7 @@ const PK_NODE = /^(?:tsconfig[^/]*\.json|vite\.config\.ts|postcss\.config\.js|in
 const PK_RUST = /^src-tauri\/src\/(?:acp\/(?:(?:mod|child_transport|session_lifecycle|catalog_and_options|permission_broker|update_stream|types|protocol|permissions|resume|continue_thread|turn_watchdog|turn_settlement|session_recovery|context_bridge|fallback|provider_env|thread_index)\.rs|(?:integrations|commands)\/mod\.rs|tests\/(?:mod|fixtures)\.rs)|(?:settings_store(?:\.rs|\/.+\.rs)|(?:bridge|endpoint|api_read|keychain)\.rs))$/;
 const DOCS_RE = /^(?:.*\.(?:md|mdx)|NOTICE|LICENSE)$/;
 const RUST_EXTRA = { 'acp/handoff_capsule': [['acp::tests::handoff_capsule'], ['acp_us05b']], 'acp/integrations/claude/mod': [['acp::integrations::claude::tests'], ['acp_claude_us25']],
-  'acp/integrations/grok/mod': [['acp::integrations::grok::tests'], []], 'acp/integrations/antigravity/mod': [[], ['acp_us05b']],
+  'acp/integrations/grok/mod': [['acp::integrations::grok::tests'], []], 'acp/integrations/grok/xai_ext': [['acp::integrations::grok::tests'], []], 'acp/integrations/antigravity/mod': [[], ['acp_us05b']],
   'acp/commands/settings': [['acp::tests::settings_and_secrets'], []], 'acp/commands/options': [['acp::tests::options_and_context'], []], 'acp/commands/permissions': [['acp::tests::permissions'], []] };
 let baseRef = null, filesCsv = null, dryRun = false;
 for (let i = 2; i < process.argv.length; i++) {
@@ -48,7 +48,7 @@ function affectedTests(seeds) {
     const seen = new Set([seed]), q = [seed], found = new Set();
     while (q.length) { const cur = q.shift(); if (TEST_RE.test(cur)) found.add(cur); for (const n of rev.get(cur) ?? []) if (!seen.has(n)) { seen.add(n); q.push(n); } }
     for (const s of seen) {
-      if (/^src\/(?:components\/(?:workspace\/Agent|settings\/)|pages\/WorkPage\.tsx$)/.test(s)) found.add('src/lib/acp-desk.browser.test.ts');
+      if (CODE_RE.test(s) && /^src\/(?:components\/(?:workspace\/Agent|settings\/)|integrations\/|pages\/WorkPage\.tsx$)/.test(s)) found.add('src/lib/acp-desk.browser.test.ts');
       if (s.startsWith('src/components/layout/')) found.add('src/lib/shell-runtime.browser.test.ts');
     }
     if (!found.size) {

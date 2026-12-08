@@ -96,7 +96,7 @@ fn pick_cheapest_cursor_model(advertised: &[String]) -> Option<String> {
 
 fn fixture_session_result() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../src/lib/__fixtures__/acp-wire/cursor-init-new.jsonl");
+        .join("../src/integrations/cursor/__fixtures__/cursor-init-new.jsonl");
     let raw = fs::read_to_string(path).expect("cursor wire fixture");
     let line = raw
         .lines()

@@ -18,7 +18,6 @@ import {
   validateSelectedModelId,
 } from '@/lib/settings-logic';
 import {
-  CLAUDE_LOGIN_NOTE,
   HELD_FALLBACK_HARNESSES,
   K2_SETTINGS_ADAPTER_KINDS,
   OQ5_OWNER_SKIPPED_STATUS,
@@ -32,16 +31,19 @@ import {
   type ProviderStatusDto,
   type SettingProvenanceLayer,
 } from '@/lib/settings-types';
+import { HARNESS_INTEGRATIONS } from '@/integrations/index';
+import { AgyModelPolicyNote, AgySettingsFields } from '@/integrations/antigravity/AgySettingsFields';
+import { ClaudeSettingsFields } from '@/integrations/claude/ClaudeSettingsFields';
 
 const MASKED_SECRET_STYLE = {
   WebkitTextSecurity: 'disc',
 } as React.CSSProperties;
 
 const DEFAULT_ENV_HINT: Readonly<Record<ProviderId, string>> = Object.freeze({
-  'cursor-agent': 'CURSOR_API_KEY',
-  agy: 'GEMINI_API_KEY',
-  'claude-code': 'ANTHROPIC_API_KEY',
-  'grok-build': 'XAI_API_KEY',
+  'cursor-agent': HARNESS_INTEGRATIONS['cursor-agent'].defaultEnvVar,
+  agy: HARNESS_INTEGRATIONS.agy.defaultEnvVar,
+  'claude-code': HARNESS_INTEGRATIONS['claude-code'].defaultEnvVar,
+  'grok-build': HARNESS_INTEGRATIONS['grok-build'].defaultEnvVar,
   jev: 'NOUS_K2_JEV_TOKEN',
 });
 
@@ -366,38 +368,16 @@ function ProviderCard({
       ) : null}
 
       {isClaude ? (
-        <div
-          role="note"
-          data-claude-login-note="true"
-          className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] leading-relaxed text-foreground"
-        >
-          {CLAUDE_LOGIN_NOTE}
-        </div>
-      ) : null}
-
-      {isClaude ? (
-        <div className="flex items-start justify-between gap-3 rounded border border-border/80 bg-background/60 px-2.5 py-2 text-[11px]">
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <label htmlFor="claude-api-key-only" className="font-medium text-foreground">
-                API key only
-              </label>
-              <ProvenancePill layer={provenanceFor(effective, 'providers.claude-code.claudeApiKeyOnly')} />
-            </div>
-            <p className="text-[10px] text-muted-foreground">
-              Passes <span className="font-mono">--hide-claude-auth</span> to block Claude.ai subscription logins and injects your configured Claude API key (or passes through Bedrock / Vertex env vars).
-            </p>
-          </div>
-          <Switch
-            id="claude-api-key-only"
-            aria-label="API key only"
-            checked={Boolean(settings.claudeApiKeyOnly)}
-            disabled={saving}
-            onCheckedChange={(checked) => {
-              void onUpdateProvider('claude-code', { claudeApiKeyOnly: checked });
-            }}
-          />
-        </div>
+        <ClaudeSettingsFields
+          claudeApiKeyOnly={Boolean(settings.claudeApiKeyOnly)}
+          provenanceBadge={
+            <ProvenancePill layer={provenanceFor(effective, 'providers.claude-code.claudeApiKeyOnly')} />
+          }
+          saving={saving}
+          onToggleApiKeyOnly={(checked) => {
+            void onUpdateProvider('claude-code', { claudeApiKeyOnly: checked });
+          }}
+        />
       ) : null}
 
       {!isJev && !isClaude ? (
@@ -650,11 +630,7 @@ function ProviderCard({
               {modelView.selectedBadge}
             </span>
           ) : null}
-          {isAgy ? (
-            <span className="text-[10px] text-muted-foreground">
-              Third-party claude-* models are never default or auto-fallback; explicit pick allowed (OQ-2).
-            </span>
-          ) : null}
+          {isAgy ? <AgyModelPolicyNote /> : null}
         </div>
       ) : null}
 
@@ -770,28 +746,16 @@ export function ProviderSettingsSection({
 
           <Separator />
 
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 space-y-0.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <label htmlFor="settings-hide-third-party-agy" className="font-medium text-foreground">
-                  Hide third-party models on Agy
-                </label>
-                <ProvenancePill layer={provenanceFor(effective, 'hideThirdPartyAgyModels')} />
-              </div>
-              <p className="text-[11px] text-muted-foreground">
-                Off by default (OQ-2): claude-* models remain visible with a &quot;third-party via agy&quot; badge, are never default or auto-fallback, and can still be picked explicitly.
-              </p>
-            </div>
-            <Switch
-              id="settings-hide-third-party-agy"
-              aria-label="Hide third-party models on Agy"
-              checked={effective.hideThirdPartyAgyModels}
-              disabled={saving}
-              onCheckedChange={(checked) => {
-                void onUpdateTopLevel({ hideThirdPartyAgyModels: checked });
-              }}
-            />
-          </div>
+          <AgySettingsFields
+            hideThirdPartyAgyModels={effective.hideThirdPartyAgyModels}
+            provenanceBadge={
+              <ProvenancePill layer={provenanceFor(effective, 'hideThirdPartyAgyModels')} />
+            }
+            saving={saving}
+            onToggleHideThirdPartyAgyModels={(checked) => {
+              void onUpdateTopLevel({ hideThirdPartyAgyModels: checked });
+            }}
+          />
         </div>
       </div>
 

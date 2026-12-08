@@ -69,6 +69,21 @@ describe('scripts/affected-gate.mjs (--dry-run)', () => {
       'npm run security:audit',
       'git diff --check',
     ]);
+
+    for (const integrationFile of [
+      'src/integrations/antigravity/AgySettingsFields.tsx',
+      'src/integrations/claude/ClaudeLoginNotice.tsx',
+    ]) {
+      const intRes = runDry(['--files', integrationFile, '--dry-run']);
+      assert.equal(intRes.status, 0, `${integrationFile} should exit 0`);
+      assert.equal(intRes.lines[0], '[gate] mode=FK files=1', `${integrationFile} should run FK mode`);
+      assert.ok(intRes.lines.includes('npm run typecheck'), `${integrationFile} must run typecheck`);
+      assert.ok(intRes.lines.includes('npm run build'), `${integrationFile} must run build`);
+      const intTestLine = intRes.lines.find((l) => l.startsWith('node --import tsx --test '));
+      assert.ok(intTestLine, `${integrationFile} must select targeted tests`);
+      assert.match(intTestLine, /src\/lib\/acp-desk\.browser\.test\.ts/);
+      assert.match(intTestLine, /src\/pages\/WorkPage\.acp\.test\.ts/);
+    }
   });
 
   test('case 3: architecture leaf runs typecheck + reverse-imported tests + floor with no build or cargo', () => {
@@ -236,7 +251,7 @@ describe('scripts/affected-gate.mjs (--dry-run)', () => {
   });
 
   test('I2: zero-match Node seeds, acceptance-only production modules without DB URL, and 0-test Rust modules widen', () => {
-    const fixtureRes = runDry(['--files', 'src/lib/__fixtures__/acp-wire/agy-init-new.jsonl', '--dry-run']);
+    const fixtureRes = runDry(['--files', 'src/integrations/antigravity/__fixtures__/agy-init-new.jsonl', '--dry-run']);
     assert.equal(fixtureRes.status, 0);
     assert.equal(fixtureRes.lines[0], '[gate] mode=PK-Node files=1');
 
@@ -305,6 +320,13 @@ describe('scripts/affected-gate.mjs (--dry-run)', () => {
     assert.ok(
       claudeRes.lines.includes('cargo test --manifest-path src-tauri/Cargo.toml --test acp_claude_us25'),
     );
+
+    const grokXaiRes = runDry(['--files', 'src-tauri/src/acp/integrations/grok/xai_ext.rs', '--dry-run']);
+    assert.equal(grokXaiRes.status, 0);
+    assert.equal(grokXaiRes.lines[0], '[gate] mode=FK files=1');
+    const grokLibLine = grokXaiRes.lines.find((l) => l.includes('cargo test') && l.includes('--lib'));
+    assert.ok(grokLibLine, 'editing xai_ext.rs must run targeted Rust lib tests');
+    assert.match(grokLibLine, /acp::integrations::grok::tests/);
 
     const removedDiscoveryRes = runDry(['--files', 'src-tauri/src/discovery.rs', '--dry-run']);
     assert.equal(removedDiscoveryRes.status, 0);
