@@ -33,7 +33,27 @@ updates:
       - dependency-name: "@sentropic/graphify"
         update-types: ["version-update:semver-major"]
 
-  # GitHub Actions workflow pins (currently none, but future-proofs the seam)
+  # Rust/Tauri local host crate
+  - package-ecosystem: "cargo"
+    directory: "/src-tauri"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Asia/Jakarta"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "supply-chain"
+      - "rust"
+    commit-message:
+      prefix: "chore(deps)"
+    ignore:
+      # Keep Rust Tauri crates aligned with @tauri-apps/api across major bumps.
+      - dependency-name: "tauri*"
+        update-types: ["version-update:semver-major"]
+
+  # GitHub Actions workflow pins
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
