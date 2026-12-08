@@ -61,7 +61,12 @@ test('readJson accepts application/json with parameters', async () => {
 test('server does not retain a divergent JSON parser', async () => {
   const { readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const source = readFileSync(join(import.meta.dirname, '..', '..', '..', 'server.ts'), 'utf8');
+  const serverRoot = join(import.meta.dirname, '..', '..', '..');
+  const source = [
+    readFileSync(join(serverRoot, 'server.ts'), 'utf8'),
+    readFileSync(join(serverRoot, 'lib', 'server', 'http-app.ts'), 'utf8'),
+    readFileSync(join(serverRoot, 'lib', 'server', 'route-handlers.ts'), 'utf8'),
+  ].join('\n');
   assert.doesNotMatch(source, /async function readJson\(/);
   assert.doesNotMatch(source, /contentType\.includes\(['"]application\/json['"]\)/);
 });

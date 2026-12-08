@@ -1,36 +1,20 @@
 import 'dotenv/config';
-import { createServer, type IncomingMessage } from 'http';
 import { existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { parseServerEnv, parseRateLimit, type ServerEnv, DEFAULTS } from './lib/core/runtime-config.js';
 import { isKnownProject } from './lib/core/domain.js';
 import { runtimeStateSummary } from './lib/core/runtime-state.js';
-import { isAuthorized as checkAuth } from './lib/security/auth.js';
 import { redactSecrets } from './lib/security/redaction.js';
-import { corsHeaders } from './lib/http/cors.js';
-import { HttpError } from './lib/http/errors.js';
-import { createServerRateLimiters } from './lib/http/rate-limit.js';
-import { routeBrowseDirs } from './routes/browse-dirs-routes.js';
-import { routeEvents } from './routes/events-routes.js';
-import { routeLifecycle } from './routes/lifecycle-routes.js';
-import { routeHostControlDispatch } from './routes/host-control-dispatch.js';
-import { attachHostEndpoint, isNativeAcpActivityPath, isNativeAdmissionPath, isNativeSessionPath, isNativeSessionStartPath } from './lib/integrations/host-endpoint-startup.js';
+import { attachHostEndpoint } from './lib/integrations/host-endpoint-startup.js';
 import { createStartReadiness } from './lib/integrations/native-start-readiness.js';
 import { createPostgresCompiledContextCache } from './lib/context/compiled-context-cache.js';
-import { readLifecycleOverview } from './lib/lifecycle/overview.js';
-import { readLifecycleDecisions } from './lib/lifecycle/decision-ledger-read.js';
-import { readRecentWork } from './lib/lifecycle/recent-work.js';
 import { ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger } from './lib/events/index.js';
+import { createNousHttpServer } from './lib/server/http-app.js';
 import { createSessionProjectBindingStore } from './lib/server/session-project-binding.js';
 import { createServerSessionResolver } from './lib/server/session-resolution.js';
 import { createPostTurnProjection } from './lib/server/post-turn-projection.js';
-import {
-  createGovernanceHandler,
-  createNativeSessionHandler,
-  type RouteDispatchContext,
-  type RouteHandler,
-} from './lib/server/route-handlers.js';
+import { buildServerRouteHandlers } from './lib/server/route-handlers.js';
 
 const env: ServerEnv = parseServerEnv(process.env);
 const taskContextCache = createPostgresCompiledContextCache({ databaseUrl: env.NOUS_DATABASE_URL });
@@ -88,131 +72,30 @@ const API_TOKEN = env.NOUS_V2_API_TOKEN.trim();
 const RATE_LIMIT = parseRateLimit(env.NOUS_V2_RATE_LIMIT_PER_MINUTE, Number(DEFAULTS.V2_RATE_LIMIT_PER_MINUTE));
 const MUTATION_RATE_LIMIT = parseRateLimit(process.env.NOUS_V2_MUTATION_RATE_LIMIT_PER_MINUTE, 20);
 
-function authorized(req: IncomingMessage): boolean {
-  const header = req.headers['authorization'];
-  const authValue = Array.isArray(header) ? header[0] : (typeof header === 'string' ? header : null);
-  return checkAuth(authValue, API_TOKEN);
-}
-
-const { rateLimited, dispose: disposeRateLimiters } = createServerRateLimiters({
-  rateLimit: RATE_LIMIT,
-  mutationRateLimit: MUTATION_RATE_LIMIT,
-  trustProxy: TRUST_PROXY,
-});
-
-function requiresProtection(method: string | undefined, url: string): boolean {
-  // Exact GET /api/health (no query string, no extra slashes) is the sole
-  // unauthenticated exception, matching routeGovernance's exact path check.
-  if (method === 'GET' && url === '/api/health') return false;
-  const rawPathname = url.split('?', 1)[0];
-  const pathname = rawPathname.replace(/\/+/g, '/');
-  if (pathname === '/api' || pathname.startsWith('/api/')) return true;
-  return pathname.split('/').filter(Boolean)[0] === 'api';
-}
-
-const server = createServer((req, res) => {
-  void (async () => {
-    if (!req.url) { res.writeHead(400).end('no url'); return; }
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, corsHeaders(req, ALLOWED_ORIGINS));
-      res.end();
-      return;
-    }
-    let nativeAuthorized = false;
-    if (requiresProtection(req.method, req.url)) {
-      // The desktop holds the native handoff credential and nothing else: its
-      // packaged origin has no Vite proxy, so it never sees NOUS_V2_API_TOKEN.
-      // A renderer `fetch` always sends an Origin; the Rust host's loopback
-      // request does not, so an absent Origin is what distinguishes the trusted
-      // local host from the webview it owns. The allow-list and method live in
-      // the endpoint module, not here.
-      nativeAuthorized = req.headers.origin === undefined
-        && nativeEndpoint.authorized(req.url, req.headers.authorization, req.method);
-      const requestAuthorized = (isNativeAdmissionPath(req.url) || isNativeSessionPath(req.url)
-        || isNativeSessionStartPath(req.url) || isNativeAcpActivityPath(req.url))
-        // Admission, desktop bootstrap and interactive-session creation are
-        // native-only: an API token is neither an execution grant nor authority
-        // to initialize native scope.
-        ? nativeAuthorized
-        // Everything else keeps API-token auth — the website preview depends on
-        // it — and additionally accepts the native credential for its reads.
-        : authorized(req) || nativeAuthorized;
-      if (!requestAuthorized) {
-        res.writeHead(401, corsHeaders(req, ALLOWED_ORIGINS, { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer realm="nous-v2"' }));
-        res.end(JSON.stringify({ error: { message: 'unauthorized', type: 'invalid_request_error' } }));
-        return;
-      }
-      if (rateLimited(req)) {
-        res.writeHead(429, corsHeaders(req, ALLOWED_ORIGINS, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
-        res.end(JSON.stringify({ error: { message: 'rate limit exceeded', type: 'rate_limit_error' } }));
-        return;
-      }
-    }
-    // Resolved once per request and passed down; every route below is scoped to
-    // the requesting session, never to a value another session left behind.
-    const requestSession = await requestSessionScope(req);
-    const requestProject = requestSession.projectSlug;
-    const routeCtx: RouteDispatchContext = { requestSession, requestProject, nativeAuthorized };
-    for (const handle of routeHandlers) {
-      if (await handle(req, res, routeCtx)) return;
-    }
-    res.writeHead(404, { 'Content-Type': 'text/plain' });
-    res.end('not found');
-  })().catch((err) => {
-    const known = err instanceof HttpError;
-    if (process.env.NOUS_DEBUG) console.error('Nous HTTP handler failed', err);
-    if (!res.headersSent) {
-      res.writeHead(known ? err.status : 500, corsHeaders(req, ALLOWED_ORIGINS, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(known
-        ? { error: { code: 'HTTP_ERROR', message: err.message } }
-        : { error: { code: 'INTERNAL', message: 'internal error' } }));
-    } else {
-      res.destroy(err instanceof Error ? err : new Error('internal error'));
-    }
-  });
-});
-
-const routeFactoryDeps = {
+const routeHandlers = buildServerRouteHandlers({
   env,
   configuredProjectSlug,
   allowedOrigins: ALLOWED_ORIGINS,
   maxBodyBytes: MAX_BODY_BYTES,
   sessionBindings,
   resolveSession,
-};
+  taskContextCache,
+  startReadiness,
+  postTurnProjection,
+});
 
-const routeHandlers: readonly RouteHandler[] = [
-  createNativeSessionHandler(routeFactoryDeps),
-  createGovernanceHandler(routeFactoryDeps),
-  (req, res, { requestProject }) => routeEvents(req, res, {
-    allowedOrigins: ALLOWED_ORIGINS,
-    activeProjectSlug: requestProject,
-  }),
-  (req, res, { requestSession, requestProject, nativeAuthorized }) => routeLifecycle(req, res, {
-    allowedOrigins: ALLOWED_ORIGINS,
-    activeProjectSlug: requestProject,
-    requestSession,
-    nativeAuthorized,
-    isKnownProject,
-    readOverview: (input) => readLifecycleOverview(input, { databaseUrl: env.NOUS_DATABASE_URL }),
-    readRecentWork: (input) => readRecentWork(input, { databaseUrl: env.NOUS_DATABASE_URL }),
-    readDecisions: (input) => readLifecycleDecisions(input, { databaseUrl: env.NOUS_DATABASE_URL }),
-  }),
-  (req, res, { requestSession, requestProject }) => routeHostControlDispatch(req, res, {
-    env,
-    allowedOrigins: ALLOWED_ORIGINS,
-    maxBodyBytes: MAX_BODY_BYTES,
-    requestSession,
-    requestProject,
-    taskContextCache,
-    startReadiness,
-    postTurnProjection,
-  }),
-  (req, res) => routeBrowseDirs(req, res, {
-    allowedOrigins: ALLOWED_ORIGINS,
-    nousRoot: env.NOUS_ROOT,
-  }),
-];
+const { server, disposeRateLimiters } = createNousHttpServer({
+  allowedOrigins: ALLOWED_ORIGINS,
+  apiToken: API_TOKEN,
+  rateLimit: RATE_LIMIT,
+  mutationRateLimit: MUTATION_RATE_LIMIT,
+  trustProxy: TRUST_PROXY,
+  requestSessionScope,
+  routeHandlers,
+  nativeEndpoint: {
+    authorized: (path, header, method) => nativeEndpoint.authorized(path, header, method),
+  },
+});
 
 const nativeEndpoint = attachHostEndpoint(server);
 const port = Number(env.NOUS_V2_PORT) || Number(DEFAULTS.V2_PORT);

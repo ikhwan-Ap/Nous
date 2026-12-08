@@ -13,6 +13,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const serverSource = readFileSync(join(import.meta.dirname, '..', '..', 'server.ts'), 'utf8');
+const httpAppSource = readFileSync(
+  join(import.meta.dirname, '..', '..', 'lib', 'server', 'http-app.ts'),
+  'utf8',
+);
 const routeHandlersSource = readFileSync(
   join(import.meta.dirname, '..', '..', 'lib', 'server', 'route-handlers.ts'),
   'utf8',
@@ -25,6 +29,7 @@ const governanceSource = readFileSync(join(import.meta.dirname, '..', 'governanc
 
 const SERVER_WIRING_MODULES = [
   ['server.ts', serverSource],
+  ['lib/server/http-app.ts', httpAppSource],
   ['lib/server/route-handlers.ts', routeHandlersSource],
   ['lib/server/session-resolution.ts', sessionResolutionSource],
 ] as const;
@@ -57,10 +62,11 @@ test('wiring: no handler assigns to a shared active-project variable', () => {
 test('wiring: route contexts receive a per-request scope, not a captured global', () => {
   // Every `activeProjectSlug:` passed into a route context must be fed by the
   // per-request resolution, never a bare captured identifier.
-  const serverFields = [...serverSource.matchAll(/activeProjectSlug:\s*([^,\n]+)/g)].map((m) => m[1].trim());
+  const serverFields = [...[serverSource, httpAppSource, routeHandlersSource].join('\n').matchAll(/activeProjectSlug:\s*([^,\n]+)/g)].map((m) => m[1].trim());
   assert.ok(serverFields.length > 0, 'server.ts route contexts still take an active project');
   for (const [label, source] of [
     ['server.ts', serverSource],
+    ['lib/server/http-app.ts', httpAppSource],
     ['lib/server/route-handlers.ts', routeHandlersSource],
   ] as const) {
     const contextFields = [...source.matchAll(/activeProjectSlug:\s*([^,\n]+)/g)].map((m) => m[1].trim());
@@ -72,7 +78,7 @@ test('wiring: route contexts receive a per-request scope, not a captured global'
 
 test('wiring: the server resolves a session scope before dispatching routes', () => {
   assert.match(
-    serverSource,
+    [serverSource, httpAppSource].join('\n'),
     /requestSessionScope|sessionBindings/,
     'the server must resolve a session-bound project for each request',
   );

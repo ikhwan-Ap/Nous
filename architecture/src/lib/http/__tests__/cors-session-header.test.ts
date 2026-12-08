@@ -97,12 +97,17 @@ describe('the server preflight path uses the single common CORS helper', () => {
   test('server.ts imports corsHeaders from ./lib/http/cors.js with no duplicate implementation', async () => {
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');
-    const source = readFileSync(join(import.meta.dirname, '..', '..', '..', 'server.ts'), 'utf8');
+    const serverRoot = join(import.meta.dirname, '..', '..', '..');
+    const source = [
+      readFileSync(join(serverRoot, 'server.ts'), 'utf8'),
+      readFileSync(join(serverRoot, 'lib', 'server', 'http-app.ts'), 'utf8'),
+      readFileSync(join(serverRoot, 'lib', 'server', 'route-handlers.ts'), 'utf8'),
+    ].join('\n');
 
     assert.match(
       source,
-      /import\s*\{[^}]*\bcorsHeaders\b[^}]*\}\s*from\s*'\.\/lib\/http\/cors\.js';/,
-      'server.ts must import corsHeaders from the single CORS module',
+      /import\s*\{[^}]*\bcorsHeaders\b[^}]*\}\s*from\s*'\.\.\/http\/cors\.js';/,
+      'server HTTP pipeline must import corsHeaders from the single CORS module',
     );
     assert.doesNotMatch(source, /\bfunction resolveOrigin\s*\(/, 'server.ts must not keep a duplicate resolveOrigin');
     assert.doesNotMatch(source, /\bfunction corsHeaders\s*\(/, 'server.ts must not keep a duplicate corsHeaders');
@@ -114,7 +119,12 @@ describe('the server preflight path uses the single common CORS helper', () => {
   test('server.ts passes ALLOWED_ORIGINS into corsHeaders for preflight and error replies', async () => {
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');
-    const source = readFileSync(join(import.meta.dirname, '..', '..', '..', 'server.ts'), 'utf8');
+    const serverRoot = join(import.meta.dirname, '..', '..', '..');
+    const source = [
+      readFileSync(join(serverRoot, 'server.ts'), 'utf8'),
+      readFileSync(join(serverRoot, 'lib', 'server', 'http-app.ts'), 'utf8'),
+      readFileSync(join(serverRoot, 'lib', 'server', 'route-handlers.ts'), 'utf8'),
+    ].join('\n');
 
     assert.match(source, /res\.writeHead\(204,\s*corsHeaders\(req,\s*ALLOWED_ORIGINS\)\)/);
     assert.match(source, /res\.writeHead\(401,\s*corsHeaders\(req,\s*ALLOWED_ORIGINS,/);

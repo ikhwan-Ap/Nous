@@ -312,14 +312,18 @@ describe('FixedWindowLimiter bounded bucket behavior', () => {
   });
 
   test('server.ts uses bounded FixedWindowLimiter and calls .unref() on the 60s cleanup interval', () => {
-    const serverSource = readFileSync(SERVER_ENTRY, 'utf8');
+    const serverSource = [
+      readFileSync(SERVER_ENTRY, 'utf8'),
+      readFileSync(join(REPO_ROOT, 'architecture', 'src', 'lib', 'server', 'http-app.ts'), 'utf8'),
+      readFileSync(join(REPO_ROOT, 'architecture', 'src', 'lib', 'server', 'route-handlers.ts'), 'utf8'),
+    ].join('\n');
     const rateLimitSource = readFileSync(
       join(REPO_ROOT, 'architecture', 'src', 'lib', 'http', 'rate-limit.ts'),
       'utf8',
     );
     assert.match(
       serverSource,
-      /import\s*\{[^}]*\bcreateServerRateLimiters\b[^}]*\}\s*from\s*'\.\/lib\/http\/rate-limit\.js';/,
+      /import\s*\{[^}]*\bcreateServerRateLimiters\b[^}]*\}\s*from\s*'\.\.\/http\/rate-limit\.js';/,
     );
     const limiterCallMatch = serverSource.match(/createServerRateLimiters\(\{[^}]*\}\)/);
     assert.ok(limiterCallMatch, 'server.ts must call createServerRateLimiters({...})');

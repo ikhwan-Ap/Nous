@@ -12,11 +12,15 @@ import { join } from 'node:path';
  * which host-control-routes.test.ts covers directly.
  */
 const ROOT = process.cwd();
-const SERVER = readFileSync(join(ROOT, 'architecture/src/server.ts'), 'utf8');
+const SERVER = [
+  readFileSync(join(ROOT, 'architecture/src/server.ts'), 'utf8'),
+  readFileSync(join(ROOT, 'architecture/src/lib/server/http-app.ts'), 'utf8'),
+  readFileSync(join(ROOT, 'architecture/src/lib/server/route-handlers.ts'), 'utf8'),
+].join('\n');
 const HOST_DISPATCH = readFileSync(join(ROOT, 'architecture/src/routes/host-control-dispatch.ts'), 'utf8');
 
 test('server registers the host-control route in the fan-in chain', () => {
-  assert.match(SERVER, /import \{ routeHostControlDispatch \} from '\.\/routes\/host-control-dispatch\.js';/);
+  assert.match(SERVER, /import \{ routeHostControlDispatch \} from '\.\.\/\.\.\/routes\/host-control-dispatch\.js';/);
   assert.match(SERVER, /routeHostControlDispatch\(req, res, \{/);
   assert.match(HOST_DISPATCH, /import \{ routeHostControl \} from '\.\/host-control-routes\.js';/);
   assert.match(HOST_DISPATCH, /await routeHostControl\(req, res, \{/);

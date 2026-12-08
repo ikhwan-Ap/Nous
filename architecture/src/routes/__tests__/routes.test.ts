@@ -13,7 +13,11 @@ import { createSessionProjectBindingStore } from '../../lib/server/session-proje
 const sourceRoot = join(import.meta.dirname, '..');
 
 test('server SSE route is behind default-deny /api auth and generic 500s stay bounded', () => {
-  const source = readFileSync(join(sourceRoot, '..', 'server.ts'), 'utf8');
+  const source = [
+    readFileSync(join(sourceRoot, '..', 'server.ts'), 'utf8'),
+    readFileSync(join(sourceRoot, '..', 'lib', 'server', 'http-app.ts'), 'utf8'),
+    readFileSync(join(sourceRoot, '..', 'lib', 'server', 'route-handlers.ts'), 'utf8'),
+  ].join('\n');
   assert.doesNotMatch(source, /\bPROTECTED_PREFIXES\b/);
   const fnBlock = source.match(/function requiresProtection\([\s\S]*?\n\}/)?.[0] ?? '';
   assert.ok(fnBlock, 'server.ts must define default-deny requiresProtection');
