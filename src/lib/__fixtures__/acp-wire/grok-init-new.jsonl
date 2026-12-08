@@ -1,0 +1,1 @@
+{"harness":"grok-build","command":["grok","agent","stdio"],"status":"unavailable","reason":"binary_not_installed","expectedAuthMethods":["xai.api_key","cached_token"]}

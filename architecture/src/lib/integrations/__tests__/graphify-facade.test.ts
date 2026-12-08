@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
+import { join } from 'path';
 import * as facade from '../graphify.js';
 
 /** The exact runtime export set callers import from graphify.js */
@@ -39,7 +40,7 @@ test('graphify facade exports exactly the pinned public surface', () => {
 });
 
 test('facade preserves view caps and refusal reason for an unknown project', () => {
-  const root = mkdtempSync(tmpdir());
+  const root = mkdtempSync(join(tmpdir(), 'graphify-facade-'));
   const result = facade.graphifyViewDto(root, 'definitely-not-a-registered-project');
   assert.equal(result.ok, false);
   if (result.ok) throw new Error('unreachable');
@@ -51,7 +52,7 @@ test('facade preserves view caps and refusal reason for an unknown project', () 
 });
 
 test('facade preserves MCP sentinel refusal and soft-fail shape', () => {
-  const root = mkdtempSync(tmpdir());
+  const root = mkdtempSync(join(tmpdir(), 'graphify-facade-'));
   // Refused identity: fixed sentinel, no path leaked, never PASS proof.
   const refused = facade.mcpGraphifyStatus(root, '../escape');
   assert.equal(refused.ok, true);
@@ -86,7 +87,7 @@ test('facade preserves MCP sentinel refusal and soft-fail shape', () => {
 });
 
 test('facade preserves evidence snippet gating and invalid-identity silence', () => {
-  const root = mkdtempSync(tmpdir());
+  const root = mkdtempSync(join(tmpdir(), 'graphify-facade-'));
   // Invalid slug returns empty string, never throws.
   assert.equal(facade.graphifyEvidenceSnippet(root, '../escape', 'show architecture flow'), '');
 });

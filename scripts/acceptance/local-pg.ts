@@ -69,7 +69,11 @@ export function pgBinDir(options: {
     'C:/Program Files/PostgreSQL/18/bin',
     'C:/Program Files/PostgreSQL/17/bin',
     'C:/Program Files/PostgreSQL/16/bin',
-    '/usr/lib/postgresql/16/bin',
+    // Debian/Ubuntu packages land in /usr/lib/postgresql/<major>/bin.
+    // Newest supported major wins. An explicit NOUS_PG_BIN never reaches this list.
+    ...(platform === 'linux'
+      ? ['18', '17', '16'].map((version) => `/usr/lib/postgresql/${version}/bin`)
+      : ['/usr/lib/postgresql/16/bin']),
     '/usr/local/bin',
   ];
   for (const dir of candidates) {
@@ -87,6 +91,26 @@ export function childStdio(bin: string, args: string[]): StdioOptions {
   return bin === 'pg_ctl' && args.includes('start')
     ? ['ignore', 'ignore', 'ignore']
     : 'pipe';
+}
+
+/** POSIX single quotes. pg_ctl hands `-o` to `/bin/sh -c`, which re-parses it. */
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Options passed through `pg_ctl -o` to postgres.
+ *
+ * TCP stays on 127.0.0.1:55433. On Unix, the socket stays inside the throwaway
+ * data directory: the packaged default socket directory is not writable by an
+ * unprivileged user, and postgres exits when it cannot create the lock file.
+ * `pg_ctl.exe` does not parse POSIX quotes, so Windows keeps the TCP options
+ * only. `stop` removes the data directory and any socket with it.
+ */
+export function pgCtlServerOptions(dataDir: string, platform: NodeJS.Platform = process.platform): string {
+  const tcp = `-p ${PORT} -c listen_addresses=${ACCEPTANCE_TARGET.host}`;
+  if (platform === 'win32') return tcp;
+  return `${tcp} -c unix_socket_directories=${shellSingleQuote(dataDir)}`;
 }
 
 function run(bin: string, args: string[], allowFail = false): string {
@@ -118,9 +142,10 @@ function start(): void {
   run('pg_ctl', [
     '-D', DATA_DIR,
     '-l', join(DATA_DIR, 'server.log'),
-    '-o', `-p ${PORT} -c listen_addresses=${ACCEPTANCE_TARGET.host}`,
+    '-o', pgCtlServerOptions(DATA_DIR),
     '-w', 'start',
   ]);
+  // TCP, not the unix socket. libpq would otherwise try the default socket dir.
   run('createdb', ['-h', ACCEPTANCE_TARGET.host, '-p', String(PORT), '-U', SUPERUSER, DB]);
   process.stdout.write(`started\n${ACCEPTANCE_URL_EXAMPLE}\n`);
 }

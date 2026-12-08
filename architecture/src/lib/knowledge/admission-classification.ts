@@ -54,6 +54,8 @@ import { normalizeLookupKey } from './canonical-identity.js';
 import {
   REVIEW_REQUEST_KINDS,
   REVIEW_REQUEST_REASONS,
+  checkCalibratedProbability,
+  type CalibratedProbability,
   type ProposalProvenance,
   type ProposalReviewRequest,
   type ValidatedSemanticProposal,
@@ -158,6 +160,20 @@ export type ProposedRelation = {
   confidence?: number;
 };
 
+/** Bounded below, triage abstains to Band 1 review. */
+export const CALIBRATED_BAND_1_MAX_PROBABILITY = 0.5 as const;
+export const CALIBRATED_BAND_2_MAX_PROBABILITY = 0.85 as const;
+export const CALIBRATED_MIN_TOP2_MARGIN = 0.15 as const;
+
+export type AdmissionCalibrationContext = {
+  passed: boolean;
+  calibratedTriageEnabled?: boolean;
+  reason?: string;
+  calibrationProfileId?: string;
+};
+
+export type KnowledgeAdmissionDecisionTier = 'A' | 'B' | 'C';
+
 export type KnowledgeAdmissionInput = {
   candidate: ValidatedSemanticProposal;
   /**
@@ -169,6 +185,10 @@ export type KnowledgeAdmissionInput = {
   scope: AdmissionScope;
   neighborhood: readonly NeighborhoodRecord[];
   proposedRelation?: ProposedRelation;
+  /** Optional statistical calibration gate summary; default-off unless passed + enabled. */
+  calibration?: AdmissionCalibrationContext;
+  /** Optional explicit decision tier fence; Tier C remains strictly human-gated. */
+  decisionTier?: KnowledgeAdmissionDecisionTier;
 };
 
 export type KnowledgeAdmissionClassification = {
@@ -201,7 +221,8 @@ export type KnowledgeAdmissionClassification = {
   authorityGranted: false;
 };
 
-const INPUT_KEYS = new Set(['candidate', 'capsule', 'scope', 'neighborhood', 'proposedRelation']);
+const INPUT_KEYS = new Set(['candidate', 'capsule', 'scope', 'neighborhood', 'proposedRelation', 'calibration', 'decisionTier']);
+const CALIBRATION_KEYS = new Set(['passed', 'calibratedTriageEnabled', 'reason', 'calibrationProfileId']);
 const SCOPE_KEYS = new Set(['contextId', 'stableIdentity', 'localKey']);
 const RECORD_KEYS = new Set(['knowledgeId', 'projectId', 'contextId', 'knowledgeKind', 'stableIdentity', 'localKey', 'aliases']);
 const RELATION_KEYS = new Set(['relation', 'targets', 'confidence']);
@@ -451,6 +472,7 @@ type CandidateSnapshot = {
   proposalId: string;
   knowledgeKind: KnowledgeKind;
   reviewRequest?: ProposalReviewRequest;
+  calibratedProbability?: CalibratedProbability;
   provenance: ProposalProvenance;
 };
 
@@ -467,6 +489,7 @@ function checkCandidate(candidate: unknown, errors: KnowledgeError[]): Candidate
   const proposalId = candidate.proposalId;
   const knowledgeKind = candidate.knowledgeKind;
   const rawReviewRequest = candidate.reviewRequest;
+  const rawCalibratedProbability = candidate.calibratedProbability;
   const rawProvenance = candidate.provenance;
 
   if (state !== 'candidate') {
@@ -506,12 +529,23 @@ function checkCandidate(candidate: unknown, errors: KnowledgeError[]): Candidate
     reviewRequest = { kind, reason } as ProposalReviewRequest;
   }
 
-  // Detached snapshots: provenance and review request are rebuilt from primitive
-  // values, so later caller mutation cannot reach the emitted result.
+  const calErrorsBefore = errors.length;
+  const calibratedProbability = checkCalibratedProbability(
+    rawCalibratedProbability,
+    'candidate.calibratedProbability',
+    errors,
+  );
+  if (errors.length > calErrorsBefore) {
+    return null;
+  }
+
+  // Detached snapshots: provenance, review request, and calibrated probability
+  // are rebuilt from primitives so later caller mutation cannot affect output.
   return {
     proposalId,
     knowledgeKind: knowledgeKind as KnowledgeKind,
     ...(reviewRequest !== undefined ? { reviewRequest } : {}),
+    ...(calibratedProbability !== undefined ? { calibratedProbability } : {}),
     provenance,
   };
 }
@@ -752,6 +786,55 @@ function checkRelation(
  * remain proposals requiring review. Nothing here merges, publishes, or grants
  * authority, and no similarity or confidence value can change what was decided.
  */
+function checkCalibration(
+  value: unknown,
+  errors: KnowledgeError[],
+): AdmissionCalibrationContext | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainRecord(value)) {
+    errors.push(error('K3_CALIBRATION_INVALID', 'calibration', 'calibration must be a plain object'));
+    return undefined;
+  }
+  unknownKeys(value, CALIBRATION_KEYS, 'calibration', errors);
+  const rawPassed = value.passed;
+  const rawEnabled = value.calibratedTriageEnabled;
+  const rawReason = value.reason;
+  const rawProfileId = value.calibrationProfileId;
+
+  if (typeof rawPassed !== 'boolean') {
+    errors.push(error('K3_CALIBRATION_INVALID', 'calibration.passed', 'calibration.passed must be a boolean'));
+  }
+  if (rawEnabled !== undefined && typeof rawEnabled !== 'boolean') {
+    errors.push(error('K3_CALIBRATION_INVALID', 'calibration.calibratedTriageEnabled', 'calibratedTriageEnabled must be a boolean'));
+  }
+  if (rawReason !== undefined && (typeof rawReason !== 'string' || !ID_RE.test(rawReason))) {
+    errors.push(error('K3_CALIBRATION_INVALID', 'calibration.reason', 'calibration reason must be a bounded identifier'));
+  }
+  if (rawProfileId !== undefined && (typeof rawProfileId !== 'string' || !ID_RE.test(rawProfileId))) {
+    errors.push(error('K3_CALIBRATION_INVALID', 'calibration.calibrationProfileId', 'calibrationProfileId must be a bounded identifier'));
+  }
+
+  return {
+    passed: rawPassed === true,
+    ...(rawEnabled !== undefined ? { calibratedTriageEnabled: rawEnabled as boolean } : {}),
+    ...(typeof rawReason === 'string' ? { reason: rawReason } : {}),
+    ...(typeof rawProfileId === 'string' ? { calibrationProfileId: rawProfileId } : {}),
+  };
+}
+
+function top2ProbabilityMargin(calibrated: CalibratedProbability): number {
+  const dist = calibrated.classDistribution;
+  if (!dist) {
+    return Math.abs(2 * calibrated.pCalibrated - 1);
+  }
+  const probs = Object.values(dist)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+    .sort((a, b) => b - a);
+  if (probs.length === 0) return 0;
+  if (probs.length === 1) return probs[0]!;
+  return probs[0]! - probs[1]!;
+}
+
 export function classifyKnowledgeAdmission(
   input: KnowledgeAdmissionInput,
 ): KnowledgeResult<KnowledgeAdmissionClassification> {
@@ -769,9 +852,21 @@ export function classifyKnowledgeAdmission(
   const rawScope = input.scope;
   const rawNeighborhood = input.neighborhood;
   const rawProposedRelation = input.proposedRelation;
+  const rawCalibration = input.calibration;
+  const rawDecisionTier = input.decisionTier;
 
   const candidate = checkCandidate(rawCandidate, errors);
   if (!candidate) return fail(errors);
+
+  const calibration = checkCalibration(rawCalibration, errors);
+  let decisionTier: KnowledgeAdmissionDecisionTier | undefined;
+  if (rawDecisionTier !== undefined) {
+    if (rawDecisionTier !== 'A' && rawDecisionTier !== 'B' && rawDecisionTier !== 'C') {
+      errors.push(error('K3_TIER_INVALID', 'decisionTier', 'decisionTier must be A, B, or C'));
+    } else {
+      decisionTier = rawDecisionTier;
+    }
+  }
 
   const projectId = candidate.provenance.projectId;
   const kind = candidate.knowledgeKind;
@@ -856,7 +951,56 @@ export function classifyKnowledgeAdmission(
     classificationRequiresReview: boolean,
     targets: Iterable<string>,
   ): KnowledgeResult<KnowledgeAdmissionClassification> => {
-    const requiresReview = classificationRequiresReview || candidate.reviewRequest !== undefined;
+    let requiresReview = classificationRequiresReview || candidate.reviewRequest !== undefined;
+    let reviewPriority: ReviewPriority = classificationRequiresReview
+      && relation?.confidence !== undefined
+      && relation.confidence < CONFIDENCE_ELEVATED_REVIEW_BELOW
+      ? 'elevated'
+      : 'normal';
+    let reviewRequest = candidate.reviewRequest !== undefined
+      ? { ...candidate.reviewRequest }
+      : undefined;
+
+    const calibratedPathUsed = candidate.calibratedProbability !== undefined || calibration !== undefined;
+    // Deterministic identity/conflict rules beat calibrated probabilities:
+    // `exact_duplicate` and `conflict_or_ambiguous` keep their deterministic outcome.
+    if (classification === 'new_concept' && (calibratedPathUsed || decisionTier === 'C')) {
+      const gateActive = calibration?.passed === true && calibration?.calibratedTriageEnabled === true;
+      if (decisionTier === 'C') {
+        requiresReview = true;
+        reviewPriority = 'elevated';
+        reviewRequest = reviewRequest ?? { kind: 'discussion_required', reason: 'high_impact' };
+        reasons.add('tier_c_human_gated');
+      } else if (!gateActive || !candidate.calibratedProbability) {
+        requiresReview = true;
+        reviewPriority = 'elevated';
+        reviewRequest = reviewRequest?.kind === 'discussion_required'
+          ? reviewRequest
+          : { kind: 'discussion_required', reason: 'insufficient_context' };
+        reasons.add('calibration_gate_inactive_band_1');
+      } else {
+        const margin = top2ProbabilityMargin(candidate.calibratedProbability);
+        const pCalibrated = candidate.calibratedProbability.pCalibrated;
+        if (pCalibrated < CALIBRATED_BAND_1_MAX_PROBABILITY || margin < CALIBRATED_MIN_TOP2_MARGIN) {
+          requiresReview = true;
+          reviewPriority = 'elevated';
+          reviewRequest = reviewRequest?.kind === 'discussion_required'
+            ? reviewRequest
+            : { kind: 'discussion_required', reason: 'insufficient_context' };
+          reasons.add('calibrated_band_1_hold');
+        } else if (pCalibrated < CALIBRATED_BAND_2_MAX_PROBABILITY) {
+          requiresReview = true;
+          reviewPriority = 'elevated';
+          reviewRequest = reviewRequest ?? { kind: 'review_required', reason: 'ambiguous_meaning' };
+          reasons.add('calibrated_band_2_delegated_review');
+        } else {
+          reviewPriority = 'normal';
+          requiresReview = candidate.reviewRequest !== undefined;
+          reasons.add('calibrated_band_3_normal');
+        }
+      }
+    }
+
     return {
       ok: true,
       value: {
@@ -865,14 +1009,8 @@ export function classifyKnowledgeAdmission(
         matchBasis,
         deterministic,
         requiresReview,
-        // Confidence orders relation review only. A producer request stays normal
-        // priority unless another deterministic policy explicitly escalates it.
-        reviewPriority: classificationRequiresReview
-          && relation?.confidence !== undefined
-          && relation.confidence < CONFIDENCE_ELEVATED_REVIEW_BELOW
-          ? 'elevated'
-          : 'normal',
-        ...(candidate.reviewRequest !== undefined ? { reviewRequest: { ...candidate.reviewRequest } } : {}),
+        reviewPriority,
+        ...(reviewRequest !== undefined ? { reviewRequest } : {}),
         targets: [...new Set(targets)].sort(),
         reasonCodes: [...reasons].sort(),
         proposalId,

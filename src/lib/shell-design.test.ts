@@ -46,25 +46,32 @@ describe('desktop shell dimensions', () => {
     assert.equal(shouldShowNarrowViewportNotice(640), false);
   });
 
-  test('collapses the session panel below large desktop width', () => {
-    assert.equal(shouldCollapseSessions(1023), true);
-    assert.equal(shouldCollapseSessions(1024), false);
+  test('collapses the session panel at the approved compact width', () => {
+    // The approved mockup switches at `@media(max-width:900px)`, and a CSS
+    // max-width query is inclusive — so 900 is already compact and 901 is not.
+    // This used to read 1023/1024, which was the shell's own invented edge.
+    assert.equal(shouldCollapseSessions(900), true);
+    assert.equal(shouldCollapseSessions(901), false);
   });
 });
 
 describe('shell source contract', () => {
-  test('defines the approved light and dark semantic tokens', () => {
+  test('defines a complete light and dark semantic token set', () => {
+    // Structure only. The VALUES belong to the approved mockup, and
+    // src/lib/theme-mockup-parity.test.ts asserts them by reading that file —
+    // restating them here made this a second copy that went stale the moment
+    // the palette was corrected, and failed the real change rather than
+    // catching a real defect.
     const source = css();
-    for (const token of [
-      '--background: 60 11% 96%',
-      '--foreground: 60 3% 12%',
-      '--primary: 26 90% 37%',
-      '--border: 45 12% 87%',
-      '--background: 60 4% 9%',
-      '--foreground: 48 20% 95%',
-      '--primary: 38 92% 50%',
-      '--border: 45 7% 20%',
-    ]) assert.match(source, new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    for (const selector of [':root', '.dark']) {
+      const at = source.indexOf(`${selector} {`);
+      assert.notEqual(at, -1, `${selector} must define a palette`);
+      const block = source.slice(at, source.indexOf('}', at));
+      for (const token of ['background', 'foreground', 'primary', 'border', 'ring', 'muted-foreground']) {
+        assert.match(block, new RegExp(`--${token}:\\s*[\\d.]+ [\\d.]+% [\\d.]+%;`),
+          `${selector} must define --${token} as an HSL triple`);
+      }
+    }
   });
 
   test('keeps the viewport fixed while the designated work pane scrolls', () => {
@@ -229,9 +236,23 @@ describe('read-only inspector', () => {
   test('tabs appear only where real data sits behind them', () => {
     // RED: a fixed Agent/Graph/Evidence tab strip would open empty panels for
     // data no contract carries.
-    const onWork = describeInspector('/', { ...graphNode, route: '/' }, PROJECT);
+    // The tab used to be offered on the Work ROUTE, then filled by fetching a
+    // browser-task evidence route with a lifecycle event id — the wrong owner,
+    // the wrong identity, and an empty panel whenever it found nothing. Which
+    // is precisely what this test's own title forbids. A tab is now offered
+    // when the SELECTION carries pointers, and not otherwise.
+    const withoutEvidence = describeInspector('/', { ...graphNode, route: '/' }, PROJECT);
+    assert.deepEqual(withoutEvidence.tabs.map((t) => t.id), ['detail'],
+      'work carrying no evidence must not open an empty evidence tab');
+
+    const onWork = describeInspector('/', {
+      ...graphNode,
+      route: '/',
+      evidence: [{ uri: 'artifact://run-1/report.json', trust: 'verified', freshness: 'fresh' }],
+    }, PROJECT);
     assert.deepEqual(onWork.tabs.map((t) => t.id), ['detail', 'evidence'],
-      'per-task evidence is a real feed, so it earns a tab');
+      'evidence the selection actually carries earns a tab');
+    assert.equal(onWork.evidence.length, 1, 'and the panel is handed those same pointers');
 
     const onStructure = describeInspector('/structure', graphNode, PROJECT);
     assert.deepEqual(onStructure.tabs.map((t) => t.id), ['detail'],

@@ -43,6 +43,7 @@ import {
   describeWorkDuration,
   groupLifecycleWork,
   isOpenLifecycleWork,
+  isHostChatter,
   orderLifecycleWorkForLog,
   readLifecycleWork,
   type LifecycleEvidencePointer,
@@ -51,7 +52,16 @@ import {
 
 const root = process.cwd();
 const readSrc = (...parts: string[]) => readFileSync(join(root, 'src', ...parts), 'utf8');
-const workCanvas = () => readSrc('pages', 'WorkPage.tsx');
+/**
+ * The Work surface as it is actually composed.
+ *
+ * The work column became shell chrome in the mockup re-slice, so the lifecycle
+ * read moved out of the page and into the one hook the column and the canvas
+ * share. Both files are read together here: every rule below still binds the
+ * surface as a whole, and reading both keeps each `doesNotMatch` covering MORE
+ * source than before rather than less.
+ */
+const workCanvas = () => `${readSrc('pages', 'WorkPage.tsx')}\n${readSrc('lib', 'use-lifecycle-work.ts')}`;
 
 const NOW = new Date('2026-08-25T12:00:00.000Z');
 const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
@@ -308,6 +318,18 @@ describe('the work list is grouped, bounded and truthful about what it dropped',
 // --- Empty, unavailable and truncated stay three distinct states ----------
 
 describe('empty, unavailable and truncated are told apart truthfully', () => {
+  test('execution identity stays exact and malformed values fail closed', () => {
+    for (const executionId of ['exec-1', 'e'.repeat(160), null, undefined]) {
+      const read = readLifecycleWork({ state: 'ready', entries: [{ ...entry(), executionId }] });
+      assert.equal(read.state, 'ready');
+      assert.equal(read.entries[0].executionId, executionId);
+    }
+    for (const executionId of ['', ' exec-1', 'exec 1', 'e'.repeat(161), 42, {}]) {
+      const read = readLifecycleWork({ state: 'ready', entries: [{ ...entry(), executionId }] });
+      assert.equal(read.state, 'unavailable');
+    }
+  });
+
   test('a ready projection reports its entries and claims no failure', () => {
     const read = readLifecycleWork({
       state: 'ready',
@@ -656,6 +678,141 @@ describe('the surface stays bounded, read-only and honest about the host', () =>
     assert.match(source, /composer\.hint/, 'the copy comes from the tested model, not a literal');
     assert.match(source, /aria-describedby="work-composer-hint"/,
       'the reason must be reachable by a screen reader');
+  });
+
+  test('the composer carries the approved mockup structure and copy', () => {
+    // docs/design/mockups/nous-product-workspace.html renders the composer as
+    // `<form class="composer" aria-label="Work composer">` wrapping an inner
+    // element, a screen-reader label reading "Continue this work", and a send
+    // affordance. The canvas had a bare div, the copy "Say something", and no
+    // send affordance at all — a different surface, not a styling difference.
+    //
+    // The send affordance used to be a decorative `composer-send` span next to
+    // a disabled field. It is now a real submit control with an accessible
+    // name, which is what the PM asked for: one action, reached by this
+    // control or by Enter.
+    const source = workCanvas();
+    assert.match(source, /aria-label="Work composer"/, 'the composer names itself as the mockup does');
+    assert.match(source, /<form/, 'the mockup composer is a form, not a bare div');
+    assert.match(source, /Continue this work/, 'the mockup label copy');
+    assert.equal(source.includes('Say something'), false, 'the invented copy is gone');
+    assert.match(source, /type="submit"/, 'the mockup shows a send affordance');
+    assert.match(source, /composer\.sendLabel/, 'and the send affordance carries an accessible name');
+  });
+
+  test('the composer states its reason once, not stacked under itself', () => {
+    // Measured live from the packaged desktop: "Nous is not connected to a host
+    // right now." appeared inside the field AND again as a line beneath it —
+    // the same sentence twice, one under the other. The approved mockup's
+    // composer carries the boundary on the field alone
+    // (`<input id="work-composer" disabled placeholder="…">`) with no line
+    // below; the visible-reason pattern there belongs to its capture actions,
+    // which have no placeholder of their own to say it.
+    //
+    // The reason still has to be announced, so it stays in the DOM as the
+    // screen-reader description the field points at — reachable, not repeated.
+    const source = workCanvas();
+    const hint = /id="work-composer-hint"[^>]*className="([^"]*)"/.exec(source);
+    assert.ok(hint, 'the described-by target must still exist for assistive tech');
+    assert.match(hint[1], /\bsr-only\b/,
+      'the reason is announced, not painted a second time under the field');
+    assert.equal((source.match(/composer\.hint/g) ?? []).length, 2,
+      'the copy reaches the placeholder and the description, and nowhere else');
+  });
+
+  test('no host slab sits above the canvas', () => {
+    // The pane was mounted as its own bordered strip between the stage header
+    // and the work, so CLI banners, startup chatter, and control buttons took
+    // the top of the surface before any work was visible. The canvas shows the
+    // work; the host boundary belongs with the composer at the bottom.
+    const source = workCanvas();
+    const paneAt = source.indexOf('<HostSessionPane');
+    assert.notEqual(paneAt, -1, 'the host boundary is still reachable');
+    const composerAt = source.indexOf('aria-label="Work composer"');
+    assert.notEqual(composerAt, -1);
+    assert.ok(paneAt > composerAt,
+      'the host boundary renders with the composer, not above the work');
+    assert.equal(source.includes('flex-none border-b border-border px-8 py-3'), false,
+      'the bordered slab above the canvas is gone');
+  });
+
+  test('the harness getting itself run is not the work the canvas shows', () => {
+    // Measured live from the packaged desktop: the canvas was an unbroken wall
+    // of "tool:Write Complete · 156ms · 27m ago" and "host:file:changed", one
+    // row per tool call. That is the harness operating itself — the same class
+    // of noise as the CLI's startup banner, and the operator asked for the
+    // finished work, not the machinery that produced it.
+    for (const label of [
+      'tool:Write', 'tool:Read', 'tool:PowerShell', 'tool:Bash', 'tool:Edit',
+      'host:file:changed', 'host:prompt:submitted',
+    ]) {
+      assert.equal(isHostChatter(entry({ label })), true, `${label} is machinery`);
+    }
+  });
+
+  test('real work is never filtered away as chatter', () => {
+    // The filter must not become a way to hide what actually happened: a
+    // silent canvas that dropped genuine work would be a worse failure than
+    // the noise it was added to remove.
+    for (const label of [
+      'Audit the auth flow', 'lifecycle:task:updated', 'plan accepted',
+      'token-handling', 'toolkit migration', 'hosting review',
+    ]) {
+      assert.equal(isHostChatter(entry({ label })), false, `${label} is real work`);
+    }
+  });
+
+  test('the canvas log applies the filter rather than rendering every event', () => {
+    const source = workCanvas();
+    assert.match(source, /isHostChatter/,
+      'the canvas must drop harness chatter before it reaches the log');
+  });
+
+  test('the stage header carries the approved identity row', () => {
+    // The approved mockup's `<header class="stage-head">` opens with an
+    // identity group: a project crumb, the work's own title, and a monospace
+    // detail line. The canvas rendered a bare mode word ("Work"/"Browser"),
+    // which names the surface rather than the work — the operator could not
+    // tell which project or which piece of work they were looking at.
+    const source = workCanvas();
+    assert.match(source, /aria-label="Work identity"/, 'the identity group names itself');
+    assert.match(source, /id="stage-crumb"/, 'the project crumb the mockup shows');
+    assert.match(source, /id="stage-identity"/, 'the work title in the header');
+    assert.match(source, /id="stage-detail"/, 'the monospace detail line');
+  });
+
+  test('the stage header offers the mockup icon actions, not a lone toggle', () => {
+    // The mockup's `.stage-actions` holds three icon buttons: Browser, Details
+    // and Focus. Each is an icon carrying its accessible name — the header must
+    // not regress to text buttons, which the mockup contains none of.
+    const source = workCanvas();
+    const headerAt = source.indexOf('aria-label="Stage actions"');
+    assert.notEqual(headerAt, -1, 'the action group names itself as the mockup does');
+    const actions = source.slice(headerAt, headerAt + 4000);
+    assert.match(actions, /aria-label="Browser"/, 'Browser is offered');
+    // Details and Focus name the action they will perform, which is why each
+    // carries two names rather than one fixed label. The mockup does the same:
+    // its own toggles swap between "Open Details"/"Close Details" and
+    // "Focus canvas"/"Exit focus".
+    assert.match(actions, /'Close Details' : 'Open Details'/, 'Details names its next action');
+    assert.match(actions, /'Exit focus' : 'Focus canvas'/, 'Focus names its next action');
+    assert.doesNotMatch(actions, />Details</, 'Details must not render as button text');
+  });
+
+  test('a stage action is wired to shell state rather than explaining itself', () => {
+    // This previously required a standing `#stage-action-reason` paragraph,
+    // because Details and Focus were disabled and had to say why. The PM
+    // rejected that surface: routine explanatory prose does not belong on the
+    // main canvas. The honest fix was to WIRE the controls, so the rule now is
+    // that each one carries a real handler and the paragraph is gone.
+    const source = workCanvas();
+    assert.equal(source.includes('id="stage-action-reason"'), false,
+      'the standing reason paragraph is removed, not relocated');
+    assert.match(source, /onClick=\{onToggleDetails\}/, 'Details is bound to shell state');
+    assert.match(source, /onClick=\{onToggleFocus\}/, 'Focus is bound to shell state');
+    // A control still refuses honestly when the shell offers it nothing.
+    assert.match(source, /disabled=\{!onToggleDetails \|\| !details\?\.available\}/,
+      'Details refuses when the shell hands the canvas no way to open it');
   });
 
   test('no host control is offered that the backend would refuse', () => {

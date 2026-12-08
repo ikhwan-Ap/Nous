@@ -2,7 +2,7 @@
 
 **A durable lifecycle, orchestration, and context control plane for agentic software work.**
 
-Nous attaches to a capable coding harness without replacing its agent loop, models, tools, permissions, or cancellation. The harness executes the work. Nous makes that work **continuable, inspectable, governable, and portable** across agents, sessions, and time.
+Nous presents and controls the user's installed coding harness without replacing its agent loop, models, tools, permissions, or native runtime. The target Tauri/Rust host owns the Claude Code CLI process and PTY; Nous makes that work **continuable, inspectable, governable, and portable** across sessions and time. The website is a UI and contract preview, not a competing production host runtime.
 
 > Leave the session, not the work. Change the agent, not the project memory.
 
@@ -19,7 +19,7 @@ Nous answers the questions a transcript cannot:
 - What is the smallest context the next agent can safely resume from?
 - Does any of this survive changing the harness?
 
-The product is not another AI coding CLI. It is the layer underneath one.
+The product is not another AI coding CLI. It is a local orchestration and presentation layer around the installed Claude Code CLI. The website is a UI reference/preview during development; the target operator runtime is Tauri with a Rust host adapter.
 
 ## Current status
 
@@ -27,14 +27,95 @@ The product is not another AI coding CLI. It is the layer underneath one.
 
 What that means concretely:
 
+- The packaged Tauri shell now includes bounded PTY output/reap code and a tested connection indicator in the existing UI (`d1b4c12`); `49ef2d0` adds a startup-timeout producer. `6db95bd` binds native V1 admission through a rotating user-directory endpoint, with a real-route/stub-resolver socket test. The existing terminal pane still lacks production identity binding; V2 context and resume remain refused. Native readiness, K5 consumed-byte proof and integrated desktop acceptance stay open; visual redesign remains a separate collaborator lane.
 - Core lifecycle identities, durable events, projections, decision invalidation, bounded memory/retention, and verified resume have implemented production paths with test evidence.
 - Evidence publication, Graphify structure, the knowledge lanes, the local workspace UI, and harness controls are integrated slices with acceptance still open at recorded ceilings. The Work page's Browser surface consumes the live digest-only read at `a2c881c2d8b966fb59b0b34378afff12fffedcd0`, with the screenshot choice disabled and its reason exposed because no host advertises that capability; the removed screenshot and evidence endpoints stay `410 FEATURE_REMOVED`, and no browser capability criterion is closed by that wiring.
-- Host dispatch/result v2 persists and exact-equality fences host-supplied task-context identity (`capsuleId`, capsule/dependency digests, and capsule generation) across registration, result admission, and transactional event append. Canonical host-control resolution now preserves that validated identity, and the server wires the existing mandatory task projection into the start seam behind its now default-ON flag. Explicitly disabled behavior retains the v1 identity-only intent; enabled refusal fails closed; successful projection produces a revalidated metadata-only v2 intent. The web/dev server still binds no live host adapter, and Nous neither builds a capsule nor independently verifies what the opaque dependency token represents.
-- Knowledge lane **K4 has flag-gated production consumers** and exact descriptive P2 task composition; checkpoint `c067f8ba50edc93090526339c70602083d870e7b` makes overview, mission advisory, mandatory task, and mandatory orientation default ON for the live trial, with explicit disable retained. A scoped disposable-PostgreSQL pilot used synthetic semantic fixtures through the real production persistence/caller path and enabled the overview, mission-advisory, and mandatory-task flags across all 42 migrations: overview 6/6 and mandatory-authority 13/13 passed with zero skips; descriptive exact knowledge entered P2 while P0 remained mandatory, governed normative knowledge degraded, foreign-project knowledge was excluded, and reads stayed deterministic/read-only. The exact-HEAD Hermes pointer-metadata pilot is accepted at `7a99e0fd05a2ad30243153d2e92ac867cfe86c02`: 0/20 historical eligible pointers overlapped Git HEAD, all 20 degraded because the baseline namespace is runtime/untracked, real mandatory composition produced P0=4 and P2=0, the K4 resolver was invoked but projected no overview, and `activationEligible` remained false. These pilots prove mechanics and honest absence, not learned Hermes semantics. The code default is ON for the live trial while an explicit false or malformed value stays fail-closed; closure still requires the authorized read-only `my-monorepo`, `routersmartpos`, and `fraud-report-system` corpus, measured quality/provenance/recall/capsule-size/fallback/latency/cost thresholds, and live host delivery. The current tree carries 47 migrations including the task-scoped mandatory-context successor; the pilot's 42-migration receipt remains true at its recorded checkpoint.
-- K5 has accepted pure orientation/task/expansion compilers and the exact descriptive P2 mapper. The exact-key L1/L2 compiled-context cache is accepted at `1c7223ce6323a0b4f677a5ea75f3f90675c65323`; pure bounded eviction planning at `3a527e7e2c9d13b94c297b9eb6c2dd71ae9deadc` and project-scoped PostgreSQL execution at `6255622b040273b8ce680608e8011e32e665e9e4` are also shipped. Pure cache-input derivation, a pure candidate reader, and K4 activation-measurement/corpus-qualification libraries landed at `8f9d5c8bbd524f5a7a6f28a1ad2915154becffed`; none has a non-test importer, so they are reviewable modules, not a wired path. Production cache resolution, authoritative binding-generation/limits inputs, janitor policy/registration, expansion delivery, and live host consumption remain concrete next work.
+- Host dispatch/result v2 persists and exact-equality fences host-supplied task-context identity (`capsuleId`, capsule/dependency digests, and capsule generation) across registration, result admission, and transactional event append. Canonical host-control resolution now preserves that validated identity, and the server wires the existing mandatory task projection into the start seam behind its now default-ON flag. Explicitly disabled behavior retains the v1 identity-only intent; enabled refusal fails closed; successful projection produces a revalidated metadata-only v2 intent. The current web/dev server still binds no live host adapter; the target Tauri/Rust adapter will own the Claude CLI process and PTY without moving the model/tool loop or permission authority into Nous.
+- Knowledge lane **K4 has flag-gated production consumers** and exact descriptive P2 task composition; checkpoint `c067f8ba50edc93090526339c70602083d870e7b` makes overview, mission advisory, mandatory task, and mandatory orientation default ON for the live trial, with explicit disable retained. A scoped disposable-PostgreSQL pilot used synthetic semantic fixtures through the real production persistence/caller path and enabled the overview, mission-advisory, and mandatory-task flags across all 42 migrations: overview 6/6 and mandatory-authority 13/13 passed with zero skips; descriptive exact knowledge entered P2 while P0 remained mandatory, governed normative knowledge degraded, foreign-project knowledge was excluded, and reads stayed deterministic/read-only. The exact-HEAD Hermes pointer-metadata pilot is accepted at `7a99e0fd05a2ad30243153d2e92ac867cfe86c02`: 0/20 historical eligible pointers overlapped Git HEAD, all 20 degraded because the baseline namespace is runtime/untracked, real mandatory composition produced P0=4 and P2=0, the K4 resolver was invoked but projected no overview, and `activationEligible` remained false. These pilots prove mechanics and honest absence, not learned Hermes semantics. The code default is ON for the live trial while an explicit false or malformed value stays fail-closed; closure still requires the authorized read-only `my-monorepo`, `routersmartpos`, and `fraud-report-system` corpus, measured quality/provenance/recall/capsule-size/fallback/latency/cost thresholds, and live host delivery. The current tree carries 49 migrations including the task-scoped mandatory-context successor and the `lifecycle_events` alias view; the pilot's 42-migration receipt remains true at its recorded checkpoint.
+- K5 has pure orientation/task/expansion compilers and the exact descriptive P2 mapper. Checkpoint `a27275f` wires task-scoped mandatory authority, the exact-identity v2 L1/L2 cache, per-caller payload validation, and the bounded `compiled_context_janitor` into production code. PostgreSQL proof covers authority-outage refusal, byte parity, active-entry retention, and positive deletion. Remaining K5 work is host consumption through H0, the expansion resolver/caller/delivery, and representative K4/K5 acceptance—not rebuilding the cache. Indexing three repositories is structural evidence, not semantic quality or end-to-end delivery proof.
 - Achievement stays fail-closed: the atomic core exists, but no trusted candidate producer is wired, so verified plans remain open rather than being guessed into `achieved`.
 
 Per-capability status lives in [`docs/product/NOUS_DEFINITION_OF_DONE.md`](docs/product/NOUS_DEFINITION_OF_DONE.md); execution order lives in [`docs/plans/NOUS_MASTER_PLAN.md`](docs/plans/NOUS_MASTER_PLAN.md). Those documents are authoritative over this one.
+
+## Running the desktop
+
+The Tauri host is the operator app. It shows the React workspace and, on the Work page, an Agent desk that drives one local CLI over the Agent Client Protocol. Claude Code is unchanged and is not what this desk launches.
+
+### Install
+
+- Node 22, Rust (stable), and PostgreSQL. Apply `architecture/db/migrations/` in filename order to an empty database.
+- Linux also needs the Tauri system libraries (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`). A headless machine can launch the window with `xvfb-run`.
+- Install one harness and sign in. The desk does not call a model API itself.
+
+```bash
+# Cursor CLI (default ACP desk harness when signed in).
+# The installer also links `agent`; Nous looks up `cursor-agent`.
+# curl -fsSL https://cursor.com/install.sh | bash
+# Headless sign-in prints a browser URL. Approve it, then `cursor-agent status` says logged in.
+# NO_OPEN_BROWSER=1 cursor-agent login
+
+# Antigravity CLI (`agy acp`). Shows `claude-*` badged "third-party via agy" (never defaulted, OQ-2).
+# Sign in manually outside Nous; Nous never spawns `login`.
+
+# Grok Build CLI (`grok agent stdio`; WP-05 acceptance held — `mock-proven only` / live CLI `UNPROVEN` per OQ-7).
+# curl -fsSL https://x.ai/cli/install.sh | bash
+# On a machine with a browser: grok login
+# On SSH or a remote VM: grok login --device-auth
+# If a build also lists `xai.api_key`, export XAI_API_KEY="xai-..." instead.
+```
+
+### Start
+
+One-command local desktop supervisor (`scripts/nous-desktop.ts`, starts managed local PostgreSQL 17, applies all 49 migrations via `nous_schema_migrations`, bootstraps `slug='nous'`, builds `dist/` if stale, starts `architecture/src/server.ts` with post-turn projection, and launches `nous-host` with reverse-order zero-orphan teardown):
+
+```bash
+npm install
+npm run desktop                 # persistent local PG + build-if-needed + server + nous-host
+npm run desktop:dev             # Vite dev server (:4501) + server (:4500) + nous-host
+npm run desktop:smoke           # headless supervisor boot smoke (PG + 49 migrations + /api/health + teardown)
+npm run acceptance:golden-path  # US-09 scripted PG 17 :55433 mock-ACP Golden-Path proof (holds OQ-7 gate)
+```
+
+Manual two-terminal startup (against an external PostgreSQL instance) remains available:
+
+```bash
+export NOUS_DATABASE_URL="postgresql://USER:PASSWORD@127.0.0.1:5432/nous"
+export NOUS_V2_API_TOKEN="$(openssl rand -hex 32)"
+export NOUS_V2_BIND=127.0.0.1
+export NOUS_V2_PORT=4500
+export NOUS_PROJECT_SLUG=nous
+export NOUS_ROOT="$PWD"
+npm install
+npm run build
+npm run nous:v2:server
+# second terminal, from this repo:
+cargo run --manifest-path src-tauri/Cargo.toml
+```
+
+`NOUS_HARNESS_CWD` may be an absolute project directory. When it is unset the CLI starts in the host's current directory.
+
+One harness per window. The backend from the commands above must already be running.
+
+```bash
+NOUS_HARNESS=cursor-agent NOUS_CURSOR_MODEL=gpt-5 cargo run --manifest-path src-tauri/Cargo.toml
+NOUS_HARNESS=agy cargo run --manifest-path src-tauri/Cargo.toml
+NOUS_HARNESS=grok-build cargo run --manifest-path src-tauri/Cargo.toml
+```
+
+Open the window. The Agent desk has a harness picker with installed, signed-in, and version status, plus a compact Settings drawer (`activeSource`, OS keychain redacted key input, permission switches, `OQ-1` fallback default `true`, `OQ-4` per-replay confirmation, `OQ-5` `useOsKeychain`/`authMode` `"default, owner skipped"`). `NOUS_HARNESS` is only the starting choice. Choose **New thread**, then **Send** (first prompt attaches bounded `[Nous K5 Task Context v1]` when admitted). Interrupt, post-restart Resume (`acp_list_resumable` -> `acp_resume`), and cross-harness Continuation (`acp_continue_thread`, bounded `<= 2 KiB` `[Nous Continuity Handoff v1]`) are wired on the desk. A non-sensitive tool path inside the workspace is allowed when `workspaceAutoAllow` is enabled; any path outside the workspace is denied; in-workspace sensitive files (`OQ-3`) and pathless commands ask the operator interactively via `AgentPermissionBar` (`60s` timeout -> `cancelled`). The thread shows collapsed thinking, files the agent opened, tool calls, a hardened transient Diff Drawer (`acp_git_snapshot` / `acp_file_diff`), and a short SHA badge (`acp_record_git_sha`). Diff text stays in the window. Nous stores only bounded facts (`label`, `status`, `toolName`, relative `path`, `baseSha`/`headSha`, closed permission enums, `activeSource`, `digest`) in `nous_events` under **Recorded in Nous**. They are not a copy of the chat.
+
+### Switch harness and K2
+
+| Variable | Values | Effect |
+|---|---|---|
+| `NOUS_HARNESS` | `cursor-agent` (desk default), `agy`, `grok-build` | Starting harness. `cursor-agent` uses `cursor-agent acp`. `agy` uses `agy acp` (shows `claude-*` badged `"third-party via agy"`, never default or fallback per `OQ-2`). `grok-build` uses `grok agent stdio` (no `--always-approve`; `20s` watchdog; `WP-05` acceptance held — **`mock-proven only`** / live `grok` CLI **`UNPROVEN`** per `OQ-7`; `docs/carbon-plan/inputs/adit-grok-deferral.md` is a deferral and not a waiver). `claude-code` is refused by this desk. Never auto-invokes `login` / `--login`. The picker can change this while no thread is running. |
+| `NOUS_CURSOR_MODEL` | one model id | Cursor only. Sent with `session/set_config_option` after the CLI advertises it. Unset leaves the provider default. An id the session did not list is not sent. |
+| `NOUS_K2_ADAPTER` | unset, `grok-build`, `cursor-agent` (planned), `jev` | Unset leaves K2 unavailable (`agy` is excluded from K2 and fails closed). `grok-build` / `cursor-agent` drive the local CLI without `--always-approve`. `jev` is the System One HTTP seam. |
+| `NOUS_K2_JEV_ENDPOINT` | one `http(s)` URL | Used only when the adapter is `jev`. A list is refused. |
+| `NOUS_K2_MODEL` | one model id | Confined classifier id from operator settings or checked-in list; zero network discovery. |
+| `NOUS_K2_JEV_TOKEN` | bearer token | Optional override. Sent only as an authorization header, never stored in files/DB/logs. **Non-empty process env wins over the Rust-owned OS credential store** (empty/whitespace env never shadows). OS keychain custody applies strictly to Tauri-spawned K2 runs (`k2-dispatch-once.ts` / Tauri-spawned MCP child); standalone host-spawned `architecture/src/mcp-server.ts` reads `process.env` only. On headless Linux without a Secret Service daemon, env-only applies with zero file fallback (`providers.secrets.json` forbidden). |
+
+A missing binary, a missing key, or an unset Jev endpoint fails closed. The desk says which command or variable is missing. It does not invent an agent reply.
 
 ## Core capabilities
 
@@ -47,7 +128,7 @@ Per-capability status lives in [`docs/product/NOUS_DEFINITION_OF_DONE.md`](docs/
 | Blast-radius invalidation | Typed dependency edges mark dependents stale when a plan, repository, evidence, or governing decision moves |
 | Verified resume | One bounded continuity capsule per project/session/digest, capped and redacted, delivered at most once until the host supports acknowledgment |
 | Evidence layer | Immutable content-addressed artifacts plus bounded PostgreSQL identity, claim, receipt, lineage, and retention metadata |
-| Neutral MCP surface | 12 audited contracts with fixed audiences; caller arguments cannot select trust, audience, or approval |
+| Neutral MCP surface | 13 logical contracts with fixed audiences; caller arguments cannot select trust, audience, or approval |
 | Structure hints | Graphify 0.17.1 supplies replaceable, digest-bound source structure plus bounded deterministic communities and verified membership drill-down that never prove acceptance |
 | Local workspace | A React app reading projected PostgreSQL state, with unavailable controls kept visibly closed |
 
@@ -106,7 +187,7 @@ flowchart LR
     NOUS -.->|"bounded capsules,<br/>never a second agent loop"| HOST
 ```
 
-Neither side may cross the line: the harness must not own Nous persistence or lifecycle policy, and Nous must not own a model/tool loop, credentials, or permissions.
+Neither side may cross the line: the harness must not own Nous persistence or lifecycle policy, and Nous core must not own a harness's model/tool loop or decide permissions. The Tauri/Rust host adapter, acting as the ACP client (`grok-build`, `cursor-agent`, `agy`), decides permission requests (`inside_workspace` auto-allow when enabled, outside-workspace always deny, pathless commands ask the user interactively; operator-window IPC only); the MCP surface and TypeScript services never do. Rust also owns the OS credential store for declared K2 Jev and harness credentials (`XAI_API_KEY`, `CURSOR_API_KEY`, `GEMINI_API_KEY`), injecting secrets strictly into spawned child environments for Tauri-spawned K2 runs (`k2-dispatch-once.ts`), while standalone `architecture/src/mcp-server.ts` remains `process.env`-only.
 
 ### Why a plan does not become "achieved" easily
 
@@ -153,7 +234,8 @@ Progress indicators, confidence scores, LLM judgements, memory records, graph ou
 | Memory | Bounded continuity with authority pointers | Project knowledge or current PASS proof |
 | Graphify | Replaceable source structure and freshness | Decisions, memory, or acceptance proof |
 | CDP adapter | Optional server-owned disposable browser target with digest-only evidence | Default runtime or arbitrary user-tab attachment |
-| Local website | Projected-state workspace and bounded intent | Direct database mutation or a second backend |
+| Website preview | Collaborator-owned UI reference and bounded intent fixtures | Production CLI/PTY control, direct DB mutation, or a second authority |
+| Tauri/Rust host | Owned CLI process/PTY (`claude-code`), ACP client (`grok-build`, `cursor-agent`, `agy`), native control transport, local UI IPC, OS credential store custody, host-side ACP permission policy (workspace auto-allow, outside deny, pathless ask) | Model/tool loop, permission bypass, general credential vault, plaintext keyfiles, or lifecycle-policy rewrite |
 
 ### Persistence
 
@@ -178,11 +260,11 @@ Evidence is stored as bounded metadata plus contained pointers carrying project,
 
 ### Worker lanes
 
-`lifecycle-worker` is a deterministic **one-shot** CLI. It never schedules itself; a harness or external scheduler owns repetition. The current lanes are:
+`lifecycle-worker` is a deterministic **one-shot** CLI. It never schedules itself; a harness or external scheduler owns repetition. The current 16 lanes (`architecture/src/cli/lifecycle-worker.ts`) are:
 
-`projection`, `invalidation`, `workspace_projection`, `milestone`, `retention`, `payload_janitor`, `graphify_schedule`, `graphify_publication`, `orientation_projection`, `main_resume`, `evidence_publication`, `evidence_recovery`, `knowledge`, `knowledge_reconciliation`.
+`projection`, `invalidation`, `workspace_projection`, `milestone`, `retention`, `payload_janitor`, `compiled_context_janitor`, `graphify_schedule`, `graphify_publication`, `orientation_projection`, `main_resume`, `evidence_publication`, `evidence_recovery`, `knowledge`, `knowledge_publication`, `knowledge_reconciliation`.
 
-Lane order is deliberate — for example, `knowledge_reconciliation` runs after `invalidation` so it reads the staleness verdict that lane just wrote.
+Lane order is deliberate — for example, `knowledge_reconciliation` runs after `invalidation` so it reads the staleness verdict that lane just wrote, while `knowledge_publication` publishes only machine-attributable admitted candidates and holds human-decided ones without minting a reviewer identity.
 
 ### MCP surface
 
@@ -288,14 +370,14 @@ Stated plainly, because overstating them is the failure mode this project exists
 
 **Not available today**
 
-- **No generic harness control.** The Claude adapter declares `start` only; `stop`, `liveInput`, and `nativeResume` are all `false`, and no adapter is bound at server startup, so live capabilities report unavailable. Generic launch, input, resume, and cancel transport remain open work.
+- **No admitted Tauri execution yet.** `src-tauri/` now contains the transport library and a packaged desktop shell serving the existing React UI, with local operator IPC and navigation containment. The shell deliberately returns `authority_unavailable` for start/resume until the trusted TypeScript bridge is bound. Desktop terminal output/reap, bounded buffering, native controls and K5 consumption remain open; the web service's `stop`, `liveInput`, and `nativeResume` stay `false`. [Local shell build/proof procedure](docs/plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md#7a-local-desktop-development-and-shell-proof).
 - **No accepted semantic intelligence.** K4 truth resolution, the bounded knowledge overview, its production orientation caller, and the read-only mission-advisory consumers exist and now default ON in code at `c067f8ba50edc93090526339c70602083d870e7b` for the live trial, with explicit false/malformed values retaining the fail-closed path. That code default is not acceptance: a single-repository project-derived corpus remains a mechanically classified bounded ceiling with a lane-declared P0 floor and historical `activationEligible: false`, and multi-project corpus proof plus measured quality/provenance/recall/capsule-size/fallback/latency/cost thresholds remain open.
-- **No live task-capsule transport.** The pure frozen `task` compiler now has a default-ON mandatory-authority caller at the canonical host-control start seam, with explicit disable retained. It can form a bounded metadata-only v2 start intent, but web/dev binds no outbound host adapter, the compiled-context cache remains unwired, and no live host transport consumes that intent yet. The pure capped `expansion` compiler remains unwired. The deleted legacy builder must not be restored.
+- **No Tauri task-context delivery yet.** The pure frozen `task` compiler has a default-ON mandatory-authority caller at the canonical host-control start seam, with explicit disable retained. It can form a bounded metadata-only v2 start intent, and the production cache path is wired, but the Tauri/Rust host and PTY have not yet consumed that intent. The pure capped `expansion` compiler remains without a delivery caller. The deleted legacy builder must not be restored.
 - **No automatic achievement.** Blocked until a trusted producer supplies current dependency fingerprints.
 - **No automatic knowledge ratification.** Publication, lineage retirement, and alias acceptance each require a reviewer identity that database constraints refuse to let a worker mint for itself. These stay human-driven by design.
 - **No wired three-purpose context compiler.** Pure compiler cores now exist for all three output purposes — orientation, frozen `task`, and capped `expansion` — plus a pure overview-v2 record mapper; the mapper translates only ungoverned `explicit_fact` items into P2 metadata and cannot satisfy mandatory P0 by itself. The compiled-context cache is production-wired: the task composer consumes it authority-first through the forward-only v2 store with exact-identity keys and payload-schema validation, and the registered `compiled_context_janitor` lane bounds its lifetime — but no live outbound host delivery exists. The task compiler has synthetic and single-repository project-derived measurements, neither of which closes representative sampling or activation.
 - **No multi-harness proof.** Claude Code is the only proven reference adapter. A second heterogeneous adapter is deferred until lifecycle acceptance closes.
-- **No Tauri packaging.** Optional later packaging of an accepted website experience, never a second authority.
+- **No standalone desktop release yet.** The local packaged shell requires the installed development toolchain/runtime and has no installer or accepted native execution bridge. The website remains a visual and contract preview, not a competing host runtime.
 
 **In progress**
 
@@ -306,7 +388,7 @@ Stated plainly, because overstating them is the failure mode this project exists
 
 **Out of scope**
 
-Nous does not become an OS, terminal emulator, model provider, account manager, credential vault, model-routing gateway, or universal autonomous agent. Provider and model gateway scope was deliberately removed rather than retained.
+Nous does not become an OS, terminal emulator, model provider, account manager, general credential vault, model-routing gateway, or universal autonomous agent. Provider and model gateway scope was deliberately removed rather than retained. The narrow exception is BYOK: Rust (Tauri host) stores declared K2 Jev and optional harness keys in the OS credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service — never in a plaintext file such as `providers.secrets.json`, with headless Linux falling back strictly to non-empty `process.env` and UI/API exposing only `configured` + source metadata) and injects the K2 secret strictly into Tauri-spawned K2 runs, leaving standalone `architecture/src/mcp-server.ts` env-only.
 
 ## Delivery and future service boundary
 

@@ -235,6 +235,42 @@ test('recent-work: time must be valid ISO or null (never fabricate now or pass r
   assert.equal(emptyDate.time, null);
 });
 
+test('recent-work: an execution identity is carried only when the row names one', () => {
+  // The desktop pane needs a canonical execution to bind to. Without it the
+  // Start control has nothing to name, so the row must carry the identity the
+  // host-control ingest already stamped as this event's subject.
+  const named = sanitizeRecentWorkRow({
+    id: 1,
+    event_type: 'host:execution:result',
+    subject_type: 'host_execution',
+    subject_id: 'exec-1',
+    payload: {},
+  });
+  assert.equal(named.executionId, 'exec-1');
+
+  // A different subject is not an execution. Reading its id as one would let
+  // the pane offer to start work that this row never described.
+  const otherSubject = sanitizeRecentWorkRow({
+    id: 2,
+    event_type: 'lifecycle:task:updated',
+    subject_type: 'task',
+    subject_id: 'task-9',
+    payload: {},
+  });
+  assert.equal(otherSubject.executionId, null);
+
+  // The identifier grammar is the same one admission enforces: a value the
+  // resolver would refuse must never reach the pane as a bindable identity.
+  const hostile = sanitizeRecentWorkRow({
+    id: 3,
+    event_type: 'host:execution:result',
+    subject_type: 'host_execution',
+    subject_id: 'exec 1; drop\n',
+    payload: {},
+  });
+  assert.equal(hostile.executionId, null);
+});
+
 test('recent-work: duration is bounded and status/outcome use closed vocabulary only', () => {
   // Closed vocabulary accepted
   const validEntry = sanitizeRecentWorkRow({
@@ -403,6 +439,7 @@ test('routes: /api/lifecycle/recent-work serves 200 while /api/workspace/recent-
         runId: 'run-1',
         taskId: 'task-1',
         sessionId: 'sess-1',
+        executionId: null,
       },
     ],
     items: [],

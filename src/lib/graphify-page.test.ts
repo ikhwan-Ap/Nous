@@ -288,10 +288,37 @@ test('the view DTO speaks the backend freshness vocabulary and renders it for op
   );
 });
 
-test('kind styling is deterministic and stable across calls', () => {
+test('kind styling is deterministic, and names a theme token rather than a literal colour', () => {
   assert.deepEqual(kindStyle('module'), kindStyle('module'));
   assert.notDeepEqual(kindStyle('module'), kindStyle('test'));
-  assert.ok(kindStyle('anything-unknown').color.startsWith('#'));
+
+  // This used to assert the style carried a `#rrggbb` literal, which is exactly
+  // what kept the canvas painted the same in both themes. The honest property
+  // now is that every kind — including the unknown one — names a token the
+  // app's theme layer actually defines in BOTH `:root` and `.dark`, so the
+  // colour it resolves to is whatever the current theme says it is.
+  const css = readFileSync(join(srcDir, 'index.css'), 'utf8');
+  const block = (selector: string) => {
+    const at = css.indexOf(`${selector} {`);
+    assert.notEqual(at, -1, `the theme must define ${selector}`);
+    return css.slice(at, css.indexOf('}', at));
+  };
+  const light = block(':root');
+  const dark = block('.dark');
+
+  for (const kind of ['module', 'test', 'config', 'entry', 'anything-unknown']) {
+    const { token } = kindStyle(kind);
+    assert.equal(token.startsWith('#'), false, `${kind} must not carry a literal colour`);
+    assert.match(light, new RegExp(`--${token}\\s*:`), `--${token} must exist in the light theme`);
+    assert.match(dark, new RegExp(`--${token}\\s*:`), `--${token} must exist in the dark theme`);
+  }
+
+  // And the two themes must give that token DIFFERENT values, or naming it
+  // would follow the theme in form only.
+  const value = (selector: string, token: string) =>
+    new RegExp(`--${token}\\s*:\\s*([^;]+);`).exec(block(selector))?.[1].trim();
+  const unknown = kindStyle('anything-unknown').token;
+  assert.notEqual(value(':root', unknown), value('.dark', unknown));
 });
 
 test('the legend and textual summary describe the graph without relying on the canvas', () => {
@@ -413,11 +440,14 @@ test('the graphify page renders no raw HTML, no iframe, and no Tree HTML surface
   }
 });
 
-test('the structure page owns one heading and states its non-authoritative standing', () => {
-  // The shell route header was removed in the rail recomposition, so the page
-  // owns its heading.
+test('the structure page states its non-authoritative standing without a second heading', () => {
+  // The shell header is shared chrome again and names this section, so a page
+  // <h1> would print the identity twice. The caveat below is NOT a restatement
+  // of the title — it is the authority boundary (AGENTS.md rule 9) — so it
+  // must survive the heading's removal.
   const source = readPage();
-  assert.equal((source.match(/<h1[\s>]/g) ?? []).length, 1, 'the page must own exactly one <h1>');
+  assert.equal((source.match(/<h1[\s>]/g) ?? []).length, 0,
+    'the page must not repeat the section identity the shell renders');
   // The boundary must still be stated in copy a person reads, whatever wording
   // carries it: structure hints are never acceptance proof.
   assert.match(source, /Never proof|non-authoritative/i,

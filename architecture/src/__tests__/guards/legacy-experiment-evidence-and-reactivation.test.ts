@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { TRACKED_BINARY_ASSETS } from './tracked-binary-assets';
 
 /**
  * D9's two remaining scans, as executable boundaries.
@@ -99,6 +100,9 @@ const TRACKED = trackedFiles();
 const TRACKED_SET = new Set(TRACKED);
 
 function readTracked(rel: string): string | null {
+  // Declared binary assets carry no text to scan; the companion guard proves
+  // each one is genuinely binary so this skip cannot hide a text file.
+  if (TRACKED_BINARY_ASSETS.has(rel)) return null;
   const abs = join(ROOT, rel);
   if (!existsSync(abs)) {
     assert.equal(TRACKED_SET.has(rel), false, `${rel} is tracked but missing`);

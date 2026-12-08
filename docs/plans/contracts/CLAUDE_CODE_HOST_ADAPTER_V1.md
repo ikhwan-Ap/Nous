@@ -1,8 +1,18 @@
 # Claude Code Host Adapter Contract V1
 
 **Schema version:** `1`
-**Status:** Frozen reference-adapter contract
-**Scope:** Claude Code-specific proof and hook mapping; the governing product architecture is the harness-neutral lifecycle/adapter boundary in `NOUS_MASTER_PLAN.md` (H0 target, generic transport pending). This document cannot make Claude Code mandatory for Nous.
+**Status:** Frozen Claude Code event contract; H0 process-transport extension pending
+**Scope:** Claude Code-specific proof, hook mapping, and the stable boundary consumed by the target Tauri/Rust host adapter. This document cannot make Claude Code mandatory for Nous. The website is a UI/contract preview; Tauri/Rust is the first production host runtime.
+
+## H0 relationship — 2026-09-09
+
+This V1 remains the frozen hook/event mapping, not a claim that desktop controls
+are implemented. The separate [Tauri host contract](NOUS_TAURI_HOST_ADAPTER_V1.md)
+defines process/PTY operations and their acceptance. Rust may launch and present
+the installed CLI but may not duplicate its agent loop or bypass permissions.
+Raw terminal frames are transient UI transport, never new fields in V1 events.
+The existing genuine-host fixture delivers V1 identity via a temporary launcher;
+it is not full K5 V2 consumption or desktop integration proof.
 
 ## Authority boundary
 
@@ -90,5 +100,5 @@ Hook activation in `.claude/settings.json` is not part of Task 1. Task 1 deliver
 - Contract tests: `architecture/src/lib/lifecycle/__tests__/lifecycle-contracts.test.ts`
 - Core vocabulary: `NOUS_LIFECYCLE_CONTRACT_V1.md`
 - Pointer rules: `NOUS_ARTIFACT_POINTER_V1.md`
-- Implementation plan: tracked `../NOUS_MASTER_PLAN.md`; the operator plan path is a compatibility mirror only
+- Implementation plan: tracked `../NOUS_MASTER_PLAN.md`; no operator-plan mirror is authoritative
 - Official hook reference: `https://code.claude.com/docs/en/hooks`

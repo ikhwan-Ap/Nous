@@ -1,4 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'http';
+import {
+  BRAND_SESSION_HEADER,
+  hasExplicitInvalidSessionHeader,
+  resolveSessionHeader,
+} from '../lib/brand/brand-identity.js';
 import { corsHeaders } from '../lib/http/cors.js';
 import { HttpError } from '../lib/http/errors.js';
 import { readJson } from '../lib/http/json.js';
@@ -37,13 +42,22 @@ export interface GovernanceRouteContext {
   initWorkspaceSession?: (slug: string) => Promise<{ sessionToken: string; activeProject: string } | null>;
 }
 
+function resolveGovernanceSessionToken(
+  req: IncomingMessage,
+  ctx: GovernanceRouteContext,
+  body?: { sessionId?: unknown } | null,
+): string | null {
+  if (hasExplicitInvalidSessionHeader(req.headers)) return null;
+  return resolveSessionHeader(req.headers) ?? ctx.extractSessionToken(req, body ?? null);
+}
+
 /**
  * The active project for this request's session. Falls back to the configured
  * default only when the request carries no trusted session identity — never to
  * another session's project.
  */
 async function sessionProject(req: IncomingMessage, ctx: GovernanceRouteContext, body?: { sessionId?: unknown } | null) {
-  const sessionToken = ctx.extractSessionToken(req, body ?? null);
+  const sessionToken = resolveGovernanceSessionToken(req, ctx, body ?? null);
   return resolveSessionProjectSlug({
     sessionToken,
     defaultProjectSlug: ctx.defaultProjectSlug,
@@ -191,8 +205,8 @@ export async function routeGovernance(req: IncomingMessage, res: ServerResponse,
       if (!slug) throw new HttpError(400, 'slug required');
       if (!ctx.isKnownProject(slug)) { json(req, res, ctx, 409, { error: `unknown project '${slug}'`, known: ctx.listKnownProjects() }); return true; }
       if (!ctx.databaseUrl) throw new HttpError(503, 'workspace DB unavailable; cannot persist session switch');
-      const token = ctx.extractSessionToken(req, body);
-      if (!token) throw new HttpError(400, 'sessionId required (header X-Nous-Session or body.sessionId)');
+      const token = resolveGovernanceSessionToken(req, ctx, body);
+      if (!token) throw new HttpError(400, `sessionId required (header ${BRAND_SESSION_HEADER} or body.sessionId)`);
       const updated = await ctx.switchWorkspaceProject(token, slug, ctx.databaseUrl, ctx.nousRoot);
       // Both switch routes write the same per-session binding, so this one
       // authority decides what every subsequent route reads for this session.

@@ -30,7 +30,7 @@ import { whichSync } from '@isaacs/which';
 export const HARNESS_DETECTOR_CONTRACT_VERSION = 1;
 
 /** Adapter kinds registered with Nous. Server-owned; not caller-extensible. */
-export type HarnessKind = 'claude-code';
+export type HarnessKind = 'claude-code' | 'grok-build' | 'cursor-agent';
 
 /**
  * Bounded static capability flags an adapter declares about itself.
@@ -135,6 +135,33 @@ const REGISTRY: readonly HarnessRegistration[] = Object.freeze([
       liveInput: false,
       nativeResume: false,
       cancelStop: false,
+    }),
+  }),
+  // ACP desks. Capabilities are what the local host actually drives over
+  // stdio. They are constants of that desk, not a probe of the installed
+  // binary. Claude's flags above stay exactly as the reference adapter proves.
+  Object.freeze({
+    kind: 'grok-build' as const,
+    executableNames: Object.freeze(['grok']),
+    capabilities: Object.freeze({
+      hookEventIngestion: false,
+      startupContextDelivery: false,
+      genericLaunch: true,
+      liveInput: true,
+      nativeResume: true,
+      cancelStop: true,
+    }),
+  }),
+  Object.freeze({
+    kind: 'cursor-agent' as const,
+    executableNames: Object.freeze(['cursor-agent']),
+    capabilities: Object.freeze({
+      hookEventIngestion: false,
+      startupContextDelivery: false,
+      genericLaunch: true,
+      liveInput: true,
+      nativeResume: true,
+      cancelStop: true,
     }),
   }),
 ]);

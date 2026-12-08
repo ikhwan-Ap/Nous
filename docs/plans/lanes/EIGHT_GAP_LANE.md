@@ -28,7 +28,7 @@ running the product — see “Premise corrections” below.
 | 2 | Graphify hints → K5, and create annotations | #553 | **Unblocked and proven** — admission RED/GREEN on live PostgreSQL; a production annotation producer is still absent |
 | 3 | Relax capsule hint node-ID grammar | #554 | **Withdrawn — premise false** |
 | 4 | Compiled-context cache janitor lane | #555 | **Closed** — production wiring, positive deletion proof, review CLEAN, and all convergence gates green |
-| 5 | Live sources for `ratified` / `verified` | #558 | **Both halves closed** — `ratified` via PM producer + CLI, `verified` via the promoter-transaction emit; each with live RED/GREEN acceptance |
+| 5 | Live sources for `ratified` / `verified` | #558 | **Partially wired; runtime reachability open** — helper transaction paths and fixture receipts exist, but a live entrypoint for the accepted-checkpoint producer/promoter chain is not established by the current source audit |
 | 6 | Graphify cursor settled watermark | #556 | **Closed** |
 | 7 | Durable slug → lifecycle-ID mapping | #557 | **Closed** — resolver + drift guard; remaining sites audited, no unmeasured bug |
 | 8 | Fix the bugs | — | #556 and #557 were the two real ones; 3 and 4 were not bugs |
@@ -151,11 +151,12 @@ produces a node id this regex rejects.
 > audit text below is retained as history of why this was once blocked.
 
 
-L1/L2, retention planner, delete executor, and candidate reader all have
-test-only importers; no janitor lane is registered; K5 compiles without touching
-the cache. `deriveTaskCacheKeyInputs` additionally requires a
-`bindingGeneration` the task compiler does not emit — resolve that before
-registering the lane, or the lane keys on a value that never arrives.
+The original audit found the cache libraries unwired and the task compiler
+missing a binding-generation input. That premise is superseded by the closure
+above: the forward-only v2 path now receives the active submission generation,
+reads candidates before deriving the full key, validates the payload, and runs
+the registered janitor. The historical detail remains below to explain the
+original ordering concern; it is not current source status.
 
 ### Premise: measured, and the gap is upstream of the janitor
 
@@ -164,41 +165,32 @@ registering the lane, or the lane keys on a value that never arrives.
 | `compiled_context_cache_entries` rows | **0** |
 | …per project | none |
 | Production callers of `writeCompiledContextCacheEntry` | **0** (tests only) |
-| Production callers of `createCompiledContextCache` | **0** (tests only) |
-| Production callers of `compiled-context-candidate-reader` | **0** |
-| Live producer of `bindingGeneration` anywhere in the tree | **0** — `expansion-context-compiler.ts` declares it, and nothing calls that compiler either |
-| Guard on the wiring | `guards/host-control-registration.test.ts` asserts `SERVER` does **not** match `/compiled-context-cache\|createCompiledContextCache/` — *"production cache stays unwired"* |
+| Production callers of `createCompiledContextCache` | **Historical probe: 0** (superseded by `a27275f`) |
+| Production callers of `compiled-context-candidate-reader` | **Historical probe: 0** (superseded by `a27275f`) |
+| Live producer of `bindingGeneration` anywhere in the tree | **Historical probe: 0** (superseded by task-scoped submission wiring) |
+| Guard on the wiring | **Historical guard; superseded** — current source wires the v2 cache and janitor deliberately |
 
 **A janitor for an empty table with no writer would delete nothing, forever.**
-The cache is unwired at BOTH ends by an explicit, tested decision, and the
-server today calls `composeMandatoryTaskProjection` directly — no cache in the
-path. So "cache mati, buat janitornya" is real, but the janitor is the *last*
-step, not the first: a lane that evicts from a table nothing fills is
-ceremony, and registering it would report healthy zero-work passes forever —
-the same false-idle shape gap 7 just fixed.
+This historical section captured why a janitor was not registered before a
+writer existed. It is retained as audit history only; the current server path
+and worker registration are described in the closure above.
 
-Order that actually closes this: (1) emit `bindingGeneration` from the task
-compile path, since without it `deriveTaskCacheKeyInputs` cannot key at all;
-(2) wire the write path so rows exist — which means amending that guard
-deliberately, not silently; (3) then register the janitor, which at that point
-has something to collect and can be proven by rows disappearing.
+The historical ordering proposal is superseded by the forward-only v2
+implementation. The current contract preserves the frozen compiler boundary,
+adds the task-scoped identity needed by the host admission path, and keeps
+janitor deletion separate from lifecycle authority.
 
-Not started: step 1 is a change to a FROZEN compiler contract
-(`TASK_CONTEXT_COMPILER_VERSION`), so it needs an explicit decision about
-whether the frozen key schema moves or a new purpose is added beside it. That
-is a design question, not a mechanical fix, and it is flagged here rather than
-guessed at.
+## 5 — Live sources for ratified / verified (partially wired; reachability open)
 
-## 5 — Live sources for ratified / verified (closed)
+The original audit premise below is historical. Current source inspection finds a
+non-test helper path through `accepted-checkpoint-producer.ts` into
+`promoteVerifiedArtifact`, but does not establish a runtime entrypoint for that
+producer. Fixture receipts are not production reachability or parent acceptance.
 
-No non-test producer exists for `lifecycle:decision:ratified` or
-`lifecycle:evidence:verified`. Consequence: the invalidation lane has no live
-source, and two of the milestone lane's four event types are dormant.
-
-The user's correction stands: **the source already exists.** `projects/` holds
-1,569 markdown files across sixteen projects, including full plan/decision
-structure under `projects/<slug>/nous-workspace/`. Read that corpus before
-writing any emitter — do not invent a producer.
+The user's correction remains useful: **the source already exists.** `projects/`
+holds the project corpus, including plan/decision structure under
+`projects/<slug>/nous-workspace/`. Read that corpus before writing an emitter —
+do not invent a producer.
 
 ### Premise: measured, and the two halves differ
 
@@ -213,13 +205,12 @@ The audit treated the two event types as one gap. They are not:
 | `decision_authority_store` rows | 17 |
 | `lifecycle:` types actually in the ledger | `artifact:promoted` 145, `decision:ratified` 13, `main_resume:published` 2 |
 
-So `ratified` has a WRITE PATH that tests exercise but no production caller,
-while `verified` has neither. Those need different work and should not be
-planned as one item. `lifecycle:artifact:promoted` (145 rows) is the shape to
-copy: `promoteVerifiedArtifact` writes the registry row, run receipt, evidence
-binding, and the event in ONE transaction — which is exactly why
-`host-event-projector.ts` can list it as worker-owned and merely advance the
-cursor past it.
+This historical probe showed that `ratified` had a test-exercised write path
+and `verified` had no emitted rows at that checkpoint. The distinction remains:
+these require separate reachability work and must not be collapsed into one
+acceptance claim. `promoteVerifiedArtifact` still writes the registry row, run
+receipt, evidence binding, and event in one transaction; its helper caller is
+not by itself proof of a live runtime producer.
 
 Corpus sizes, for scoping the reader: `my-monorepo` 1,226 md, `hermes` 304,
 `isic` 26, `fraud-report-system` 14, `inahrsregistry` 8, `nous` 4, rest ≤3.

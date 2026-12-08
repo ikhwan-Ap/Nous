@@ -39,7 +39,9 @@ test('server supplies host-control scope it owns, never caller-supplied scope', 
   assert.match(SERVER, /resolveRegisteredLifecycleProjectId/, 'uses durable registry resolver');
   assert.match(SERVER, /resolveCanonicalExecution\s*=\s*createCanonicalExecutionResolver/, 'resolver injected once for both surface and ingest');
   assert.match(SERVER, /composeMandatoryTaskProjection/, 'server injects the default-off task-context composer');
-  assert.match(SERVER, /composeTaskContext:\s*\(execution\)\s*=>/, 'service owns task-context composition');
+  assert.ok(/const composeTaskContext:[^\n]+ = \(execution\) => composeMandatoryTaskProjection\(/.test(block),
+    'one server-owned composer is shared by native admission and controls');
+  assert.ok(/createHostControlService\(\{ resolveCanonicalExecution, composeTaskContext \}\)/.test(block));
   assert.match(SERVER, /resolveKnowledgeOverview:\s*\(input\)\s*=>\s*resolveOrientationKnowledgeOverview\(input,\s*\{\s*env:\s*process\.env\s*\}\)/s,
     'task composer receives the existing flag-gated K4 resolver lazily');
   assert.match(SERVER, /registeredProjectSlug:\s*requestProject/,
@@ -93,19 +95,61 @@ test('server supplies host-control scope it owns, never caller-supplied scope', 
 
 test('host-control is auth-protected and rate-limited like every other control surface', () => {
   // Starting and stopping admitted work is the most privileged thing this
-  // server exposes. It must sit behind the same bearer-token and rate-limit
-  // gate as the other mutating API prefixes, not below it.
-  const prefixes = SERVER.slice(
-    SERVER.indexOf('const PROTECTED_PREFIXES ='),
-  ).split('\n')[0];
-  assert.match(prefixes, /'\/api\/host-control'/);
+  // server exposes. It must sit behind the default-deny /api bearer-token and
+  // rate-limit gate, not below it, with GET /api/health as the sole exemption.
+  assert.doesNotMatch(SERVER, /\bPROTECTED_PREFIXES\b/, 'default-open prefix list must stay removed');
+  const fnBlock = declarationBlock(SERVER, 'function requiresProtection(', '\n}');
+  assert.match(fnBlock, /method === 'GET' && url === '\/api\/health'/);
+  assert.match(fnBlock, /replace\(\/\\\/\+\/g,\s*'\/'\)/);
+  assert.ok(
+    fnBlock.indexOf("url === '/api/health'") < fnBlock.indexOf("replace(/\\/+"),
+    'raw GET /api/health exemption must run before slash collapsing so //api/health stays protected',
+  );
+  assert.match(fnBlock, /pathname === '\/api' \|\| pathname\.startsWith\('\/api\/'\)/);
+  assert.match(fnBlock, /split\('\/'\)\.filter\(Boolean\)\[0\] === 'api'/);
+  assert.equal((fnBlock.match(/return false;/g) ?? []).length, 1, 'GET /api/health must be the only exemption');
+  assert.doesNotMatch(fnBlock, /host-control/, 'host-control must never be exempted from protection');
 
   // The gate runs before the fan-in, so registration must come after it.
+  const gateIdx = SERVER.indexOf('if (requiresProtection(req.method, req.url))');
+  assert.ok(gateIdx >= 0, 'protection gate must exist in server.ts');
   assert.ok(
-    SERVER.indexOf('if (requiresProtection(req.url))')
-      < SERVER.indexOf('await routeHostControl(req, res, {'),
+    gateIdx < SERVER.indexOf('await routeHostControl(req, res, {'),
     'host-control must be registered after the protection gate',
   );
+});
+
+test('the native credential authorizes admission exclusively, and reads only alongside the API token', () => {
+  // Two boundaries meet at this gate and neither may absorb the other.
+  //
+  // Admission stays reachable ONLY by the native credential: the top-level API
+  // token must not become a second way to start work. Desktop reads are the
+  // opposite — the website preview reaches them with the API token through the
+  // Vite proxy, so the native credential is an ADDITIONAL path, not a
+  // replacement, or the browser UI loses its own data.
+  const gateStart = SERVER.indexOf('if (requiresProtection(req.method, req.url))');
+  assert.ok(gateStart >= 0, 'the protection gate marker must exist');
+  const gate = SERVER.slice(
+    gateStart,
+    SERVER.indexOf('const requestSession = await requestSessionScope(req)'),
+  );
+  assert.ok(gate.length > 0, 'the protection gate must be locatable');
+  // Comments are allowed to sit between the condition and its branches, so the
+  // branch is matched on its own line rather than adjacent to the condition.
+  assert.match(gate, /isNativeAdmissionPath\(req\.url\)/,
+    'admission must be distinguished from ordinary protected paths');
+  assert.match(gate, /^\s*\?\s*nativeAuthorized\s*$/m,
+    'admission must resolve to the native credential alone');
+  assert.match(gate, /authorized\(req\)\s*\|\|\s*nativeAuthorized/,
+    'every other protected path keeps API-token auth and gains the native credential');
+
+  // The renderer must never be able to spend this credential itself. A fetch
+  // from the webview always carries an Origin; the Rust host's loopback request
+  // does not, so an absent Origin is what separates them.
+  assert.match(gate, /req\.headers\.origin === undefined\s*&&\s*nativeEndpoint\.authorized\(/s,
+    'a native-credential request must carry no Origin');
+  assert.match(gate, /nativeEndpoint\.authorized\(req\.url, req\.headers\.authorization, req\.method\)/,
+    'the method must reach the allow-list so a read path cannot be written');
 });
 
 test('host-control seam never imports a host-specific execution controller', () => {

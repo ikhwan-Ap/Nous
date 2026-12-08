@@ -1,6 +1,7 @@
 import {
   ADMISSION_CLASSES,
 } from './admission-classification.js';
+import { ACTIVE_CREDENTIAL_SOURCES } from './k2-jev-adapter.js';
 import type {
   CandidateReceiptResult,
   KnowledgeCandidateReceipt,
@@ -15,6 +16,7 @@ export const KNOWLEDGE_CANDIDATE_RECEIPT_COLUMNS = [
   'knowledge_id', 'version_no', 'capsule_id',
   'classification', 'requires_review', 'review_kind', 'review_reason',
   'dependencies', 'governing_decision_ids', 'authority_granted',
+  'p_calibrated', 'uncertainty', 'calibration_profile_id', 'choice_reason_code', 'active_source',
   'recorded_at',
 ] as const;
 
@@ -40,6 +42,14 @@ function validIds(value: unknown): value is string[] {
   return true;
 }
 
+function validUnitNumber(value: unknown): boolean {
+  return value === undefined || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1);
+}
+
+function validOptionalId(value: unknown): boolean {
+  return value === undefined || (typeof value === 'string' && ID_RE.test(value));
+}
+
 function validReceipt(value: unknown): value is KnowledgeCandidateReceipt {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
@@ -57,6 +67,11 @@ function validReceipt(value: unknown): value is KnowledgeCandidateReceipt {
     || item.authorityGranted !== false
     || !validIds(item.dependencies)
     || !validIds(item.governingDecisionIds)
+    || !validUnitNumber(item.pCalibrated)
+    || !validUnitNumber(item.uncertainty)
+    || !validOptionalId(item.calibrationProfileId)
+    || !validOptionalId(item.choiceReasonCode)
+    || (item.activeSource !== undefined && !(ACTIVE_CREDENTIAL_SOURCES as readonly unknown[]).includes(item.activeSource))
   ) return false;
 
   const request = item.reviewRequest;
@@ -72,6 +87,13 @@ function sameArray(left: unknown, right: string[]): boolean {
   return Array.isArray(left)
     && left.length === right.length
     && left.every((value, index) => value === right[index]);
+}
+
+function sameNullableNumber(left: unknown, right: number | null): boolean {
+  if (left === null || left === undefined) return right === null;
+  if (right === null) return false;
+  const parsed = Number(left);
+  return Number.isFinite(parsed) && Math.abs(parsed - right) <= 1e-12;
 }
 
 export async function persistKnowledgeCandidateReceipt(
@@ -96,6 +118,11 @@ export async function persistKnowledgeCandidateReceipt(
     receipt.dependencies,
     receipt.governingDecisionIds,
     false,
+    receipt.pCalibrated ?? null,
+    receipt.uncertainty ?? null,
+    receipt.calibrationProfileId ?? null,
+    receipt.choiceReasonCode ?? null,
+    receipt.activeSource ?? null,
   ];
   try {
     const inserted = await client.query(
@@ -103,12 +130,14 @@ export async function persistKnowledgeCandidateReceipt(
          project_id, job_id, operation_id, proposal_id,
          knowledge_id, version_no, capsule_id,
          classification, requires_review, review_kind, review_reason,
-         dependencies, governing_decision_ids, authority_granted
+         dependencies, governing_decision_ids, authority_granted,
+         p_calibrated, uncertainty, calibration_profile_id, choice_reason_code, active_source
        ) VALUES (
          $1::uuid,$2::text,$3::text,$4::text,
          $5::text,$6::int,$7::text,
          $8::text,$9::boolean,$10::text,$11::text,
-         $12::text[],$13::text[],$14::boolean
+         $12::text[],$13::text[],$14::boolean,
+         $15::double precision,$16::double precision,$17::text,$18::text,$19::text
        )
        ON CONFLICT (project_id, job_id, operation_id, proposal_id) DO NOTHING
        RETURNING true AS inserted`,
@@ -120,7 +149,8 @@ export async function persistKnowledgeCandidateReceipt(
     const existing = await client.query(
       `SELECT knowledge_id, version_no, capsule_id, classification,
               requires_review, review_kind, review_reason,
-              dependencies, governing_decision_ids, authority_granted
+              dependencies, governing_decision_ids, authority_granted,
+              p_calibrated, uncertainty, calibration_profile_id, choice_reason_code, active_source
          FROM knowledge_candidate_receipts
         WHERE project_id = $1::uuid AND job_id = $2::text
           AND operation_id = $3::text AND proposal_id = $4::text`,
@@ -139,6 +169,11 @@ export async function persistKnowledgeCandidateReceipt(
       && sameArray(row.dependencies, receipt.dependencies)
       && sameArray(row.governing_decision_ids, receipt.governingDecisionIds)
       && row.authority_granted === false
+      && sameNullableNumber(row.p_calibrated, receipt.pCalibrated ?? null)
+      && sameNullableNumber(row.uncertainty, receipt.uncertainty ?? null)
+      && (row.calibration_profile_id ?? null) === (receipt.calibrationProfileId ?? null)
+      && (row.choice_reason_code ?? null) === (receipt.choiceReasonCode ?? null)
+      && (row.active_source ?? null) === (receipt.activeSource ?? null)
     ) {
       return { ok: true, status: 'duplicate' };
     }

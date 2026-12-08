@@ -10,6 +10,8 @@ import { SmokeRuntimeProbe } from './SmokeRuntimeProbe';
 import { SmokeChecklist } from './SmokeChecklist';
 import { SmokeJudgeVerdict } from './SmokeJudgeVerdict';
 import { SmokeAcceptanceGates } from './SmokeAcceptanceGates';
+import { CanonicalAcceptance } from './CanonicalAcceptance';
+import { readWorkspaceProjection } from '@/lib/workspace-projection';
 import { manualReleaseChecks } from './smoke-gates';
 
 export function SmokePage() {
@@ -26,6 +28,23 @@ export function SmokePage() {
     queryFn: () => fetchWithAuth<SmokeChecklistV2>(withProjectSlug('/api/smoke/checklist/v2')),
     enabled: !!activeProject,
   });
+
+  // The canonical lifecycle read. It answers a different question from the
+  // smoke files below it: what the lifecycle model records as accepted, rather
+  // than what a probe observed or an operator ticked by hand.
+  const workspaceQuery = useQuery({
+    queryKey: ['workspace-projection', activeProject],
+    queryFn: () => fetchWithAuth<unknown>(withProjectSlug('/api/lifecycle/workspace-projection')),
+    enabled: !!activeProject,
+  });
+
+  // A failed request and a malformed body are the same thing here: the
+  // projection was not read. Neither may render as an empty-but-fine checklist.
+  const workspace = workspaceQuery.isError
+    ? readWorkspaceProjection(undefined)
+    : workspaceQuery.data === undefined
+      ? null
+      : readWorkspaceProjection(workspaceQuery.data);
 
   const data = smokeQuery.data;
   const runtimeProbe = data?.runtimeProbe;
@@ -57,8 +76,10 @@ export function SmokePage() {
     <div className="space-y-6">
       {/* The heading renders in every state — loading, failed, and empty — so
           the route always carries an accessible name. */}
+      {/* The shell's stage header names this section ("Acceptance checks"),
+          so the page heading said it a second time. The progress line below
+          is a reading, not a restatement, and it keeps its own live region. */}
       <div>
-        <h1 className="text-base font-medium text-foreground">Acceptance</h1>
         {/* Progress reads as a sentence; a missing verdict says so rather than
             rendering "N/A". */}
         <p className="mt-1 text-[13px] text-muted-foreground">
@@ -86,6 +107,10 @@ export function SmokePage() {
         <ErrorAlert title="Acceptance unavailable" message={describeApiFailure(smokeQuery.error)} />
       ) : (
         <>
+          {/* First, because it is the lifecycle model. Everything below it is
+              diagnostics or a hand-edited operator claim. */}
+          <CanonicalAcceptance read={workspace} />
+
           <SmokeAcceptanceGates summary={data} checklist={checklist} />
 
           {/* Runtime Probe Routes */}

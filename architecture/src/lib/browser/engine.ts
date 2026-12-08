@@ -1,9 +1,10 @@
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createServer } from 'node:net';
+import { performance } from 'node:perf_hooks';
 import { generateNonce, INJECTED_SELECT_UI_SCRIPT } from './inject.js';
 import { captureEvidentiaryDigest, buildSummary } from './evidence.js';
 import { insertSelection } from './store.js';
@@ -104,6 +105,75 @@ async function awaitSolePageTarget(port: number): Promise<{ id: string; url: str
   throw new Error(`sole page target not observed: ${last}`);
 }
 
+// ── Teardown observability (ephemeral, in-memory, bounded) ──
+//
+// Diagnostics only. Nothing here is persisted, and nothing here participates in
+// teardown's control flow or retry timing. The record exists so that the next
+// occurrence of the intermittent "profile still present" failure carries its own
+// cause instead of requiring a rerun.
+
+/** One `rm` attempt: when it ran (ms since teardown entry) and how it ended. */
+export interface TeardownAttemptRecord {
+  attempt: number;
+  /** ms from teardown entry to the start of this `rm` call. */
+  startedAtMs: number;
+  /** ms the `rm` call itself took. */
+  durationMs: number;
+  outcome: 'ok' | 'error';
+  /** errno string (EBUSY / EPERM / ENOTEMPTY / ...), or 'UNKNOWN'. Never a path or message body. */
+  code?: string;
+  /** numeric errno, useful when the string code is UNKNOWN. */
+  errno?: number;
+  syscall?: string;
+}
+
+export interface TeardownRecord {
+  /** Profile directory basename only (`nous-cdp-*`) — never the absolute path. */
+  profile: string;
+  /** ms spent in page.close / context.close / browser.close before the first `rm`. */
+  closeMs: number;
+  /** Close-phase failures, previously swallowed entirely. */
+  closeErrors: Array<{ phase: 'page' | 'context' | 'browser'; code: string }>;
+  attempts: TeardownAttemptRecord[];
+  /** 'deleted' = an `rm` returned; 'gave-up' = the whole retry budget was spent. */
+  result: 'deleted' | 'gave-up';
+  /** ms from teardown entry to the moment the result was decided. */
+  totalMs: number;
+  /** Entry names still present at give-up (Chromium's own fixed profile entries), capped. */
+  residual?: string[];
+  residualTruncated?: boolean;
+  /** Set when the residual listing itself failed. */
+  residualError?: string;
+}
+
+const TEARDOWN_LOG_LIMIT = 32;
+const RESIDUAL_ENTRY_LIMIT = 24;
+const _teardownLog: TeardownRecord[] = [];
+
+/**
+ * Read the bounded in-memory teardown diagnostics.
+ *
+ * Ephemeral runtime output for tests and local debugging. Never written to
+ * durable lifecycle state, evidence, or Git.
+ */
+export function readTeardownRecords(): readonly TeardownRecord[] {
+  return _teardownLog.slice();
+}
+
+/** Test isolation for the diagnostics buffer. */
+export function clearTeardownRecords(): void {
+  _teardownLog.length = 0;
+}
+
+function errnoCode(e: unknown): string {
+  return (e as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN';
+}
+
+function recordTeardown(rec: TeardownRecord): void {
+  _teardownLog.push(rec);
+  if (_teardownLog.length > TEARDOWN_LOG_LIMIT) _teardownLog.shift();
+}
+
 /**
  * Owner shutdown: close page/context (interrupts in-flight ops), then delete
  * the profile.
@@ -114,19 +184,84 @@ async function awaitSolePageTarget(port: number): Promise<{ id: string; url: str
  * A profile that survives the whole budget is a real leak of an owned disposable
  * resource, so it is reported instead of being swallowed — silent failure is
  * what let stale profiles accumulate.
+ *
+ * The retry budget (6 attempts, 250ms apart) is deliberately unchanged here.
+ * Everything added below observes it; nothing alters it.
  */
 async function teardown(s: Pick<StoredSession, 'context' | 'browser' | 'page' | 'profileDir'>): Promise<void> {
-  try { await s.page.close({ runBeforeUnload: false }); } catch { /* already gone */ }
-  try { await s.context.close(); } catch { /* already gone */ }
-  try { await s.browser?.close(); } catch { /* persistent context owns shutdown */ }
+  const t0 = performance.now();
+  const profile = basename(s.profileDir);
+  const closeErrors: TeardownRecord['closeErrors'] = [];
+  try { await s.page.close({ runBeforeUnload: false }); } catch (e) { closeErrors.push({ phase: 'page', code: errnoCode(e) }); /* already gone */ }
+  try { await s.context.close(); } catch (e) { closeErrors.push({ phase: 'context', code: errnoCode(e) }); /* already gone */ }
+  try { await s.browser?.close(); } catch (e) { closeErrors.push({ phase: 'browser', code: errnoCode(e) }); /* persistent context owns shutdown */ }
+  const closeMs = performance.now() - t0;
+
+  const attempts: TeardownAttemptRecord[] = [];
   let last: unknown;
   for (let i = 0; i < 6; i++) {
-    try { await rm(s.profileDir, { recursive: true, force: true }); return; }
-    catch (e) { last = e; await new Promise(r => setTimeout(r, 250)); }
+    const started = performance.now();
+    try {
+      await rm(s.profileDir, { recursive: true, force: true });
+      attempts.push({ attempt: i, startedAtMs: started - t0, durationMs: performance.now() - started, outcome: 'ok' });
+      const rec: TeardownRecord = { profile, closeMs, closeErrors, attempts, result: 'deleted', totalMs: performance.now() - t0 };
+      recordTeardown(rec);
+      // Only noisy when the first attempt did not already succeed: a retry that
+      // eventually worked is the signal that separates "slow handle release"
+      // from "gave up", and its absence from earlier captures is itself a fact.
+      if (i > 0 || closeErrors.length > 0) {
+        console.error('browser profile cleanup retried', {
+          profile, result: 'deleted', succeededOnAttempt: i,
+          closeMs: Math.round(closeMs), totalMs: Math.round(rec.totalMs),
+          codes: attempts.filter(a => a.outcome === 'error').map(a => a.code),
+          closeErrors,
+        });
+      }
+      return;
+    }
+    catch (e) {
+      const err = e as NodeJS.ErrnoException;
+      attempts.push({
+        attempt: i, startedAtMs: started - t0, durationMs: performance.now() - started,
+        outcome: 'error', code: errnoCode(e), errno: err?.errno, syscall: err?.syscall,
+      });
+      last = e;
+      await new Promise(r => setTimeout(r, 250));
+    }
   }
-  // Bounded diagnostic: error code only, no raw filesystem body or message.
-  const code = (last as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN';
+
+  // Give-up path only. Everything below runs after the retry budget is already
+  // spent, so it cannot change how many attempts ran or how long they waited.
+  let residual: string[] | undefined;
+  let residualTruncated = false;
+  let residualError: string | undefined;
+  try {
+    // Entry names only — these are Chromium's own fixed profile entries in a
+    // server-created disposable directory, never user content or a full path.
+    const entries = await readdir(s.profileDir);
+    residualTruncated = entries.length > RESIDUAL_ENTRY_LIMIT;
+    residual = entries.slice(0, RESIDUAL_ENTRY_LIMIT);
+  } catch (e) {
+    residualError = errnoCode(e);
+  }
+
+  const totalMs = performance.now() - t0;
+  const code = errnoCode(last);
+  recordTeardown({ profile, closeMs, closeErrors, attempts, result: 'gave-up', totalMs, residual, residualTruncated, residualError });
+
+  // Bounded diagnostic: error codes, timings, and Chromium's own entry names.
+  // No raw filesystem body, no absolute path, no exception message.
   console.error('browser profile cleanup failed', { code });
+  console.error('browser profile cleanup gave up', {
+    profile,
+    closeMs: Math.round(closeMs),
+    closeErrors,
+    gaveUpAfterMs: Math.round(totalMs),
+    attempts: attempts.map(a => ({ n: a.attempt, atMs: Math.round(a.startedAtMs), tookMs: Math.round(a.durationMs), code: a.code, errno: a.errno, syscall: a.syscall })),
+    residual,
+    residualTruncated,
+    residualError,
+  });
 }
 
 // ── Locks ──

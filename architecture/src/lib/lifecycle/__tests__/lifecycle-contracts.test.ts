@@ -102,7 +102,7 @@ test('contract constants freeze the approved vocabulary', () => {
   assert.equal(LIFECYCLE_CONTRACT_VERSION, '1');
   assert.deepEqual(PLAN_STATES, ['proposed', 'approved', 'active', 'blocked', 'verified', 'achieved', 'stale', 'superseded']);
   assert.deepEqual(ACCEPTANCE_CLOSURE_CLASSES, ['deterministic', 'pm_review', 'security_review', 'legal_review']);
-  assert.deepEqual(EVENT_SOURCES, ['claude-code-hook', 'nous-worker', 'nous-mcp', 'pm-controller']);
+  assert.deepEqual(EVENT_SOURCES, ['claude-code-hook', 'nous-worker', 'nous-mcp', 'pm-controller', 'acp-host']);
   assert.deepEqual(FACADE_NAMES, ['route_request', 'authorize_action', 'workspace', 'authority', 'answer_guard', 'repo', 'graph', 'evidence', 'memory', 'orchestrate', 'submit_result', 'job_status', 'knowledge_dispatch']);
 });
 

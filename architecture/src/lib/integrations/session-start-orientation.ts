@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, statSync, lstatSync, existsSync } from 'node:fs';
 import { join, resolve, isAbsolute, relative } from 'node:path';
-import { normalizeProjectSlug } from '../persistence/project-ensure.js';
+import { normalizeProjectSlug } from '../persistence/project-slug.js';
 import { containsBareSecret, redactSecrets } from '../security/redaction.js';
 import { ID_RE } from '../lifecycle/contracts.js';
 

@@ -101,10 +101,10 @@ export function AlertsPage() {
           >
             <MaterialSymbol name="notifications" size={19} />
           </span>
-          <div className="min-w-0">
-            <h1 className="text-base font-semibold text-foreground">Attention</h1>
-            <p className="mt-1 text-sm text-muted-foreground">{description}</p>
-          </div>
+          {/* The shell's stage header names this section ("Attention queue"),
+              so the page heading repeated it. The description states what the
+              queue currently holds, which the title cannot. */}
+          <p className="min-w-0 text-sm text-muted-foreground">{description}</p>
         </div>
       </header>
 
@@ -231,7 +231,11 @@ export function AlertsPage() {
           {alertsQuery.isLoading ? (
             <LoadingSkeleton type="card" count={3} />
           ) : (
-            <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
+            /* The approved surface is one full-width queue with a drawer that
+               slides over it (`.op-drawer{position:absolute;top:0;right:0;
+               bottom:0}`), not a permanently reserved second column. `relative`
+               is what that overlay anchors to. */
+            <div className="relative">
               <section aria-label={view === 'queue' ? 'Attention queue' : 'Attention map'}>
                 {visible.length === 0 ? (
                   <Card className="border-dashed shadow-none">
@@ -346,66 +350,75 @@ export function AlertsPage() {
                 )}
               </section>
 
-              {/* Bounded detail drawer. */}
-              <aside id="attention-drawer" aria-live="polite" className="min-w-0">
-                <Card className="py-0">
-                  <CardContent className="px-4 py-4">
-                    {drawer ? (
-                      <>
-                        <div className="flex items-start gap-2.5">
-                          <MaterialSymbol
-                            name={drawer.icon}
-                            size={18}
-                            className="mt-0.5 shrink-0 text-muted-foreground"
-                          />
-                          <div className="min-w-0">
-                            <h2 className="text-sm font-semibold break-words text-foreground">
-                              {drawer.title}
-                            </h2>
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                              <SolidBadge variant={drawer.severityVariant}>
-                                {drawer.severity}
-                              </SolidBadge>
-                              <SolidBadge variant={drawer.statusVariant}>{drawer.status}</SolidBadge>
-                            </div>
-                          </div>
+              {/* Bounded detail drawer: closed until an issue is selected, and
+                  an overlay rather than a permanently reserved column, which
+                  took width to promise detail the operator had not asked for.
+                  The region stays MOUNTED while closed because every queue row
+                  names it through aria-controls — unmounting it would leave each
+                  control announcing a region that is not on the page. */}
+              <aside
+                id="attention-drawer"
+                aria-label="Attention detail"
+                aria-live="polite"
+                hidden={!drawer}
+                className={`absolute inset-y-0 right-0 z-20 w-[min(340px,calc(100%_-_60px))] min-w-0 flex-col overflow-y-auto border-l border-border bg-card shadow-lg ${
+                  drawer ? 'flex' : 'hidden'
+                }`}
+              >
+                {drawer && (
+                  <>
+                  <div className="flex h-11 flex-none items-center border-b border-border px-3">
+                    <strong className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
+                      {drawer.title}
+                    </strong>
+                    <button
+                      type="button"
+                      aria-label="Close attention detail"
+                      onClick={() => setSelectedId(null)}
+                      className="ml-2 inline-flex size-7 flex-none items-center justify-center rounded-md text-lg leading-none text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <div className="px-4 py-4">
+                    <div className="flex items-start gap-2.5">
+                      <MaterialSymbol
+                        name={drawer.icon}
+                        size={18}
+                        className="mt-0.5 shrink-0 text-muted-foreground"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <SolidBadge variant={drawer.severityVariant}>
+                            {drawer.severity}
+                          </SolidBadge>
+                          <SolidBadge variant={drawer.statusVariant}>{drawer.status}</SolidBadge>
                         </div>
-                        <dl className="mt-4 space-y-2.5 border-t border-border pt-3 text-xs">
-                          {drawer.facts.map((fact) => (
-                            <div key={fact.label} className="grid grid-cols-[8rem_minmax(0,1fr)] gap-3">
-                              <dt className="text-muted-foreground">{fact.label}</dt>
-                              <dd
-                                className={`min-w-0 break-words ${
-                                  fact.available
-                                    ? `text-foreground ${fact.mono ? 'font-mono' : ''}`
-                                    : 'text-muted-foreground/70 italic'
-                                }`}
-                              >
-                                {fact.value}
-                              </dd>
-                            </div>
-                          ))}
-                        </dl>
-                        <p className="mt-3 border-t border-border pt-3 text-[11px] leading-relaxed text-muted-foreground">
-                          Rows marked “{ATTENTION_UNAVAILABLE}” have no field in the alerts contract.
-                          They are shown so the gap is visible rather than filled in.
-                        </p>
-                      </>
-                    ) : (
-                      <div className="py-8 text-center">
-                        <MaterialSymbol
-                          name="inventory_2"
-                          size={22}
-                          className="mx-auto text-muted-foreground/50"
-                        />
-                        <p className="mt-2 text-sm font-medium text-foreground">Select an issue</p>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          Choose a row to see the facts this contract records for it.
-                        </p>
                       </div>
-                    )}
-                  </CardContent>
-                </Card>
+                    </div>
+                    <dl className="mt-4 space-y-2.5 border-t border-border pt-3 text-xs">
+                      {drawer.facts.map((fact) => (
+                        <div key={fact.label} className="grid grid-cols-[8rem_minmax(0,1fr)] gap-3">
+                          <dt className="text-muted-foreground">{fact.label}</dt>
+                          <dd
+                            className={`min-w-0 break-words ${
+                              fact.available
+                                ? `text-foreground ${fact.mono ? 'font-mono' : ''}`
+                                : 'text-muted-foreground/70 italic'
+                            }`}
+                          >
+                            {fact.value}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                    <p className="mt-3 border-t border-border pt-3 text-[11px] leading-relaxed text-muted-foreground">
+                      Rows marked “{ATTENTION_UNAVAILABLE}” have no field in the alerts contract.
+                      They are shown so the gap is visible rather than filled in.
+                    </p>
+                  </div>
+                  </>
+                )}
               </aside>
             </div>
           )}

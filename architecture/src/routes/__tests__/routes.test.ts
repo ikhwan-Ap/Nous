@@ -34,9 +34,23 @@ test('server initializes browser tasks schema once before reconciliation', () =>
   assert.match(source, /if \(!result\.ok\)[\s\S]*?return;[\s\S]*?reconcileStaleLocks/);
 });
 
-test('server SSE route is behind existing auth prefixes and generic 500s stay bounded', () => {
+test('server SSE route is behind default-deny /api auth and generic 500s stay bounded', () => {
   const source = readFileSync(join(sourceRoot, '..', 'server.ts'), 'utf8');
-  assert.match(source, /PROTECTED_PREFIXES = \[[^\]]*\/api\/events/);
+  assert.doesNotMatch(source, /\bPROTECTED_PREFIXES\b/);
+  const fnBlock = source.match(/function requiresProtection\([\s\S]*?\n\}/)?.[0] ?? '';
+  assert.ok(fnBlock, 'server.ts must define default-deny requiresProtection');
+  assert.match(fnBlock, /method === 'GET' && url === '\/api\/health'/);
+  assert.match(fnBlock, /replace\(\/\\\/\+\/g,\s*'\/'\)/);
+  assert.ok(
+    fnBlock.indexOf("url === '/api/health'") < fnBlock.indexOf("replace(/\\/+"),
+    'raw GET /api/health exemption must run before slash collapsing so //api/health stays protected',
+  );
+  assert.match(fnBlock, /pathname === '\/api' \|\| pathname\.startsWith\('\/api\/'\)/);
+  assert.match(fnBlock, /split\('\/'\)\.filter\(Boolean\)\[0\] === 'api'/);
+  assert.equal((fnBlock.match(/return false;/g) ?? []).length, 1, 'GET /api/health must be the sole exemption');
+  const gateIdx = source.indexOf('if (requiresProtection(req.method, req.url))');
+  const eventsIdx = source.indexOf('routeEvents(req, res');
+  assert.ok(gateIdx > 0 && eventsIdx > gateIdx, 'SSE routeEvents must sit behind the default-deny /api auth gate');
   // Startup serves no request, so it has no session: it must scope cleanup to
   // the configured project identity and never invent one.
   assert.match(source, /cleanupOldSelections\([^)]*configuredProjectSlug/);
@@ -282,14 +296,21 @@ test('routes: project intel graphify status preserves its response', async () =>
   assert.equal(statusRes.statusCode, 200);
   assert.match(statusRes.body, /available/);
 
-  // The build endpoint now records a durable ask; it never builds or imports.
+  // The build endpoint now records a durable ask for the active project; it never builds or imports.
   // Full contract coverage lives in graphify-rebuild-routes.test.ts.
   const buildRes = new MockResponse();
-  const buildHandled = await routeProjectIntel(mockRequest('POST', '/api/projects/build-graphify', { projectSlug: 'new-app' }), buildRes as never, baseCtx);
+  const buildHandled = await routeProjectIntel(mockRequest('POST', '/api/projects/build-graphify', { projectSlug: 'app' }), buildRes as never, baseCtx);
   assert.equal(buildHandled, true);
   assert.equal(buildRes.statusCode, 202);
   assert.match(buildRes.body, /"status":"requested"/);
   assert.doesNotMatch(buildRes.body, /"imported"/);
+
+  // Cross-project requests fail closed with 403 active_project_mismatch.
+  const mismatchRes = new MockResponse();
+  const mismatchHandled = await routeProjectIntel(mockRequest('POST', '/api/projects/build-graphify', { projectSlug: 'new-app' }), mismatchRes as never, baseCtx);
+  assert.equal(mismatchHandled, true);
+  assert.equal(mismatchRes.statusCode, 403);
+  assert.match(mismatchRes.body, /active_project_mismatch/);
 });
 
 /**
@@ -325,6 +346,7 @@ test('routes: graphify rebuild endpoints carry one canonical slug into the durab
       mockRequest('POST', url, { projectSlug: '  sample-project  ' }),
       res as never,
       rebuildCtx({
+        activeProjectSlug: 'sample-project',
         requestGraphifyRebuild: async (input: { registeredProjectSlug: string }) => {
           seen.push(input.registeredProjectSlug);
           return { ok: true as const, status: 'requested' as const, eventId: '1' };

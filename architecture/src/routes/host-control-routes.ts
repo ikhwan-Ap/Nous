@@ -5,6 +5,7 @@ import { corsHeaders } from '../lib/http/cors.js';
 import { errorStatus } from '../lib/http/errors.js';
 import { readJson } from '../lib/http/json.js';
 import { createClaudeHostControlEventIngest } from '../lib/integrations/claude-host-control-adapter.js';
+import { resolveHostExecution } from '../lib/integrations/host-control-admission.js';
 import {
   validateHostControlEvent,
   type CanonicalExecutionResolution,
@@ -111,6 +112,38 @@ export async function routeHostControl(
 
   if (req.method === 'GET' && (path === `${HOST_CONTROL_PREFIX}/capabilities` || path.startsWith(`${HOST_CONTROL_PREFIX}/capabilities?`))) {
     json(req, res, ctx, 200, ctx.service.capabilities());
+    return true;
+  }
+
+  // Whether ONE named execution is admitted, so a pane can bind to real work
+  // instead of an identity it made up. Read-only: it starts nothing, and the
+  // project and session in the answer are the server's own scope, never the
+  // caller's. An unresolved execution carries no identity back, because
+  // echoing the requested id would let the pane offer controls over work no
+  // authority ever admitted.
+  if (req.method === 'GET' && (path === `${HOST_CONTROL_PREFIX}/admission-status`
+    || path.startsWith(`${HOST_CONTROL_PREFIX}/admission-status?`))) {
+    const refuse = (reason: string) => {
+      json(req, res, ctx, 200, { admitted: false, identity: null, reason });
+      return true;
+    };
+    const query = path.slice(path.indexOf('?') + 1);
+    const executionId = path.includes('?')
+      ? new URLSearchParams(query).get('executionId') ?? ''
+      : '';
+    const identity = { projectId: ctx.activeProjectId, sessionId: ctx.activeSessionId, executionId };
+    if (!ctx.resolveCanonicalExecution) return refuse('authority_unavailable');
+    const resolved = await resolveHostExecution(identity, ctx.resolveCanonicalExecution);
+    if (!resolved.ok) return refuse(resolved.reason);
+    json(req, res, ctx, 200, {
+      admitted: resolved.execution.state === 'admitted',
+      identity: {
+        projectId: resolved.execution.projectId,
+        sessionId: resolved.execution.sessionId,
+        executionId: resolved.execution.executionId,
+      },
+      reason: null,
+    });
     return true;
   }
 

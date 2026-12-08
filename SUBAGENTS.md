@@ -18,13 +18,33 @@ The coordinator alone:
 - adjudicates findings against live code and current contracts;
 - serially integrates overlapping or authority-bearing changes;
 - runs convergence gates;
-- commits and pushes reviewed-green checkpoints to
-  `fix/workspace-regressions` only when the PM has explicitly asked or a durable
-  standing authorization covers the branch and scope, as required by `AGENTS.md`;
+- commits and pushes reviewed-green checkpoints to the explicitly authorized
+  working branch only when the PM has explicitly asked or a durable standing
+  authorization covers the branch and scope, as required by `AGENTS.md`;
 - reconciles the master plan, PRD, DoD, living architecture, governance, and
   compact recovery status immediately after each accepted implementation wave.
 
 Agent output is evidence to verify, never acceptance by itself.
+
+### Current product and shared-repository boundary
+
+The PM approved Tauri/Rust as the first production host implementation on
+2026-09-09. The website is a UI/contract preview, not a Node PTY prerequisite.
+The Rust adapter may own an installed coding CLI process and its PTY; the CLI
+still owns its agent/model/tool loop, native permissions, and private session
+state. Owning a child process is not permission to reimplement Agent/Workflow,
+read credentials, or claim that interrupt/input/resume already work.
+
+Visual redesign remains owned by the PM's collaborator. The PM's follow-up on
+2026-09-09 assigns minimal integration of the existing React UI to the Tauri
+host lane; do not replace/redesign it or wait for redesign before native proof.
+Backend/contract workers may edit only the specific UI call sites/tests and
+package/desktop wiring assigned in their capsule; mockups and unrelated UI
+remain outside that handoff. Fetch and inspect the shared branch before
+publication, stage only reviewed owned files, and never reset or overwrite
+another contributor's changes. Documentation is checkpointed and pushed before
+the desktop implementation wave begins. No force push or implicit merge to
+`main` is authorized by this protocol.
 
 ## 2. Required dispatch contract
 
@@ -32,7 +52,7 @@ Every dispatch states all of the following explicitly:
 
 1. **Role:** exactly one of `read-only audit`, `implementation`, or `review`.
 2. **Goal:** one bounded outcome, not a general request to improve the repo.
-3. **Base:** full 40-character pushed SHA and authoritative worktree path.
+3. **Base:** full 40-character pushed SHA and authoritative checkout path.
 4. **Prerequisites:** accepted predecessor checkpoints and unresolved decisions.
 5. **Owned paths:** exact files/directories the agent may edit; empty for audits
    and reviews.
@@ -50,6 +70,9 @@ Every dispatch states all of the following explicitly:
     evidence exists.
 11. **Return contract:** concise status, findings/change summary, exact paths,
     checks and counts, concerns, and remaining ceiling.
+12. **Asset adoption:** `reuseDecision`, `assetLifecycle`, and `closure` under
+    the Nous lifecycle procedure. Reuse existing authority and contract owners;
+    do not create a second convention or retain raw probes as durable evidence.
 
 A prompt missing the base SHA, role, ownership, ceiling, or return contract is
 not ready to dispatch.
@@ -78,12 +101,12 @@ agent discovers an ownership conflict, it stops and returns a delta proposal.
 
 ## 4. Worktree and Git rules
 
-- Agents use the writable worktree supplied at launch and never switch a pinned
+- Agents use the writable checkout supplied at launch and never switch a pinned
   agent into another worktree.
 - Agent worktrees remain local-only. Agents do not push their branches.
 - Do not create, remove, reset, clean, or repoint worktrees unless the user
   explicitly requested that operation and unique work was checked first.
-- Do not run `npm install` inside `.claude/worktrees`.
+- Do not install dependencies inside a host worktree.
 - Do not use repository-wide stash, reset, checkout, or cleanup to compare work.
 - A mutation agent returns a diff and test evidence; the coordinator stages
   explicit reviewed paths and owns commit/push.

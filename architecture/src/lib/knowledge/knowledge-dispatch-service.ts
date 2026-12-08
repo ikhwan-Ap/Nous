@@ -1,5 +1,6 @@
 import {
   classifyKnowledgeAdmission,
+  type AdmissionCalibrationContext,
   type KnowledgeAdmissionClassification,
   type NeighborhoodRecord,
 } from './admission-classification.js';
@@ -9,6 +10,13 @@ import {
 } from './canonical-identity.js';
 import type { EligibleSourceClass } from './contracts.js';
 import { classifyK1Eligibility } from './eligibility.js';
+import type { ActiveCredentialSource } from './k2-jev-adapter.js';
+import type { ChoiceReasonCode } from './k2-model-selection.js';
+import {
+  prefilterSemanticCapsule,
+  type K2PrefilterNoopReceipt,
+  type K2PrefilterOptions,
+} from './k2-prefilter.js';
 import type {
   BoundedHostDispatchRequest,
   K2DispatchRequest,
@@ -60,6 +68,11 @@ export type KnowledgeCandidateReceipt = {
   reviewRequest?: ProposalReviewRequest;
   classification: KnowledgeAdmissionClassification['classification'];
   authorityGranted: false;
+  pCalibrated?: number;
+  uncertainty?: number;
+  calibrationProfileId?: string;
+  choiceReasonCode?: ChoiceReasonCode;
+  activeSource?: ActiveCredentialSource;
 };
 
 export type CandidateReceiptResult =
@@ -95,6 +108,18 @@ export type KnowledgeDispatchRuntimeDependencies = {
   complete: (
     claim: ClaimedKnowledgeDispatch,
   ) => Promise<{ ok: true; state: 'completed' } | { ok: false; error: string }>;
+  /**
+   * Present only when a K2 adapter is configured. Claim then grades the
+   * capsule through that adapter after the durable handoff. Absent means the
+   * historical handoff-only claim, unchanged.
+   */
+  dispatchSemantic?: (request: K2DispatchRequest) => Promise<K2TransportOutcome>;
+  prefilterOptions?: K2PrefilterOptions;
+  calibration?: AdmissionCalibrationContext;
+  readDispatchReceiptMeta?: () => {
+    choiceReasonCode?: ChoiceReasonCode;
+    activeSource?: ActiveCredentialSource;
+  } | undefined;
 };
 
 const CANDIDATE_DISPLAY_LABEL_MAX_BYTES = 200;
@@ -130,6 +155,7 @@ export type KnowledgeDispatchService = {
           contentDigest: string;
           sizeBytes: number;
         };
+        prefilterNoop?: K2PrefilterNoopReceipt;
       }
     | { status: 'rejected'; reason: string }
   >;
@@ -204,6 +230,125 @@ function dispatchRequest(claim: ClaimedKnowledgeDispatch): {
   return built.ok ? { request, capsule: built.value } : null;
 }
 
+async function acceptProposals(
+  deps: KnowledgeDispatchRuntimeDependencies,
+  claim: ClaimedKnowledgeDispatch,
+  request: K2DispatchRequest,
+  capsule: SemanticCapsule,
+  proposals: readonly ValidatedSemanticProposal[],
+  capsuleId: string,
+): Promise<
+  | {
+      status: 'accepted';
+      admitted: Array<{
+        proposalId: string;
+        knowledgeId: string;
+        versionNo: number;
+        requiresReview: boolean;
+        authorityGranted: false;
+      }>;
+    }
+  | { status: 'rejected'; reason: string }
+> {
+  const admitted: Array<{
+    proposalId: string;
+    knowledgeId: string;
+    versionNo: number;
+    requiresReview: boolean;
+    authorityGranted: false;
+  }> = [];
+  for (const proposal of proposals) {
+    const scope = deriveAdmissionScope(proposal, claim.job.sourceClass);
+    if (!scope.ok) return { status: 'rejected', reason: scope.error };
+    const neighborhood = await deps.readNeighborhood({
+      projectId: claim.projectId,
+      contextId: scope.scope.contextId,
+      knowledgeKind: proposal.knowledgeKind,
+      localKey: scope.scope.localKey!,
+    });
+    const classification = classifyKnowledgeAdmission({
+      candidate: proposal,
+      capsule,
+      scope: scope.scope,
+      neighborhood,
+      ...(deps.calibration !== undefined ? { calibration: deps.calibration } : {}),
+    });
+    if (!classification.ok) {
+      return { status: 'rejected', reason: 'classification_failed' };
+    }
+
+    const version = await deps.admit({
+      projectId: claim.projectId,
+      contextId: scope.scope.contextId,
+      knowledgeKind: proposal.knowledgeKind,
+      localKey: scope.scope.localKey!,
+      displayLabel: deriveCandidateDisplayLabel(proposal),
+      statement: proposal.statement,
+      assertionClass: proposal.assertionClass,
+      jobId: claim.job.jobId,
+      operationId: request.operationIdempotencyKey,
+      capsuleId,
+      leaseId: claim.lease.leaseId,
+      attempt: claim.lease.attempt,
+      leaseEpoch: claim.lease.leaseEpoch,
+      generation: claim.lease.generation,
+    });
+    if (!version.ok) {
+      return { status: 'rejected', reason: `admission_${version.error}` };
+    }
+
+    const effectiveReviewRequest = classification.value.reviewRequest ?? proposal.reviewRequest;
+    const dispatchMeta = deps.readDispatchReceiptMeta?.();
+    const receipt: KnowledgeCandidateReceipt = {
+      projectId: claim.projectId,
+      knowledgeId: version.identity.knowledgeId,
+      versionNo: version.stored.versionNo,
+      proposalId: proposal.proposalId,
+      jobId: claim.job.jobId,
+      operationId: request.operationIdempotencyKey,
+      capsuleId,
+      dependencies: [...proposal.dependencies],
+      governingDecisionIds: [...proposal.governingDecisionIds],
+      requiresReview: classification.value.requiresReview,
+      ...(effectiveReviewRequest
+        ? { reviewRequest: { ...effectiveReviewRequest } }
+        : {}),
+      classification: classification.value.classification,
+      authorityGranted: false,
+      ...(proposal.calibratedProbability?.pCalibrated !== undefined
+        ? { pCalibrated: proposal.calibratedProbability.pCalibrated }
+        : {}),
+      ...(proposal.calibratedProbability?.uncertainty !== undefined
+        ? { uncertainty: proposal.calibratedProbability.uncertainty }
+        : {}),
+      ...(proposal.calibratedProbability?.calibrationProfileId !== undefined
+        ? { calibrationProfileId: proposal.calibratedProbability.calibrationProfileId }
+        : {}),
+      ...(dispatchMeta?.choiceReasonCode !== undefined
+        ? { choiceReasonCode: dispatchMeta.choiceReasonCode }
+        : {}),
+      ...(dispatchMeta?.activeSource !== undefined
+        ? { activeSource: dispatchMeta.activeSource }
+        : {}),
+    };
+    const recorded = await deps.recordCandidate(receipt);
+    if (!recorded.ok) {
+      return { status: 'rejected', reason: 'candidate_persistence_failed' };
+    }
+    admitted.push({
+      proposalId: proposal.proposalId,
+      knowledgeId: version.identity.knowledgeId,
+      versionNo: version.stored.versionNo,
+      requiresReview: classification.value.requiresReview,
+      authorityGranted: false,
+    });
+  }
+
+  const completed = await deps.complete(claim);
+  if (!completed.ok) return { status: 'rejected', reason: 'completion_failed' };
+  return { status: 'accepted', admitted };
+}
+
 export function createKnowledgeDispatchService(
   deps: KnowledgeDispatchRuntimeDependencies,
 ): KnowledgeDispatchService {
@@ -216,6 +361,39 @@ export function createKnowledgeDispatchService(
       const handed = await deps.handOff(prepared.request, claim);
       if (handed.status !== 'handed_off') {
         return { status: 'rejected', reason: handed.reason };
+      }
+      if (deps.dispatchSemantic) {
+        const prefilter = prefilterSemanticCapsule(prepared.capsule, deps.prefilterOptions);
+        if (!prefilter.eligible) {
+          const completed = await deps.complete(claim);
+          if (!completed.ok) return { status: 'rejected', reason: 'completion_failed' };
+          return {
+            status: 'claimed',
+            dispatch: handed.request,
+            source: {
+              artifactId: claim.artifactId,
+              evidenceId: claim.job.evidenceId,
+              contentDigest: claim.job.contentDigest,
+              sizeBytes: claim.job.sizeBytes,
+            },
+            prefilterNoop: prefilter.noopReceipt,
+          };
+        }
+        const graded = await deps.dispatchSemantic(prepared.request);
+        if (graded.status !== 'validated') {
+          return { status: 'rejected', reason: graded.reason };
+        }
+        if (graded.result.proposals.length > 0) {
+          const accepted = await acceptProposals(
+            deps,
+            claim,
+            prepared.request,
+            prepared.capsule,
+            graded.result.proposals,
+            graded.capsuleId,
+          );
+          if (accepted.status !== 'accepted') return accepted;
+        }
       }
       return {
         status: 'claimed',
@@ -265,86 +443,14 @@ export function createKnowledgeDispatchService(
         return { status: 'rejected', reason: 'result_capsule_mismatch' };
       }
 
-      const admitted: Array<{
-        proposalId: string;
-        knowledgeId: string;
-        versionNo: number;
-        requiresReview: boolean;
-        authorityGranted: false;
-      }> = [];
-
-      for (const proposal of validated.result.proposals) {
-        const scope = deriveAdmissionScope(proposal, claim.job.sourceClass);
-        if (!scope.ok) return { status: 'rejected', reason: scope.error };
-        const neighborhood = await deps.readNeighborhood({
-          projectId: claim.projectId,
-          contextId: scope.scope.contextId,
-          knowledgeKind: proposal.knowledgeKind,
-          localKey: scope.scope.localKey!,
-        });
-        const classification = classifyKnowledgeAdmission({
-          candidate: proposal,
-          capsule: prepared.capsule,
-          scope: scope.scope,
-          neighborhood,
-        });
-        if (!classification.ok) {
-          return { status: 'rejected', reason: 'classification_failed' };
-        }
-
-        const version = await deps.admit({
-          projectId: claim.projectId,
-          contextId: scope.scope.contextId,
-          knowledgeKind: proposal.knowledgeKind,
-          localKey: scope.scope.localKey!,
-          displayLabel: deriveCandidateDisplayLabel(proposal),
-          statement: proposal.statement,
-          assertionClass: proposal.assertionClass,
-          jobId: claim.job.jobId,
-          operationId: request.operationIdempotencyKey,
-          capsuleId: input.capsuleId,
-          leaseId: claim.lease.leaseId,
-          attempt: claim.lease.attempt,
-          leaseEpoch: claim.lease.leaseEpoch,
-          generation: claim.lease.generation,
-        });
-        if (!version.ok) {
-          return { status: 'rejected', reason: `admission_${version.error}` };
-        }
-
-        const receipt: KnowledgeCandidateReceipt = {
-          projectId: claim.projectId,
-          knowledgeId: version.identity.knowledgeId,
-          versionNo: version.stored.versionNo,
-          proposalId: proposal.proposalId,
-          jobId: claim.job.jobId,
-          operationId: request.operationIdempotencyKey,
-          capsuleId: input.capsuleId,
-          dependencies: [...proposal.dependencies],
-          governingDecisionIds: [...proposal.governingDecisionIds],
-          requiresReview: classification.value.requiresReview,
-          ...(proposal.reviewRequest
-            ? { reviewRequest: { ...proposal.reviewRequest } }
-            : {}),
-          classification: classification.value.classification,
-          authorityGranted: false,
-        };
-        const recorded = await deps.recordCandidate(receipt);
-        if (!recorded.ok) {
-          return { status: 'rejected', reason: 'candidate_persistence_failed' };
-        }
-        admitted.push({
-          proposalId: proposal.proposalId,
-          knowledgeId: version.identity.knowledgeId,
-          versionNo: version.stored.versionNo,
-          requiresReview: classification.value.requiresReview,
-          authorityGranted: false,
-        });
-      }
-
-      const completed = await deps.complete(claim);
-      if (!completed.ok) return { status: 'rejected', reason: 'completion_failed' };
-      return { status: 'accepted', admitted };
+      return acceptProposals(
+        deps,
+        claim,
+        request,
+        prepared.capsule,
+        validated.result.proposals,
+        input.capsuleId,
+      );
     },
   };
 }

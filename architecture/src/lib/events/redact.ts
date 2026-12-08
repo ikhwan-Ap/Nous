@@ -1,7 +1,6 @@
-import { redactSecrets } from '../security/redaction.js';
+import { isSecretKey, redactSecrets } from '../security/redaction.js';
 import { NOUS_EVENT_PAYLOAD_MAX_BYTES } from './types.js';
 
-const SECRET_KEY_RE = /(?:api[_-]?key|secret|password|passwd|passphrase|token|bearer|authorization|private[_-]?key|client[_-]?secret|access[_-]?key|aws[_-]?secret|db[_-]?pass|connection[_-]?string)/i;
 const REDACT_MAX_DEPTH = 100;
 
 type WorkItem = {
@@ -27,7 +26,7 @@ export function redactPayload<TPayload extends Record<string, unknown>>(payload:
       ? current.source.map((value, index) => [index, value])
       : Object.entries(current.source);
     for (const [key, value] of entries) {
-      if (typeof key === 'string' && SECRET_KEY_RE.test(key)) {
+      if (typeof key === 'string' && isSecretKey(key)) {
         assign(current.target, key, '[REDACTED]');
       } else if (typeof value === 'string') {
         assign(current.target, key, redactSecrets(value).redacted);

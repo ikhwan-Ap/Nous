@@ -37,6 +37,9 @@
 // 1. Closed vocabularies — task-purpose, identical priority ladder to orientation.
 // ---------------------------------------------------------------------------
 
+/** Wire wrapper name, kept pure so hook validation never imports its resolver. */
+export const MANDATORY_TASK_PROJECTION_CONTRACT = 'context_mandatory_task_projection/v1' as const;
+
 /** The ratified priority ladder, most authoritative first. */
 export const TASK_PRIORITIES = Object.freeze(['P0', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6'] as const);
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];

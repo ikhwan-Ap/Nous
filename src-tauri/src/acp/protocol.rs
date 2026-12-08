@@ -1,0 +1,581 @@
+//! ACP JSON-RPC framing, path normalization, tool classification, and prompt updates.
+
+use super::{AcpRuntime, Message};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub(in crate::acp) const MESSAGE_LIMIT: usize = 48;
+pub(in crate::acp) const TEXT_LIMIT: usize = 8_000;
+
+impl AcpRuntime {
+    pub(in crate::acp) fn request(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        self.request_inner(None, method, params, timeout)
+    }
+
+    pub(in crate::acp) fn request_for_thread(
+        self: &Arc<Self>,
+        execution_id: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        self.request_inner(Some(execution_id), method, params, timeout)
+    }
+
+    fn request_inner(
+        self: &Arc<Self>,
+        active_execution: Option<&str>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        let id = {
+            let mut next = self.shared.next_id.lock().expect("acp id");
+            let id = *next;
+            *next += 1;
+            id
+        };
+        let (sender, receiver): (Sender<Value>, Receiver<Value>) = mpsc::channel();
+        self.shared
+            .pending
+            .lock()
+            .expect("acp pending")
+            .insert(id, sender);
+        if let Some(execution_id) = active_execution {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(thread) = threads
+                .iter_mut()
+                .find(|thread| thread.execution_id == execution_id)
+            {
+                thread.active_prompt_rpc_id = Some(id);
+            }
+        }
+        let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        if self.write_line(&line.to_string()).is_err() {
+            self.shared
+                .pending
+                .lock()
+                .expect("acp pending")
+                .remove(&id);
+            if let Some(execution_id) = active_execution {
+                let mut threads = self.shared.threads.lock().expect("acp threads");
+                if let Some(thread) = threads
+                    .iter_mut()
+                    .find(|thread| thread.execution_id == execution_id && thread.active_prompt_rpc_id == Some(id))
+                {
+                    thread.active_prompt_rpc_id = None;
+                }
+            }
+            return Err("not_running".into());
+        }
+        let result = match receiver.recv_timeout(timeout) {
+            Ok(value) => {
+                if let Some(err) = value.get("error") {
+                    let msg = err
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if msg == "grok_not_honoring_permissions" {
+                        Err("grok_not_honoring_permissions".into())
+                    } else {
+                        Err("harness_refused".into())
+                    }
+                } else {
+                    Ok(value.get("result").cloned().unwrap_or(json!({})))
+                }
+            }
+            Err(_) => {
+                self.shared
+                    .pending
+                    .lock()
+                    .expect("acp pending")
+                    .remove(&id);
+                Err("harness_timeout".into())
+            }
+        };
+        if let Some(execution_id) = active_execution {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(thread) = threads
+                .iter_mut()
+                .find(|thread| thread.execution_id == execution_id && thread.active_prompt_rpc_id == Some(id))
+            {
+                thread.active_prompt_rpc_id = None;
+            }
+        }
+        result
+    }
+
+    pub(in crate::acp) fn notify(&self, method: &str, params: Value) -> Result<(), ()> {
+        let line = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        self.write_line(&line.to_string())
+    }
+
+    pub(in crate::acp) fn write_line(&self, line: &str) -> Result<(), ()> {
+        let mut stdin = self.shared.stdin.lock().expect("acp stdin");
+        let stdin = stdin.as_mut().ok_or(())?;
+        stdin.write_all(line.as_bytes()).map_err(|_| ())?;
+        stdin.write_all(b"\n").map_err(|_| ())?;
+        stdin.flush().map_err(|_| ())
+    }
+
+    pub(in crate::acp) fn on_line(self: &Arc<Self>, line: &str) {
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        if message.get("method").is_some() && message.get("id").is_some() {
+            self.answer_agent(&message);
+            return;
+        }
+        if let Some(id) = message.get("id").and_then(|value| value.as_i64()) {
+            if let Some(sender) = self
+                .shared
+                .pending
+                .lock()
+                .expect("acp pending")
+                .remove(&id)
+            {
+                let _ = sender.send(message);
+            }
+            return;
+        }
+        let method = message
+            .get("method")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let params = message.get("params").unwrap_or(&Value::Null);
+        match method {
+            "session/update" => {
+                let Some(update) = params.get("update") else {
+                    return;
+                };
+                let session_id = params
+                    .get("sessionId")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                self.apply_update(session_id, update);
+            }
+            "_x.ai/session/prompt_complete" => self.handle_xai_prompt_complete(params),
+            "_x.ai/queue/changed" => self.handle_xai_queue_changed(params),
+            "_x.ai/sessions/changed" => self.handle_xai_sessions_changed(params),
+            _ => {}
+        }
+    }
+
+    fn answer_agent(self: &Arc<Self>, message: &Value) {
+        let method = message
+            .get("method")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        if method == "session/request_permission" {
+            let params = message.get("params").unwrap_or(&Value::Null);
+            self.handle_permission_request(id, params);
+            return;
+        }
+        self.write_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": "method_not_supported" }
+            })
+            .to_string(),
+        )
+        .ok();
+    }
+}
+
+pub(in crate::acp) fn extract_message_id(update: &Value) -> Option<String> {
+    update
+        .get("messageId")
+        .or_else(|| update.pointer("/_meta/messageId"))
+        .or_else(|| update.pointer("/content/_meta/messageId"))
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| {
+            !value.is_empty() && value.len() <= 160 && !value.chars().any(char::is_control)
+        })
+        .map(str::to_string)
+}
+
+fn append_bounded(target: &mut String, chunk: &str, limit: usize) {
+    target.push_str(chunk);
+    if target.len() > limit {
+        let mut end = limit;
+        while !target.is_char_boundary(end) {
+            end -= 1;
+        }
+        target.truncate(end);
+    }
+}
+
+pub(in crate::acp) fn push_message(messages: &mut Vec<Message>, role: &str, text: &str) {
+    push_message_with_id(messages, role, text, None);
+}
+
+pub(in crate::acp) fn push_message_with_id(
+    messages: &mut Vec<Message>,
+    role: &str,
+    text: &str,
+    message_id: Option<&str>,
+) {
+    if let Some(mid) = message_id {
+        for msg in messages.iter_mut().rev() {
+            if role != "user" && msg.role == "user" {
+                break;
+            }
+            if msg.role == role && msg.message_id.as_deref() == Some(mid) {
+                if msg.text.len() < TEXT_LIMIT {
+                    append_bounded(&mut msg.text, text, TEXT_LIMIT);
+                }
+                return;
+            }
+        }
+    } else if let Some(last) = messages.last_mut() {
+        if last.role == role && last.message_id.is_none() && last.text.len() < TEXT_LIMIT {
+            append_bounded(&mut last.text, text, TEXT_LIMIT);
+            return;
+        }
+    }
+    messages.push(Message {
+        role: role.to_string(),
+        text: clip(text, TEXT_LIMIT),
+        message_id: message_id.map(str::to_string),
+    });
+    if messages.len() > MESSAGE_LIMIT {
+        let extra = messages.len() - MESSAGE_LIMIT;
+        messages.drain(0..extra);
+    }
+}
+
+pub(in crate::acp) fn clip(value: &str, max: usize) -> String {
+    value.chars().take(max).collect()
+}
+
+pub(in crate::acp) fn classify_tool_category(name: &str) -> &'static str {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "read" | "view" | "grep" | "glob" | "search" | "list" => "read",
+        "edit" | "write" | "delete" | "move" => "write",
+        "bash" | "shell" | "terminal" | "execute" => "command",
+        _ => "other",
+    }
+}
+
+/// Returns true for Unicode control (`Cc`), line/paragraph separator (`Zl`/`Zp`:
+/// `U+2028`, `U+2029`), and `Cf` format/zero-width/bidi/tag characters that can
+/// break lines or disguise reserved host context delimiters.
+pub(crate) fn is_forbidden_control_or_format_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0001}'
+                | '\u{E0020}'..='\u{E007F}'
+        )
+}
+
+pub(in crate::acp) fn tool_target(update: &Value, cwd: &Path) -> String {
+    if let Some(path) = relative_location(update, cwd) {
+        return path;
+    }
+    let command = update
+        .pointer("/rawInput/command")
+        .or_else(|| update.pointer("/rawInput/cmd"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let first = command.split_whitespace().next().unwrap_or("");
+    if first.is_empty()
+        || first.contains('/')
+        || first.len() > 40
+        || first.chars().any(is_forbidden_control_or_format_char)
+    {
+        return String::new();
+    }
+    first.to_string()
+}
+
+fn windows_drive(path: &str) -> Option<(u8, &str)> {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Some((bytes[0].to_ascii_lowercase(), &path[2..]))
+    } else {
+        None
+    }
+}
+
+fn strip_slash_prefix(raw: &str, cwd: &str) -> Option<String> {
+    let cwd_trimmed = cwd.trim_end_matches('/');
+    let rel = if cwd_trimmed.is_empty() {
+        raw.strip_prefix('/')?
+    } else {
+        raw.strip_prefix(cwd_trimmed)?.strip_prefix('/')?
+    };
+    Some(rel.to_string())
+}
+
+fn validate_relative(rel: &str) -> Option<String> {
+    let rel = rel.strip_prefix("./").unwrap_or(rel);
+    if rel.is_empty()
+        || rel.len() > 240
+        || rel.starts_with('/')
+        || windows_drive(rel).is_some()
+        || rel.chars().any(is_forbidden_control_or_format_char)
+        || rel
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return None;
+    }
+    Some(rel.to_string())
+}
+
+/// Normalize a tool path relative to `cwd`.
+///
+/// Accepts workspace-relative paths as well as absolute paths contained inside
+/// `cwd` (via lexical prefix or `canonicalize()` when present on disk).
+/// Rejects control characters (`Cc`), Unicode line/paragraph separators
+/// (`U+2028`/`U+2029`), Unicode `Cf` format/zero-width/bidi characters, `..`,
+/// empty segments, overlong outputs, UNC/cross-drive Windows paths, and paths
+/// or symlinks escaping `cwd`.
+pub(in crate::acp) fn normalize_workspace_path(raw: &str, cwd: &Path) -> Option<String> {
+    if raw.is_empty()
+        || raw.len() > 4096
+        || raw.chars().any(is_forbidden_control_or_format_char)
+    {
+        return None;
+    }
+    let raw_norm = raw.replace('\\', "/");
+    if raw_norm.starts_with("//") || raw_norm.split('/').any(|seg| seg == "..") {
+        return None;
+    }
+    let cwd_norm = cwd.to_string_lossy().replace('\\', "/");
+
+    if let Some((raw_drive, raw_rest)) = windows_drive(&raw_norm) {
+        if !raw_rest.starts_with('/') {
+            return None;
+        }
+        let (cwd_drive, cwd_rest) = windows_drive(&cwd_norm)?;
+        if raw_drive != cwd_drive || !cwd_rest.starts_with('/') {
+            return None;
+        }
+        let rel = strip_slash_prefix(raw_rest, cwd_rest)?;
+        return validate_relative(&rel);
+    }
+
+    if windows_drive(&cwd_norm).is_some() && raw_norm.starts_with('/') {
+        return None;
+    }
+
+    if raw_norm.starts_with('/') {
+        let raw_path = Path::new(raw);
+        if std::fs::symlink_metadata(cwd).is_ok() && std::fs::symlink_metadata(raw_path).is_ok() {
+            let canon_cwd = std::fs::canonicalize(cwd).ok()?;
+            let canon_raw = std::fs::canonicalize(raw_path).ok()?;
+            let stripped = canon_raw.strip_prefix(&canon_cwd).ok()?;
+            let rel = stripped.to_string_lossy().replace('\\', "/");
+            return validate_relative(&rel);
+        }
+        if !cwd_norm.starts_with('/') {
+            return None;
+        }
+        let stripped = Path::new(&raw_norm).strip_prefix(Path::new(&cwd_norm)).ok()?;
+        let rel = stripped.to_string_lossy().replace('\\', "/");
+        return validate_relative(&rel);
+    }
+
+    let rel = validate_relative(&raw_norm)?;
+    let joined = cwd.join(&rel);
+    if std::fs::symlink_metadata(cwd).is_ok() && std::fs::symlink_metadata(&joined).is_ok() {
+        let canon_cwd = std::fs::canonicalize(cwd).ok()?;
+        let canon_joined = std::fs::canonicalize(&joined).ok()?;
+        let stripped = canon_joined.strip_prefix(&canon_cwd).ok()?;
+        let canon_rel = stripped.to_string_lossy().replace('\\', "/");
+        return validate_relative(&canon_rel);
+    }
+    Some(rel)
+}
+
+pub(in crate::acp) fn relative_location(update: &Value, cwd: &Path) -> Option<String> {
+    let raw = update
+        .pointer("/locations/0/path")
+        .or_else(|| update.pointer("/rawInput/path"))
+        .and_then(|value| value.as_str())?;
+    normalize_workspace_path(raw, cwd)
+}
+
+pub(in crate::acp) fn tool_diff(update: &Value, cwd: &Path) -> String {
+    let Some(items) = update.get("content").and_then(|value| value.as_array()) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for item in items.iter().take(4) {
+        if item.get("type").and_then(|value| value.as_str()) != Some("diff") {
+            continue;
+        }
+        let raw_path = item.get("path").and_then(|value| value.as_str()).unwrap_or("");
+        let Some(path) = normalize_workspace_path(raw_path, cwd) else {
+            continue;
+        };
+        let old = item.get("oldText").and_then(|value| value.as_str()).unwrap_or("");
+        let new = item.get("newText").and_then(|value| value.as_str()).unwrap_or("");
+        let piece = format!("--- {path}\n-{old}\n+{new}\n");
+        if out.len() + piece.len() > 4_000 {
+            break;
+        }
+        out.push_str(&piece);
+    }
+    out
+}
+
+pub(in crate::acp) fn tool_sha(update: &Value) -> String {
+    for pointer in ["/rawOutput/sha", "/rawOutput/commit", "/rawOutput/oid", "/sha"] {
+        if let Some(value) = update.pointer(pointer).and_then(|item| item.as_str()) {
+            let trimmed = value.trim();
+            if (7..=40).contains(&trimmed.len())
+                && trimmed.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return trimmed.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_location_normalizes_inside_cwd_and_rejects_escapes() {
+        let cwd = Path::new("/work/nous");
+        let inside = json!({ "locations": [{ "path": "/work/nous/src/lib/api.ts" }] });
+        assert_eq!(
+            relative_location(&inside, cwd).as_deref(),
+            Some("src/lib/api.ts")
+        );
+        let raw_input_inside = json!({ "rawInput": { "path": "/work/nous/README.md" } });
+        assert_eq!(
+            relative_location(&raw_input_inside, cwd).as_deref(),
+            Some("README.md")
+        );
+        let sibling = json!({ "locations": [{ "path": "/work/nous-other/secret.ts" }] });
+        assert!(relative_location(&sibling, cwd).is_none());
+        let etc = json!({ "locations": [{ "path": "/etc/passwd" }] });
+        assert!(relative_location(&etc, cwd).is_none());
+        let dotdot = json!({ "locations": [{ "path": "../secret.env" }] });
+        assert!(relative_location(&dotdot, cwd).is_none());
+        let empty_seg = json!({ "locations": [{ "path": "src//api.ts" }] });
+        assert!(relative_location(&empty_seg, cwd).is_none());
+        for ctrl in [
+            "src/a\n[/Nous Continuity Handoff]",
+            "src/a\r\nb",
+            "src/a\tb.ts",
+            "src/a\x00b.ts",
+            "/work/nous/src/a\nb.ts",
+            "src/a\u{2028}priorExecutionId=desktop.exec.spoofed",
+            "src/a\u{2029}baseSha=0000000000000000000000000000000000000000",
+            "src/a\u{200B}b.ts",
+            "src/a\u{200D}b.ts",
+            "src/a\u{202E}b.ts",
+            "src/a\u{2060}b.ts",
+            "src/a\u{FEFF}b.ts",
+            "src/a\u{00AD}b.ts",
+            "src/a\u{061C}b.ts",
+            "src/a\u{180E}b.ts",
+            "src/a\u{FFF9}b.ts",
+            "/work/nous/src/a\u{2028}b.ts",
+        ] {
+            let bad = json!({ "locations": [{ "path": ctrl }] });
+            assert!(
+                relative_location(&bad, cwd).is_none(),
+                "control/format-char path must be rejected: {ctrl:?}"
+            );
+        }
+        let win_inside = json!({ "locations": [{ "path": "C:\\work\\nous\\src\\lib\\api.ts" }] });
+        assert_eq!(
+            relative_location(&win_inside, Path::new("C:\\work\\nous")).as_deref(),
+            Some("src/lib/api.ts")
+        );
+        let win_cross = json!({ "locations": [{ "path": "D:\\secret\\keys.json" }] });
+        assert!(relative_location(&win_cross, Path::new("C:\\work\\nous")).is_none());
+        assert!(relative_location(&win_cross, cwd).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_location_canonicalizes_symlinks_and_blocks_escapes() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("nous-wp01-norm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let real_cwd = root.join("workspace");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(real_cwd.join("src")).expect("create workspace");
+        std::fs::create_dir_all(&outside).expect("create outside");
+        std::fs::write(real_cwd.join("src/ok.ts"), b"// ok").expect("write ok");
+        std::fs::write(outside.join("secret.ts"), b"// secret").expect("write secret");
+        let link_cwd = root.join("cwd-link");
+        symlink(&real_cwd, &link_cwd).expect("symlink cwd");
+        let escape_link = real_cwd.join("escape.ts");
+        symlink(outside.join("secret.ts"), &escape_link).expect("symlink escape");
+
+        let real_file_via_real_path = real_cwd.join("src/ok.ts");
+        let update_ok = json!({ "locations": [{ "path": real_file_via_real_path }] });
+        assert_eq!(
+            relative_location(&update_ok, &link_cwd).as_deref(),
+            Some("src/ok.ts")
+        );
+
+        let update_escape = json!({ "locations": [{ "path": escape_link }] });
+        assert!(relative_location(&update_escape, &real_cwd).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn classify_tool_category_splits_reads_writes_and_commands() {
+        for read in ["read", "view", "grep", "glob", "search", "list"] {
+            assert_eq!(classify_tool_category(read), "read", "{read}");
+        }
+        for write in ["edit", "write", "delete", "move"] {
+            assert_eq!(classify_tool_category(write), "write", "{write}");
+        }
+        for cmd in ["bash", "shell", "terminal", "execute"] {
+            assert_eq!(classify_tool_category(cmd), "command", "{cmd}");
+        }
+        assert_eq!(classify_tool_category("custom"), "other");
+    }
+
+    #[test]
+    fn wire_fixtures_are_valid_jsonl_and_secret_free() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/lib/__fixtures__/acp-wire");
+        for file in ["agy-init-new.jsonl", "cursor-init-new.jsonl", "grok-init-new.jsonl"] {
+            let path = dir.join(file);
+            let raw = std::fs::read_to_string(&path).expect("read wire fixture");
+            assert!(!raw.trim().is_empty(), "{file} must not be empty");
+            assert!(!raw.contains('@'), "{file} must not contain email or @");
+            assert!(!raw.contains("/home/"), "{file} must not contain /home/");
+            assert!(!raw.contains("/Users/"), "{file} must not contain /Users/");
+            assert!(!raw.contains("/workspace/"), "{file} must not contain /workspace/");
+            assert!(!raw.contains("Bearer "), "{file} must not contain Bearer tokens");
+            for (idx, line) in raw.lines().enumerate() {
+                let parsed: Value = serde_json::from_str(line)
+                    .unwrap_or_else(|err| panic!("{file} line {} invalid JSON: {err}", idx + 1));
+                assert!(parsed.is_object(), "{file} line {} must be a JSON object", idx + 1);
+            }
+        }
+    }
+}

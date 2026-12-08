@@ -2,10 +2,11 @@
 // The canvas is decorative: the legend and summary beside it carry the same
 // information as text, so the pane stays usable without reading pixels.
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import cytoscape from 'cytoscape';
 import { MaterialSymbol } from '@/components/shared/MaterialSymbol';
 import { SolidBadge } from '@/components/shared/SolidBadge';
+import { useAppStore } from '@/stores/appStore';
 import {
   communityMembers,
   focusNeighborhood,
@@ -17,11 +18,93 @@ import {
   kindStyle,
   nodeContents,
   nodeSelection,
+  themeTokenValue,
   type FocusCrumb,
   type GraphifyViewDto,
   type GraphifyViewNode,
   type NodeSelection,
+  type ThemeToken,
 } from './graphify-model';
+
+/**
+ * The colour a design-system token currently resolves to, as a concrete string.
+ *
+ * Cytoscape draws to a canvas and takes literal colours: it cannot consume
+ * `var(--foreground)`, and it holds whatever value it was given until it is
+ * restyled. So the token is resolved HERE, against the live document, and the
+ * graph is restyled whenever the theme changes — the operator switches theme
+ * with the graph on screen, and a canvas that only followed on a remount would
+ * keep painting the previous palette.
+ *
+ * Resolved through a throwaway element rather than by reading the custom
+ * property text, because the tokens are bare `H S% L%` triples: the browser is
+ * the thing that knows how to turn one into a colour, and asking it means the
+ * canvas and the DOM cannot disagree about what a token means.
+ */
+function resolveToken(token: ThemeToken): string {
+  if (typeof document === 'undefined') return 'transparent';
+  const probe = document.createElement('span');
+  probe.style.display = 'none';
+  probe.style.color = themeTokenValue(token);
+  document.body.appendChild(probe);
+  const resolved = getComputedStyle(probe).color;
+  probe.remove();
+  // An unresolvable token must not silently paint black over the canvas.
+  return resolved || 'transparent';
+}
+
+/**
+ * The whole canvas stylesheet, in the theme that is current right now.
+ *
+ * Every colour is a token the app's own theme layer defines, mapped the way the
+ * approved mockup maps its graph: ink for labels, ground behind them, the
+ * hairline for edges, the accent for the focused node.
+ */
+function graphStylesheet(): cytoscape.StylesheetJsonBlock[] {
+  const ink = resolveToken('foreground');
+  const ground = resolveToken('background');
+  const hairline = resolveToken('border');
+  const accent = resolveToken('primary');
+  return [
+    {
+      selector: 'node',
+      style: {
+        'background-color': (n: cytoscape.NodeSingular) => resolveToken(kindStyle(n.data('kind')).token),
+        shape: (n: cytoscape.NodeSingular) => kindStyle(n.data('kind')).shape,
+        label: 'data(label)',
+        'font-size': 9,
+        color: ink,
+        'text-outline-width': 2,
+        'text-outline-color': ground,
+        width: 22,
+        height: 22,
+      },
+    },
+    {
+      selector: 'node.focused',
+      style: {
+        'border-width': 3,
+        'border-color': accent,
+      },
+    },
+    {
+      // Outside the focused neighbourhood: still drawn, never hidden, so the
+      // canvas keeps showing the whole published payload.
+      selector: '.faded',
+      style: { opacity: 0.22 },
+    },
+    {
+      selector: 'edge',
+      style: {
+        width: 1,
+        'line-color': hairline,
+        'target-arrow-color': hairline,
+        'target-arrow-shape': 'triangle',
+        'curve-style': 'bezier',
+      },
+    },
+  ] as cytoscape.StylesheetJsonBlock[];
+}
 
 /** The focused node drives an exclusive detail surface below the canvas. */
 type FocusMode = 'connections' | 'contents';
@@ -133,45 +216,9 @@ export function GraphView({
     const cy = cytoscape({
       container: container.current,
       elements,
-      style: [
-        {
-          selector: 'node',
-          style: {
-            'background-color': (n: cytoscape.NodeSingular) => kindStyle(n.data('kind')).color,
-            shape: (n: cytoscape.NodeSingular) => kindStyle(n.data('kind')).shape,
-            label: 'data(label)',
-            'font-size': 9,
-            color: '#e2e8f0',
-            'text-outline-width': 2,
-            'text-outline-color': '#0f172a',
-            width: 22,
-            height: 22,
-          },
-        },
-        {
-          selector: 'node.focused',
-          style: {
-            'border-width': 3,
-            'border-color': '#60a5fa',
-          },
-        },
-        {
-          // Outside the focused neighbourhood: still drawn, never hidden, so the
-          // canvas keeps showing the whole published payload.
-          selector: '.faded',
-          style: { opacity: 0.22 },
-        },
-        {
-          selector: 'edge',
-          style: {
-            width: 1,
-            'line-color': '#475569',
-            'target-arrow-color': '#475569',
-            'target-arrow-shape': 'triangle',
-            'curve-style': 'bezier',
-          },
-        },
-      ],
+      // Resolved from the theme that is current at build time; the effect below
+      // re-resolves and reapplies it whenever the theme changes underneath.
+      style: graphStylesheet(),
       // Built-in layout only: no plugin registration, no extra dependency.
       layout: { name: 'cose', animate: false },
       // Structure is read-only, so the graph is pan/zoom but never editable.
@@ -200,6 +247,29 @@ export function GraphView({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- view contents are summarized by projectSlug + digest
   }, [projectSlug, digest]);
+
+  // Re-paint the live graph when the theme changes.
+  //
+  // The canvas holds concrete colours, so switching light/dark leaves it
+  // painted the way it was — which in dark mode is a canvas that disagrees with
+  // everything around it. This restyles the EXISTING instance rather than
+  // rebuilding it: the operator switches theme with the graph on screen, and a
+  // remount would throw away their layout, pan, zoom and focus to change a
+  // colour. Element classes are untouched by a stylesheet swap, so the focused
+  // node stays focused and the faded ones stay faded.
+  const theme = useAppStore((s) => s.theme);
+  const restyleGraph = useCallback(() => {
+    const cy = cyRef.current;
+    if (!cy || cy.destroyed()) return;
+    cy.style(graphStylesheet());
+  }, []);
+  useEffect(() => {
+    // `theme` is the store's value; the tokens it selects are only live once
+    // the class it drives is on the document, and that is applied by its own
+    // effect. A frame later reads the palette that is actually in force.
+    const id = window.requestAnimationFrame(restyleGraph);
+    return () => window.cancelAnimationFrame(id);
+  }, [theme, digest, projectSlug, restyleGraph]);
 
   // Focus changes the container's height, and Cytoscape only reads that on
   // demand — without this the graph stays laid out for the old box.
@@ -275,10 +345,13 @@ export function GraphView({
         <ul className="flex flex-wrap gap-x-4 gap-y-1">
           {legend.map((entry) => (
             <li key={entry.kind} className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              {/* The same token the canvas paints that kind with. This one CAN
+                  hold the `var()` form, because it is a DOM style and the
+                  browser resolves it per theme on its own. */}
               <span
                 aria-hidden="true"
                 className="inline-block h-2.5 w-2.5 rounded-sm"
-                style={{ backgroundColor: entry.color }}
+                style={{ backgroundColor: themeTokenValue(entry.token) }}
               />
               {entry.kind} ({entry.count})
             </li>

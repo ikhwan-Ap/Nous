@@ -8,15 +8,35 @@ export const SHELL_RAIL_WIDTH = 52;
 export const SHELL_SESSIONS_WIDTH = 232;
 /** Collapsed work panel: still a rail, so the way back stays on screen. */
 export const SHELL_SESSIONS_COLLAPSED_WIDTH = 44;
-/** Docked inspector. The approved width, unchanged. */
-export const SHELL_INSPECTOR_WIDTH = 312;
+/**
+ * Details surface. This is the approved mockup's `--details` token — 320, not
+ * the 312 the shell carried before this slice. `shell-panels.test.ts` reads
+ * the mockup file directly rather than restating this number, so the two
+ * cannot drift apart again.
+ */
+export const SHELL_INSPECTOR_WIDTH = 320;
 /** Collapsed inspector: a reopen strip, never a disappearance. */
 export const SHELL_INSPECTOR_COLLAPSED_WIDTH = 44;
 export const SHELL_MIN_WIDTH = 640;
-export const SHELL_COMPACT_WIDTH = 1024;
+/**
+ * Below this width the work column collapses to a strip. This is the
+ * approved mockup's own `@media(max-width:900px)` breakpoint — 900, not the
+ * 1024 the shell carried before this slice.
+ */
+export const SHELL_COMPACT_WIDTH = 900;
 
 /** Single gutter shared by the rail, the work panel, and the canvas. */
 export const SHELL_PANE_INSET = 16;
+
+/**
+ * Stage header height, and therefore the top edge of the Details overlay.
+ *
+ * The mockup declares `.stage-head{height:44px}` and anchors Details at
+ * `top:44px`, so the identity row stays visible while details are open. One
+ * constant owns both, because a header and an overlay that disagree leave a
+ * seam the operator can see.
+ */
+export const SHELL_STAGE_HEADER_HEIGHT = 44;
 
 export function shouldShowNarrowViewportNotice(width: number): boolean {
   return width < SHELL_MIN_WIDTH;
@@ -24,7 +44,10 @@ export function shouldShowNarrowViewportNotice(width: number): boolean {
 
 /** Below this the work panel collapses into the rail; the canvas keeps the width. */
 export function shouldCollapseSessions(width: number): boolean {
-  return width < SHELL_COMPACT_WIDTH;
+  // `<=`, not `<`: the mockup expresses this as `@media(max-width:900px)`, and
+  // a CSS max-width query is inclusive. At exactly 900 the approved design is
+  // already a strip, so `<` would leave the app a pixel wider than its design.
+  return width <= SHELL_COMPACT_WIDTH;
 }
 
 /** Shown wherever the UI would otherwise imply the frontend can dispatch work. */
@@ -48,11 +71,24 @@ export interface ShellPanelState {
 export interface PanelDescription {
   visible: boolean;
   collapsed: boolean;
-  /** 0 when the panel reserves no fixed column (compact strip, or absent). */
+  /** 0 when the panel reserves no fixed column (absent). */
   width: number;
-  /** Compact only: the work list rides above the canvas instead of beside it. */
+  /**
+   * Retained as a historical field: the work list used to ride above the
+   * canvas at compact widths. The approved mockup narrows the same column
+   * instead, so this is always false and no caller branches on it.
+   */
   asStrip: boolean;
   toggleLabel: string;
+  /**
+   * Whether the operator can change this panel's width at all.
+   *
+   * False where the viewport decides it: at compact the design pins the work
+   * column to its rail, so a toggle there could not act. Drawing one anyway
+   * would offer a control that never does anything — the same dead-control
+   * pattern the stage header had removed.
+   */
+  toggleable: boolean;
 }
 
 export interface ShellPanelsDescription {
@@ -70,21 +106,37 @@ export interface ShellPanelsDescription {
  * behaviour: the work list is a strip and the docked inspector is absent.
  */
 export function describeShellPanels(state: ShellPanelState): ShellPanelsDescription {
-  const workCollapsed = state.focusMode || state.workCollapsed;
+  // Compact is part of this flag, not a parallel one: the mockup's compact
+  // state IS the rail (`@media(max-width:900px){.work-list{width:44px}}`).
+  // Keeping it separate let the width say "railed" while the toggle still
+  // offered to collapse an already-collapsed column.
+  const workCollapsed = state.focusMode || state.workCollapsed || state.compact;
   const inspectorCollapsed = state.focusMode || state.inspectorCollapsed;
   const inspectorVisible = !state.compact && state.inspectorAvailable;
 
   return {
     work: {
-      visible: true,
+      // Focus is the canvas alone. The mockup states this as
+      // `.app[data-focus=on] .work-list{display:none}` — the column goes away
+      // rather than narrowing, which is why focus needs its own reachable exit
+      // in the stage header.
+      visible: !state.focusMode,
+      // Compact is a NARROWER COLUMN, not a different layout. The mockup says
+      // `@media(max-width:900px){.work-list{width:44px}.work-copy
+      // {display:none}}` — the same rail the manual collapse produces. The
+      // shell used to restyle it as a full-width strip above the canvas, which
+      // took height at exactly the width where height is scarcest and moved
+      // the only route to other work away from where it sits at every other
+      // width.
       collapsed: workCollapsed,
-      asStrip: state.compact,
-      width: state.compact
-        ? 0
-        : workCollapsed
-          ? SHELL_SESSIONS_COLLAPSED_WIDTH
-          : SHELL_SESSIONS_WIDTH,
+      asStrip: false,
+      width: workCollapsed
+        ? SHELL_SESSIONS_COLLAPSED_WIDTH
+        : SHELL_SESSIONS_WIDTH,
       toggleLabel: workCollapsed ? 'Expand work list' : 'Collapse work list',
+      // Focus and compact are both decided elsewhere — by the mode and by the
+      // viewport — so neither leaves the operator a width to choose.
+      toggleable: !state.compact && !state.focusMode,
     },
     inspector: {
       visible: inspectorVisible,
@@ -96,6 +148,7 @@ export function describeShellPanels(state: ShellPanelState): ShellPanelsDescript
           ? SHELL_INSPECTOR_COLLAPSED_WIDTH
           : SHELL_INSPECTOR_WIDTH,
       toggleLabel: inspectorCollapsed ? 'Expand details' : 'Collapse details',
+      toggleable: inspectorVisible && !state.focusMode,
     },
     focus: {
       active: state.focusMode,
@@ -204,6 +257,20 @@ export interface InspectorSelection {
   kind: string;
   id: string;
   rows: readonly { label: string; value: string }[];
+  /**
+   * Evidence the canvas already holds for this item, carried with the
+   * selection rather than re-fetched.
+   *
+   * The panel used to hand `selection.id` to a browser-task evidence route. For
+   * lifecycle work that id is an EVENT id, so the request asked the wrong owner
+   * about the wrong identity. The same read that produced this selection
+   * already carries its bounded pointers, so they travel with it.
+   */
+  evidence?: readonly {
+    uri: string;
+    trust: string;
+    freshness: string;
+  }[];
 }
 
 /**
@@ -233,6 +300,8 @@ export interface InspectorDescription {
   truncated: boolean;
   /** Present exactly when truncated, so the panel can state what was dropped. */
   truncatedNotice?: string;
+  /** The selection's own evidence pointers, when it carried any. */
+  evidence: readonly { uri: string; trust: string; freshness: string }[];
   readOnly: true;
   chat: { enabled: false; notice: string };
 }
@@ -253,8 +322,74 @@ const CANVAS_DETAIL: Record<string, { title: string; projects: string }> = {
   },
 };
 
+/**
+ * What the stage header names on each section.
+ *
+ * The approved mockup carries ONE `.stage-head` above every surface and names
+ * each section in it:
+ *
+ *   {evidence:'Evidence ledger', graphify:'Project structure',
+ *    health:'Runtime health', alerts:'Attention queue',
+ *    checks:'Acceptance checks'}
+ *
+ * Those are the design's own words, kept verbatim. Work is absent on purpose:
+ * there the header names the WORK that is open, which the canvas supplies,
+ * because "Work" alone left the operator unable to tell which piece of work
+ * was on screen.
+ */
+const STAGE_SECTION_TITLE: Record<string, string> = {
+  '/evidence': 'Evidence ledger',
+  '/structure': 'Project structure',
+  '/health': 'Runtime health',
+  '/alerts': 'Attention queue',
+  '/checks': 'Acceptance checks',
+};
+
+export interface StageIdentity {
+  /** The project the section belongs to, or null when identity is unresolved. */
+  crumb: string | null;
+  title: string;
+  /**
+   * The mockup's status slot. On a non-Work section it states the project and
+   * that this is its current view — never a count this shell has not read.
+   */
+  status: string | null;
+}
+
+/**
+ * The stage header's identity for a route the canvas does not describe itself.
+ *
+ * Returns null on Work: that header is owned by the canvas, which knows which
+ * work is open. Returning a generic "Work" here would overwrite it.
+ */
+export function describeStageIdentity(
+  pathname: string,
+  workspaceLabel: string | null,
+): StageIdentity | null {
+  const title = STAGE_SECTION_TITLE[pathname];
+  if (!title) return null;
+  const crumb = workspaceLabel && workspaceLabel.trim() ? workspaceLabel.trim() : null;
+  return { crumb, title, status: crumb ? `${crumb} · current` : null };
+}
+
 export function isKnownCanvasRoute(pathname: string): boolean {
   return pathname in CANVAS_DETAIL;
+}
+
+/**
+ * Whether Details can actually open here.
+ *
+ * Two conditions, and both are the shell's own: the route must be a canvas the
+ * shell can describe, and the viewport must have room to dock the panel beside
+ * the canvas — `describeShellPanels` withholds the inspector entirely at
+ * compact widths.
+ *
+ * Asking only the first question is what let the stage header draw a Details
+ * control at compact widths that was clickable and opened nothing. A control
+ * must not be offered where it cannot act.
+ */
+export function canOpenDetails(pathname: string, compact: boolean): boolean {
+  return isKnownCanvasRoute(pathname) && !compact;
 }
 
 /**
@@ -282,6 +417,7 @@ export function describeInspector(
       details: [],
       tabs: [],
       truncated: false,
+      evidence: [],
       readOnly: true,
       chat,
     };
@@ -297,9 +433,13 @@ export function describeInspector(
   if (belongsHere) {
     const shown = selection.rows.slice(0, INSPECTOR_MAX_ROWS);
     const dropped = selection.rows.length - shown.length;
-    // Evidence is a real per-task feed; it is offered only there.
+    const evidence = selection.evidence ?? [];
+    // A tab is offered only where there is real data behind it. Evidence used
+    // to be offered on the Work route unconditionally and then fetched from a
+    // route that did not own this identity; now it is offered exactly when the
+    // selection actually carried pointers.
     const tabs: InspectorTab[] = [{ id: 'detail', label: 'Detail' }];
-    if (pathname === '/') tabs.push({ id: 'evidence', label: 'Evidence' });
+    if (evidence.length > 0) tabs.push({ id: 'evidence', label: 'Evidence' });
 
     return {
       scope: 'item',
@@ -311,6 +451,7 @@ export function describeInspector(
       ...(dropped > 0
         ? { truncatedNotice: `Showing ${shown.length} of ${selection.rows.length} details.` }
         : {}),
+      evidence,
       readOnly: true,
       chat,
     };
@@ -323,6 +464,7 @@ export function describeInspector(
     details: [],
     tabs: [],
     truncated: false,
+    evidence: [],
     readOnly: true,
     chat,
   };

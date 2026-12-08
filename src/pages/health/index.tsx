@@ -66,14 +66,13 @@ export function HealthPage() {
           >
             <MaterialSymbol name="check_circle" size={19} />
           </span>
-          <div className="min-w-0">
-            <h1 id="health-page-title" className="text-base font-semibold text-foreground">
-              Runtime health
-            </h1>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {model.summary}
-            </p>
-          </div>
+          {/* The shell's stage header already names this section, so the
+              page's own "Runtime health" heading printed it twice. The live
+              summary is not a restatement of the title — it is a reading — so
+              it stays, now as the section's own line. */}
+          <p id="health-page-title" className="min-w-0 text-sm text-muted-foreground">
+            {model.summary}
+          </p>
         </div>
       </header>
 

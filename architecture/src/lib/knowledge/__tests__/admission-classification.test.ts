@@ -36,6 +36,7 @@ import {
 } from '../semantic-capsule.js';
 import { classifyK1Eligibility, type HostDispatchIntent } from '../eligibility.js';
 import { KNOWLEDGE_KINDS, type KnowledgeKind } from '../contracts.js';
+import { dispositionForCandidate, REVIEWER_DELEGATE_ID } from '../publication-bridge.js';
 
 /* ------------------------------------------------------------------ *
  * Fixtures. The candidate is produced through the REAL frozen K1 -> K2
@@ -1701,4 +1702,226 @@ test('the module is pure classification logic with no database, migration, files
   }
   assert.equal(/\bnode:(?:fs|http|https|child_process|net)\b/.test(source), false);
   assert.equal(/\bawait\b|\basync\b/.test(source), false);
+});
+
+/* ------------------------------------------------------------------ *
+ * Additive 3-band calibrated triage (default-off + deterministic rules win)
+ * ------------------------------------------------------------------ */
+
+function calibratedCandidate(
+  calibratedProbability: NonNullable<ValidatedSemanticProposal['calibratedProbability']>,
+  knowledgeKind: KnowledgeKind = 'glossary_term',
+): ValidatedSemanticProposal {
+  const active = capsule('project-1');
+  const validated = validateSemanticResult({
+    proposalSchemaVersion: PROPOSAL_SCHEMA_VERSION,
+    capsuleId: active.capsuleId,
+    capsuleDigest: active.capsuleDigest,
+    jobId: active.source.jobId,
+    projectId: active.projectId,
+    evidenceId: active.source.evidenceId,
+    sourceDigest: active.source.contentDigest,
+    proposals: [{
+      proposalId: 'proposal-cal-1',
+      knowledgeKind,
+      deltaClass: 'stated',
+      statement: 'The lifecycle projection is scoped per session.',
+      dependencies: ['dep-1'],
+      governingDecisionIds: ['decision-1'],
+      calibratedProbability,
+    }],
+  }, active);
+  assert.equal(validated.ok, true);
+  if (!validated.ok) throw new Error('expected valid calibrated proposal');
+  return validated.value.proposals[0]!;
+}
+
+test('default-off / failing calibration gate conservatively forces requiresReview = true on calibrated new_concept', () => {
+  const highProb = calibratedCandidate({
+    pCalibrated: 0.95,
+    uncertainty: 0.05,
+    calibrationProfileId: 'cal-v1',
+    classDistribution: { stated: 0.95, inferred: 0.05 },
+  });
+
+  // Gate omitted (default-off)
+  const defaultOff = classify({
+    candidate: highProb,
+    scope: scope({ localKey: 'new-term-default-off' }),
+    neighborhood: [],
+  });
+  assert.equal(defaultOff.ok, true);
+  if (!defaultOff.ok) return;
+  assert.equal(defaultOff.value.classification, 'new_concept');
+  assert.equal(defaultOff.value.requiresReview, true);
+  assert.equal(defaultOff.value.reviewPriority, 'elevated');
+  assert.equal(defaultOff.value.reviewRequest?.kind, 'discussion_required');
+  assert.equal(defaultOff.value.authorityGranted, false);
+
+  // Explicit insufficient_sample gate (n = 20 < n_min)
+  const insufficient = classify({
+    candidate: highProb,
+    scope: scope({ localKey: 'new-term-insufficient' }),
+    neighborhood: [],
+    calibration: { passed: false, calibratedTriageEnabled: true, reason: 'insufficient_sample' },
+  } as never);
+  assert.equal(insufficient.ok, true);
+  if (!insufficient.ok) return;
+  assert.equal(insufficient.value.requiresReview, true);
+  assert.equal(insufficient.value.reviewRequest?.kind, 'discussion_required');
+  assert.equal(insufficient.value.authorityGranted, false);
+});
+
+test('3-band triage routes Band 1 hold, Band 2 delegated review, and Band 3 normal only when gate passes and explicitly enabled', () => {
+  const activeGate = { passed: true, calibratedTriageEnabled: true, reason: 'calibrated' as const };
+
+  // Band 1 by low pCalibrated
+  const band1LowP = classify({
+    candidate: calibratedCandidate({
+      pCalibrated: 0.42,
+      calibrationProfileId: 'cal-v1',
+      classDistribution: { stated: 0.42, inferred: 0.58 },
+    }),
+    scope: scope({ localKey: 'band-1-low-p' }),
+    neighborhood: [],
+    calibration: activeGate,
+  } as never);
+  assert.equal(band1LowP.ok, true);
+  if (!band1LowP.ok) return;
+  assert.equal(band1LowP.value.requiresReview, true);
+  assert.equal(band1LowP.value.reviewPriority, 'elevated');
+  assert.deepEqual(band1LowP.value.reviewRequest, { kind: 'discussion_required', reason: 'insufficient_context' });
+  assert.equal(band1LowP.value.authorityGranted, false);
+
+  // Band 1 by narrow top-2 margin (< 0.15) even with pCalibrated = 0.72
+  const band1NarrowMargin = classify({
+    candidate: calibratedCandidate({
+      pCalibrated: 0.72,
+      calibrationProfileId: 'cal-v1',
+      classDistribution: { stated: 0.54, inferred: 0.46 },
+    }),
+    scope: scope({ localKey: 'band-1-margin' }),
+    neighborhood: [],
+    calibration: activeGate,
+  } as never);
+  assert.equal(band1NarrowMargin.ok, true);
+  if (!band1NarrowMargin.ok) return;
+  assert.equal(band1NarrowMargin.value.requiresReview, true);
+  assert.equal(band1NarrowMargin.value.reviewPriority, 'elevated');
+  assert.equal(band1NarrowMargin.value.reviewRequest?.kind, 'discussion_required');
+
+  // Band 2: 0.50 <= pCalibrated < 0.85 with healthy margin
+  const band2 = classify({
+    candidate: calibratedCandidate({
+      pCalibrated: 0.7,
+      calibrationProfileId: 'cal-v1',
+      classDistribution: { stated: 0.7, inferred: 0.3 },
+    }),
+    scope: scope({ localKey: 'band-2-term' }),
+    neighborhood: [],
+    calibration: activeGate,
+  } as never);
+  assert.equal(band2.ok, true);
+  if (!band2.ok) return;
+  assert.equal(band2.value.requiresReview, true);
+  assert.equal(band2.value.reviewPriority, 'elevated');
+  assert.deepEqual(band2.value.reviewRequest, { kind: 'review_required', reason: 'ambiguous_meaning' });
+  assert.equal(band2.value.authorityGranted, false);
+
+  // Band 3: pCalibrated >= 0.85 with margin >= 0.15
+  const band3 = classify({
+    candidate: calibratedCandidate({
+      pCalibrated: 0.92,
+      calibrationProfileId: 'cal-v1',
+      classDistribution: { stated: 0.92, inferred: 0.08 },
+    }),
+    scope: scope({ localKey: 'band-3-term' }),
+    neighborhood: [],
+    calibration: activeGate,
+  } as never);
+  assert.equal(band3.ok, true);
+  if (!band3.ok) return;
+  assert.equal(band3.value.classification, 'new_concept');
+  assert.equal(band3.value.reviewPriority, 'normal');
+  assert.equal(band3.value.requiresReview, false);
+  assert.equal(band3.value.authorityGranted, false);
+});
+
+test('deterministic exact_duplicate and conflict_or_ambiguous beat pCalibrated = 0.999 and Tier C with pCalibrated = 1.0 stays human-gated', () => {
+  const activeGate = { passed: true, calibratedTriageEnabled: true, reason: 'calibrated' as const };
+  const confident = calibratedCandidate({
+    pCalibrated: 0.999,
+    calibrationProfileId: 'cal-v1',
+    classDistribution: { stated: 0.999, inferred: 0.001 },
+  });
+
+  const duplicate = classify({
+    candidate: confident,
+    scope: scope({ stableIdentity: 'term.settlement.v1', localKey: 'settlement' }),
+    neighborhood: [record({ knowledgeId: 'k-dup', knowledgeKind: 'glossary_term', stableIdentity: 'term.settlement.v1' })],
+    calibration: activeGate,
+  } as never);
+  assert.equal(duplicate.ok, true);
+  if (!duplicate.ok) return;
+  assert.equal(duplicate.value.classification, 'exact_duplicate');
+  assert.equal(duplicate.value.deterministic, true);
+  assert.equal(duplicate.value.authorityGranted, false);
+
+  const conflict = classify({
+    candidate: confident,
+    scope: scope({ localKey: 'settlement' }),
+    neighborhood: [
+      record({ knowledgeId: 'k-1', knowledgeKind: 'glossary_term', localKey: 'settlement' }),
+      record({ knowledgeId: 'k-2', knowledgeKind: 'glossary_term', localKey: 'settlement' }),
+    ],
+    calibration: activeGate,
+  } as never);
+  assert.equal(conflict.ok, true);
+  if (!conflict.ok) return;
+  assert.equal(conflict.value.classification, 'conflict_or_ambiguous');
+  assert.equal(conflict.value.requiresReview, true);
+  assert.equal(conflict.value.authorityGranted, false);
+
+  const maxConfident = calibratedCandidate({
+    pCalibrated: 1.0,
+    calibrationProfileId: 'cal-v1',
+    classDistribution: { stated: 1.0, inferred: 0.0 },
+  });
+  const tierC = classify({
+    candidate: maxConfident,
+    scope: scope({ localKey: 'tier-c-high-impact' }),
+    neighborhood: [],
+    calibration: activeGate,
+    decisionTier: 'C',
+  } as never);
+  assert.equal(tierC.ok, true);
+  if (!tierC.ok) return;
+  assert.equal(tierC.value.requiresReview, true);
+  assert.equal(tierC.value.reviewRequest?.kind, 'discussion_required');
+  assert.equal(tierC.value.authorityGranted, false);
+
+  const bridgeTierC = dispositionForCandidate({
+    classification: tierC.value.classification,
+    requiresReview: tierC.value.requiresReview,
+    reviewKind: tierC.value.reviewRequest?.kind ?? null,
+    reviewReason: tierC.value.reviewRequest?.reason ?? null,
+    knowledgeKind: tierC.value.knowledgeKind,
+    producerId: 'k2-worker-lease-1',
+    decisionTier: 'C',
+  });
+  assert.deepEqual(bridgeTierC, { disposition: 'awaiting_review', reason: 'tier_c_human_required' });
+
+  const bridgeBand2 = dispositionForCandidate({
+    classification: 'new_concept',
+    requiresReview: true,
+    reviewKind: 'review_required',
+    reviewReason: 'ambiguous_meaning',
+    knowledgeKind: 'glossary_term',
+    producerId: 'k2-worker-lease-1',
+  });
+  assert.equal(bridgeBand2.disposition, 'publish');
+  if (bridgeBand2.disposition === 'publish') {
+    assert.equal(bridgeBand2.reviewerId, REVIEWER_DELEGATE_ID);
+    assert.equal(bridgeBand2.tier, 'B');
+  }
 });

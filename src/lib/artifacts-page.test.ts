@@ -306,12 +306,13 @@ test('historyEntries tolerates a missing or malformed events array', () => {
 // Source guards: honesty of the rendered page
 // ---------------------------------------------------------------------------
 
-test('artifacts page owns exactly one document heading', () => {
-  // The shell route header was removed in the rail recomposition, so the page is the only
-  // heading source. Exactly one <h1>: none would leave the route unnamed, and
-  // more than one would break the single-heading invariant.
-  assert.equal((PAGE.match(/<h1[\s>]/g) ?? []).length, 1,
-    'the artifacts page must own exactly one <h1>');
+test('artifacts page does not repeat the heading the shell renders', () => {
+  // The shell header was reinstated as shared chrome and now names each
+  // section, so the page's own <h1> printed the identity twice. The
+  // single-heading invariant still holds per ROUTE — the shell owns it, and
+  // the rendered proof is in `shell-mockup-parity.browser.test.ts`.
+  assert.equal((PAGE.match(/<h1[\s>]/g) ?? []).length, 0,
+    'the artifacts page must not repeat the section identity');
 });
 
 test('artifacts page does not leak raw backend messages, paths, or secrets', () => {

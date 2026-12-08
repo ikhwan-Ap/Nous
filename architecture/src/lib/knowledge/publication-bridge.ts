@@ -74,6 +74,7 @@ export const REVIEWER_DELEGATE_ID = 'nous:k3-bridge:delegate' as const;
 export type HeldReason =
   | 'conflict_or_ambiguous'
   | 'discussion_required'
+  | 'tier_c_human_required'
   | 'unknown_classification'
   | 'malformed_candidate';
 
@@ -93,6 +94,7 @@ export type BridgeCandidate = {
   reviewReason: string | null;
   knowledgeKind: string;
   producerId: string;
+  decisionTier?: DecisionTier | null;
 };
 
 /**
@@ -188,21 +190,28 @@ function held(reason: HeldReason): BridgeDecision {
 function validCandidate(value: unknown): value is BridgeCandidate {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
+  const tierValid = item.decisionTier === undefined
+    || item.decisionTier === null
+    || item.decisionTier === 'A'
+    || item.decisionTier === 'B'
+    || item.decisionTier === 'C';
   return typeof item.classification === 'string'
     && typeof item.requiresReview === 'boolean'
     && (item.reviewKind === null || typeof item.reviewKind === 'string')
     && (item.reviewReason === null || typeof item.reviewReason === 'string')
     && typeof item.knowledgeKind === 'string'
-    && typeof item.producerId === 'string';
+    && typeof item.producerId === 'string'
+    && tierValid;
 }
 
 /**
  * Decide what happens to one admitted candidate.
  *
  * Ordering is deliberate and the branches are mutually exclusive:
- * malformed → conflict → explicit discussion → deterministic → delegable
- * review → plain new concept → unknown. Every fall-through lands on a HOLD,
- * so a class this bridge does not recognise is never published by default.
+ * malformed → conflict → Tier C human gate → explicit discussion →
+ * deterministic → delegable review → plain new concept → unknown. Every
+ * fall-through lands on a HOLD, so a class this bridge does not recognise is
+ * never published by default.
  */
 export function dispositionForCandidate(candidate: unknown): BridgeDecision {
   if (!validCandidate(candidate)) return held('malformed_candidate');
@@ -220,6 +229,11 @@ export function dispositionForCandidate(candidate: unknown): BridgeDecision {
   // the producer happened to raise.
   if (candidate.classification === 'conflict_or_ambiguous') {
     return held('conflict_or_ambiguous');
+  }
+
+  // Tier C stays strictly human-gated regardless of calibrated probability.
+  if (candidate.decisionTier === 'C') {
+    return held('tier_c_human_required');
   }
 
   // An explicit request to talk is never satisfied by publishing.

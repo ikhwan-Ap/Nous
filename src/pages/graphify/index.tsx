@@ -4,6 +4,7 @@
 // present another feed as healthy, and unknown values render as an em dash.
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useOutletContext } from 'react-router-dom';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useLayoutStore } from '@/stores/layoutStore';
@@ -37,6 +38,16 @@ function toQueryState<T>(query: { data?: T; isLoading: boolean; error: unknown }
   };
 }
 
+/**
+ * Why both mutating controls are refused, in one place.
+ *
+ * It used to be two standing paragraphs — one beside the rebuild button, one
+ * beside the project switcher — so a single unavailable registry explained
+ * itself twice on the same screen. Held as one constant because two literals
+ * saying the same thing are two sentences that can drift apart.
+ */
+const REGISTRY_UNAVAILABLE = 'Disabled while the registry is unavailable.';
+
 const BADGE_VARIANT = {
   live: 'success',
   empty: 'warning',
@@ -53,10 +64,18 @@ function FeedBadge({ state }: { state: RuntimeState }) {
 export function GraphifyPage() {
   const activeProject = useAuthStore((s) => s.activeProject);
   const setSelection = useLayoutStore((s) => s.setSelection);
-  // Focus is layout only: it minimises the side columns so the graph gets the
-  // width. It changes nothing about what the graph is allowed to claim.
-  const focusMode = useLayoutStore((s) => s.focusMode);
-  const toggleFocus = useLayoutStore((s) => s.toggleFocus);
+  // Focus is layout only: it gives the graph the side columns' width. It
+  // changes nothing about what the graph is allowed to claim.
+  //
+  // It comes from the shell rather than straight from the store, so the shell
+  // stays the single owner of focus and every canvas gets the same resolved
+  // state. Reading the store here made a second owner of the same flag.
+  const { focus, onToggleFocus } = useOutletContext<{
+    focus?: { active: boolean; toggleLabel: string };
+    onToggleFocus?: () => void;
+  }>() ?? {};
+  const focusMode = Boolean(focus?.active);
+  const toggleFocus = onToggleFocus;
   const queryClient = useQueryClient();
 
   const projectsQuery = useQuery({
@@ -141,13 +160,16 @@ export function GraphifyPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-base font-medium text-foreground">Structure</h1>
-        <p className="mt-1 text-[13px] text-muted-foreground">
-          Structure hints only, bound to the last published index. Never proof — the repo itself
-          remains the authority.
-        </p>
-      </div>
+      {/* The shell's stage header names this section, so repeating it here
+          printed the identity twice on one screen. What is NOT routine prose
+          is the authority boundary: Graphify is a non-authoritative structural
+          index (AGENTS.md rule 9), and a reader who takes these hints for
+          proof is misreading the surface. That sentence stays, as the
+          section's own standing caveat rather than a second title. */}
+      <p className="text-[13px] text-muted-foreground">
+        Structure hints only, bound to the last published index. Never proof — the repo itself
+        remains the authority.
+      </p>
 
       {/* One status line, not a card grid: these are readings of a single index,
           and each keeps its own badge so one stale feed cannot borrow another's
@@ -238,20 +260,21 @@ export function GraphifyPage() {
                   <span className="text-sm text-muted-foreground">
                     Ask the publication lane to rebuild this project&apos;s index.
                   </span>
+                  {/* The refusal travels with the control it refuses. It used
+                      to be a standing paragraph here AND an identical one
+                      beside the project switcher, so one unavailable registry
+                      was explained twice on the same screen. The feed's own
+                      unavailable line already states the cause once. */}
                   <Button
                     size="sm"
                     variant="outline"
                     disabled={rebuildBlocked}
+                    title={model.mutationsEnabled ? undefined : REGISTRY_UNAVAILABLE}
                     onClick={() => activeProject && requestRebuild.mutate(activeProject)}
                   >
                     {requestRebuild.isPending ? 'Requesting…' : 'Request rebuild'}
                   </Button>
                 </div>
-                {!model.mutationsEnabled && (
-                  <p className="text-sm text-muted-foreground">
-                    Rebuild requests are disabled while the registry is unavailable.
-                  </p>
-                )}
                 {rebuildMessage && (
                   <p
                     role="status"
@@ -277,11 +300,6 @@ export function GraphifyPage() {
             </CardHeader>
             <CardContent className="space-y-3">
               <p className="text-sm text-muted-foreground">{model.projects.detail}</p>
-              {!model.mutationsEnabled && (
-                <p className="text-sm text-muted-foreground">
-                  Project switching is disabled while the registry is unavailable.
-                </p>
-              )}
               <ul className="space-y-2">
                 {model.projects.slugs.map((slug) => (
                   <li key={slug} className="flex items-center justify-between gap-3">
@@ -295,6 +313,9 @@ export function GraphifyPage() {
                       size="sm"
                       variant="outline"
                       disabled={activateDisabled(model, slug, activeProject, activate.isPending)}
+                      // Same rule as the rebuild control: the refusal belongs
+                      // to the control, not to a second standing paragraph.
+                      title={model.mutationsEnabled ? undefined : REGISTRY_UNAVAILABLE}
                       aria-label={`Activate project ${slug}`}
                       onClick={() => activate.mutate(slug)}
                     >

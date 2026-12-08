@@ -422,3 +422,85 @@ test('refuses to validate against a tampered or malformed capsule', () => {
 
   assert.equal(validateSemanticResult(result(active), null as unknown as SemanticCapsule).ok, false);
 });
+
+test('validates bounded CalibratedProbability and keeps RAW_KEY_PART_RE free of forbidden keys', () => {
+  const active = capsule();
+  const validated = validateSemanticResult(
+    result(active, [
+      proposal({
+        calibratedProbability: {
+          pCalibrated: 0.88,
+          uncertainty: 0.12,
+          calibrationProfileId: 'cal-profile-v1',
+          classDistribution: {
+            stated: 0.88,
+            inferred: 0.08,
+            assumed: 0.02,
+            unknown: 0.01,
+            proposed_decision: 0.01,
+          },
+        },
+      }),
+    ]),
+    active,
+  );
+  assert.equal(validated.ok, true);
+  if (!validated.ok) return;
+  assert.deepEqual(validated.value.proposals[0]?.calibratedProbability, {
+    pCalibrated: 0.88,
+    uncertainty: 0.12,
+    calibrationProfileId: 'cal-profile-v1',
+    classDistribution: {
+      stated: 0.88,
+      inferred: 0.08,
+      assumed: 0.02,
+      unknown: 0.01,
+      proposed_decision: 0.01,
+    },
+  });
+
+  const serializedKeys = JSON.stringify(validated.value);
+  assert.doesNotMatch(
+    serializedKeys,
+    /"(?:model|provider|prompt|raw|path|credential|secret|token|payload)"/i,
+  );
+});
+
+test('rejects invalid CalibratedProbability values, skewed distributions, unknown keys, and forbidden keys', () => {
+  const active = capsule();
+  const badCases = [
+    { pCalibrated: Number.NaN, calibrationProfileId: 'cal-1' },
+    { pCalibrated: 1.2, calibrationProfileId: 'cal-1' },
+    { pCalibrated: -0.05, calibrationProfileId: 'cal-1' },
+    { pCalibrated: 0.8, uncertainty: 1.5, calibrationProfileId: 'cal-1' },
+    { pCalibrated: 0.8, calibrationProfileId: 'bad profile id' },
+    {
+      pCalibrated: 0.8,
+      calibrationProfileId: 'cal-1',
+      classDistribution: { stated: 0.6, inferred: 0.2 },
+    },
+    {
+      pCalibrated: 0.8,
+      calibrationProfileId: 'cal-1',
+      classDistribution: { made_up_class: 1.0 },
+    },
+    {
+      pCalibrated: 0.8,
+      calibrationProfileId: 'cal-1',
+      modelId: 'system-one',
+    },
+    {
+      pCalibrated: 0.8,
+      calibrationProfileId: 'cal-1',
+      provider: 'jev',
+    },
+  ];
+
+  for (const calibratedProbability of badCases) {
+    const res = validateSemanticResult(
+      result(active, [{ ...proposal(), calibratedProbability } as never]),
+      active,
+    );
+    assert.equal(res.ok, false, JSON.stringify(calibratedProbability));
+  }
+});

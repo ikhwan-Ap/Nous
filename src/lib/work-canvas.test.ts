@@ -30,6 +30,8 @@ import {
   describeTaskStatus,
   groupSessions,
   orderActivityForLog,
+  selectWorkActivity,
+  type LifecycleWorkEntry,
   type SessionTask,
 } from './work-canvas';
 
@@ -561,9 +563,15 @@ describe('the icon table cannot be reached through the prototype chain', () => {
 });
 
 describe('unavailable authority is stated, never rendered as a control', () => {
-  test('the composer stays disabled with one concise human hint', () => {
-    const composer = describeComposer();
-    assert.equal(composer.enabled, false);
+  test('the composer accepts a draft but refuses to deliver it, in one concise human sentence', () => {
+    // This used to assert `enabled: false` — a field the operator could not
+    // even type in. The PM rejected that: drafting belongs to the operator and
+    // the host boundary belongs to the send action. The refusal vocabulary is
+    // unchanged; only where it is stated has moved.
+    const composer = describeComposer({ draft: 'a bounded draft' });
+    assert.equal(composer.editable, true, 'the operator may always write');
+    assert.equal(composer.canSend, false, 'with no host seam, nothing can carry it');
+    assert.equal(composer.refusal, HOST_NOT_CONNECTED, 'exactly one reason, never a stack');
     assert.equal(composer.hint, HOST_NOT_CONNECTED);
     assert.match(HOST_NOT_CONNECTED, /not connected/i);
     // Concise and human: no enum, no endpoint, no code.
@@ -573,11 +581,67 @@ describe('unavailable authority is stated, never rendered as a control', () => {
   });
 
   test('no create, cancel, retry or stop-agent affordance is modelled', () => {
-    // #374 (run controls) is blocked on the trusted host seam #372 and #375
-    // (per-agent traces) does not exist. Neither may be invented in the UI.
-    const composer = describeComposer() as Record<string, unknown>;
+    // The composer now carries ONE action — send — and that action refuses
+    // when no host seam can take the draft. Run controls are a different
+    // thing: creating, cancelling, retrying and stopping a run still require
+    // the trusted host seam, and drawing an icon does not make them real.
+    // Through `unknown`: the point is to inspect the object's own keys, not to
+    // claim the description is an index signature it deliberately is not.
+    const composer = describeComposer() as unknown as Record<string, unknown>;
     for (const forbidden of ['onSubmit', 'submit', 'create', 'cancel', 'stop', 'retry', 'dispatch']) {
       assert.equal(forbidden in composer, false, `the composer must expose no ${forbidden} affordance`);
     }
+  });
+});
+
+describe('one work log shows one work', () => {
+  const entry = (over: Partial<LifecycleWorkEntry>): LifecycleWorkEntry => ({
+    id: 'ev', time: null, label: 'event',
+    runId: null, taskId: null, sessionId: null, ...over,
+  });
+
+  test('an entry sharing no explicit identity is not adopted', () => {
+    // The bug this replaces: every entry the project read returned was handed
+    // to the timeline for every selection, so opening other work re-rendered
+    // the same project-wide log under a different title.
+    const alpha = entry({ id: 'a1', taskId: 'task-alpha' });
+    const beta = entry({ id: 'b1', taskId: 'task-beta' });
+    const shown = selectWorkActivity([alpha, beta], alpha);
+    assert.deepEqual(shown.map((item) => item.id), ['a1']);
+  });
+
+  test('a null identity is not an identity two entries can share', () => {
+    // Both of these lack a task. That is an absence, not a thing in common —
+    // grouping on it would invent a relationship the projection never carried.
+    const orphanA = entry({ id: 'o1' });
+    const orphanB = entry({ id: 'o2' });
+    assert.deepEqual(
+      selectWorkActivity([orphanA, orphanB], orphanA).map((item) => item.id),
+      ['o1'],
+    );
+  });
+
+  test('any explicitly shared binding is enough, and the selection is always present', () => {
+    const anchor = entry({ id: 'a1', taskId: 'task-alpha', runId: 'run-1' });
+    const sameRun = entry({ id: 'a2', taskId: null, runId: 'run-1' });
+    const sameSession = entry({ id: 'a3', sessionId: 's-9' });
+    const shown = selectWorkActivity([anchor, sameRun, sameSession], anchor);
+    assert.deepEqual(shown.map((item) => item.id), ['a1', 'a2']);
+  });
+
+  test('membership is not transitive, so a chain cannot merge two works', () => {
+    // A shares a run with B, and B shares a task with C. Including C under A
+    // would assert that A and C are the same work, which nothing stated.
+    const a = entry({ id: 'a', runId: 'run-1' });
+    const bridge = entry({ id: 'b', runId: 'run-1', taskId: 'task-c' });
+    const c = entry({ id: 'c', taskId: 'task-c' });
+    assert.deepEqual(
+      selectWorkActivity([a, bridge, c], a).map((item) => item.id),
+      ['a', 'b'],
+    );
+  });
+
+  test('no selection shows no activity rather than the whole project', () => {
+    assert.deepEqual(selectWorkActivity([entry({ id: 'x', taskId: 't' })], null), []);
   });
 });

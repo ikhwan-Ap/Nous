@@ -1,8 +1,8 @@
 # Nous — Living Product Requirements Document
 
 **Status:** Living product compass
-**Version:** 2.0
-**Updated:** 2026-08-31
+**Version:** 2.2
+**Updated:** 2026-12-07
 **Implementation authority:** tracked [`../plans/NOUS_MASTER_PLAN.md`](../plans/NOUS_MASTER_PLAN.md), which is the only plan file in the tree — no operator-path mirror remains
 **Companion acceptance contract:** [`NOUS_DEFINITION_OF_DONE.md`](./NOUS_DEFINITION_OF_DONE.md)
 **Canonical architecture specifications:**
@@ -13,6 +13,22 @@
 
 > This PRD defines the destination and product boundaries. It does not authorize runtime changes, migrations, host activation, releases, or autonomous action. The master implementation plan and live code remain authoritative for sequencing and current state.
 
+## Desktop implementation ceiling — 2026-09-09
+
+The current host lane reuses the existing React UI for functional Tauri
+integration; visual redesign remains the collaborator's separate lane. The
+packaged shell and local IPC have real-WebView proof. Checkpoints `d1b4c12` and
+`49ef2d0` add bounded output/reap, the existing-UI connection indicator, and a
+startup-timeout producer. Admission remains explicitly unavailable; no live
+terminal pane or readiness producer is connected. A later desktop Work pane
+scaffold at `71306dc` shows an empty state with unwired controls; no production
+execution identity is bound to it. Shared wire fixtures at `eb2052f` are parsing
+proof, not activation. Native `cmd.exe` cleanup proof and a visible window do
+not close genuine CLI controls, K5 consumption,
+process-tree crash recovery, or release.
+Reproduction commands and compatibility constraints are in the
+[Tauri contract](../plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md#7a-local-desktop-development-and-shell-proof).
+
 ## 1. Product thesis
 
 Contributor setup is supported by read-only `npm run doctor` diagnostics
@@ -20,7 +36,7 @@ Contributor setup is supported by read-only `npm run doctor` diagnostics
 developer utility has no lifecycle authority, changes no configuration, and
 does not imply that host execution or product acceptance is available.
 
-Nous is a **durable orchestration, lifecycle, and context control plane for agentic software work**. It owns canonical work identity and continuity while using capable coding harnesses—Claude Code first, later other CLI/SDK adapters—for native model/tool execution. It does not replace their model loop, tools, permissions, cancellation semantics, or private runtime state.
+Nous is a **durable orchestration, lifecycle, context, and operator layer for agentic software work**. It owns canonical work identity and continuity while presenting the user's installed coding harness—Claude Code first, later other CLI adapters—for native model/tool execution. The target operator runtime is Tauri/Rust: it owns the local Claude Code child process and PTY without replacing Claude Code's model loop, tools, permissions, cancellation semantics, or private runtime state.
 
 A host executes the work. Nous makes the work **continuable, inspectable, governable, and portable** across agents, sessions, hosts, and time.
 
@@ -57,7 +73,7 @@ A mature Nous installation lets a person open any supported agent host and conti
 5. Deterministic workers project current state, invalidate stale assumptions, manage retention, and produce verified continuity. The atomic achievement core remains fail-closed until a trusted producer supplies current dependency fingerprints.
 6. Graphify supplies replaceable source-structure hints; live repository inspection remains current-state authority.
 7. A local orchestration workspace pulls projected PostgreSQL state so progress, pending work, blockers, discussion-required items, checkpoints, worker health, notifications, and next safe actions remain visible.
-8. A person may start fresh or ask the local website/host to continue a selected checkpoint through any compatible harness adapter. Continuation always revalidates current authority, repository, evidence, and state digest before work continues.
+8. A person may start fresh or continue a selected checkpoint through the local Tauri/Rust host adapter. The website may preview this flow and its bounded UI contract during development, but is not the target process host. Continuation always revalidates current authority, repository, evidence, and state digest before work continues.
 9. A later session or different compatible harness receives concise bounded continuation state: current authority, known gaps, checkpoint, and next safe action—not a copied full transcript or private runtime state.
 10. A plan becomes achieved only when current evidence closes every required gate. Claims do not become true because an LLM, memory record, graph, progress indicator, checkpoint, or old report says so.
 
@@ -109,7 +125,7 @@ The user should spend less time re-explaining context, policing stale assumption
 10. **Deletion over duplication.** A host-native capability is not rebuilt as a Nous subsystem without demonstrated need.
 11. **Multi-project without cross-project authority.** Folder discovery may auto-bind one registered project, but every lifecycle record and cache remains project-scoped; other-project knowledge is discussion input only.
 12. **No sacred surface count.** Existing MCP functions and worker lanes survive only when a current caller, correct owner, isolation boundary, and acceptance prove their necessity.
-13. **Finish the complete pre-Tauri plan before packaging.** Close K4 consumption, the deterministic orientation/task/expansion compiler, compiled-context cache parity, remaining pre-Tauri authority/workspace gates, website acceptance, and trusted H0 transport; then pass one full convergence gate. Only then package the same frozen UI and adapter contract in Tauri. Tauri cannot bypass unfinished core work, but it proceeds immediately once those predecessors are green rather than being deferred indefinitely.
+13. **Tauri/Rust is the target local host runtime.** Close the deterministic orientation/task/expansion compiler, compiled-context cache parity, remaining authority/workspace gates, and trusted H0 transport in the order recorded by the master plan. The website is a UI and contract preview owned by its separate collaborator lane; it is not a prerequisite Node host and cannot delay Tauri host implementation. Tauri owns the local Claude Code process and PTY while reusing the same lifecycle authority and bounded adapter contract.
 14. **Local authority before cloud convenience.** The local product remains fully useful without an account. A future hosted tier may synchronize or manage bounded derived pointers/projections, but it never becomes lifecycle authority, host-permission enforcement, a provider/model gateway, or the default sink for private raw project data.
 15. **Proof carries forward only by non-interference.** An accepted exact-SHA checkpoint remains valid when a later delta demonstrably does not intersect that proof's bounded coverage; uncertainty escalates to a broader gate rather than restarting history by habit or reusing evidence optimistically.
 
@@ -117,8 +133,10 @@ The user should spend less time re-explaining context, policing stale assumption
 
 | Layer | Owns | Must not own |
 |---|---|---|
-| Host | Agent loop, models, native tools, permissions, cancellation, worktrees/processes | Nous persistence or lifecycle policy |
-| Host adapter | Capability declaration, protocol/event translation, bounded result submission | Business rules or authority decisions |
+| Host | Agent loop, models, native tools, permissions, cancellation semantics, worktrees, and private session state | Nous persistence or lifecycle policy |
+| Tauri/Rust host adapter | Owns the installed harness CLI child process (PTY for `claude-code`, ACP client for `grok-build`, `cursor-agent`, and `agy`), fixed launch semantics, bounded input/output frames, interrupt, native-session mapping, host-side ACP permission decisions (canonicalized workspace auto-allow, outside deny, pathless ask; operator-window IPC switches), and OS credential-store custody for declared K2 Jev and optional harness keys injected strictly into child process env | A second model/tool loop, permission bypass, plaintext secret files, general credential vault, lifecycle authority, arbitrary shell API, or direct DB mutation |
+| Host adapter contract | Capability declaration, protocol/event translation, bounded result submission | Business rules or authority decisions |
+| Website preview | Visual/reference UI and bounded request-contract preview | Production PTY ownership, arbitrary process launch, direct authority mutation, or a second backend |
 | Skill/plugin | Orientation and procedure for that host | Durable truth or a second plan tree |
 | Hook/sensor | Fast bounded host facts | LLM calls, graph builds, orchestration, achievement, retention |
 | MCP/SDK/CLI | Explicit query and control boundary | Duplicated implementations of core policy |
@@ -133,8 +151,10 @@ The user should spend less time re-explaining context, policing stale assumption
 | Knowledge distiller | Bounded LLM-assisted extraction of typed candidates with provenance, confidence, and explicit inference labels | Publishing authority, silent fact promotion, or raw prompt/source persistence |
 | Graphify | Replaceable source structure and freshness | Decisions, business semantics, memory, or acceptance proof |
 | Retired experiment | Historical evidence only; its runtime and dedicated contract are deleted and guarded. The deprecated inbound `omni-rewind://` token remains solely to parse old ephemeral pointers and fail closed | Target token saver, production dependency, or lifecycle authority |
-| Local website | First projected-state orchestration workspace and bounded Continue intent | Direct authority mutation, arbitrary process launch, or a second backend |
-| Future Tauri shell | Optional packaging of the accepted website experience | First orchestration-workspace dependency or a second backend authority |
+
+The Tauri rows above describe the approved target, not shipped capabilities.
+The existing TypeScript services and PostgreSQL remain the lifecycle authority
+implementation; the Rust host consumes them rather than rewriting their policy.
 
 ## 6. Required product capabilities
 
@@ -180,7 +200,7 @@ This necessity test scopes the public control plane. It does not govern internal
 
 Nous eventually compiles three bounded context purposes—`orientation`, frozen `task`, and capped `expansion`—from trusted exact project/task/checkpoint identities and typed dependencies. Authority layers remain labelled; mandatory project/task/acceptance/blocker/scope/conflict context never silently truncates, and overflow fails closed. Live repo/runtime verification remains required for current-code claims.
 
-Compilation is deterministic and model-neutral: stable ordering, SHA-256 source/output identity, conservative byte/token accounting, no compile-time LLM/provider/model selection, and no retired-experiment dependency. A disposable L1 in-process cache plus bounded L2 PostgreSQL compiled cache is implemented as a library and migration at `1c7223c`; dependency, generation, compiler/renderer/schema, purpose, or limit changes produce a natural miss, and cached/uncached bytes match. Cache is never authority and cannot serve executable context when PostgreSQL authority is unavailable. Production resolver/caller/delivery and eviction lifecycle remain open.
+Compilation is deterministic and model-neutral: stable ordering, SHA-256 source/output identity, conservative byte/token accounting, no compile-time LLM/provider/model selection, and no retired-experiment dependency. Checkpoint `a27275f` connects task-scoped mandatory authority, exact candidate identity in cache key v2, L1/L2 production lookup, per-caller validation, and the bounded `compiled_context_janitor`. Authority is resolved even on warm hits; outage refuses executable context. Native delivery and expansion integration remain separate open gates; cached bytes or an index publication are not proof that a host consumed task context.
 
 ### R11 — Multi-host portability
 
@@ -188,7 +208,7 @@ After the reference host is stable, a second heterogeneous host must implement f
 
 ### R12 — Operable local product
 
-The local website first presents project-scoped progress, pending/running/blocked/failed/discussion-required state, checkpoints, next safe action, worker/recovery health, and notifications from PostgreSQL projections. Lifecycle tasks come only from the trusted lifecycle projection. Any retained browser-adapter queue is labelled and filtered as a separate optional queue and cannot appear eligible as lifecycle work. [`docs/design/mockups/nous-product-workspace.html`](../design/mockups/nous-product-workspace.html) is the approved product UI target; the current React implementation is partial and does not yet satisfy that mockup or D0 acceptance. After H0, it may submit bounded Continue intents through the selected registered harness adapter; that harness revalidates current state. Tauri later packages the same accepted UI and adapter semantics without creating another state model.
+The target Tauri desktop presents project-scoped work, evidence, checkpoints, worker health, and notifications from existing PostgreSQL-backed projections. Its Rust H0 adapter operates the selected installed coding CLI. Lifecycle tasks remain distinct from the optional browser-adapter queue. The website and [`approved mockup`](../design/mockups/nous-product-workspace.html) are preview/reference UI surfaces owned by the collaborator's D0 lane; visual development need not wait for H0 and H0 need not wait for final visual acceptance. Desktop release requires both real host behavior and integrated UI acceptance. No additional lifecycle state model or Node PTY implementation is required.
 
 ### R13 — Evidence-to-knowledge lifecycle
 
@@ -224,23 +244,23 @@ Evidence, Graphify, pending registration, quarantine, staging, and cache runtime
 
 ### R15 — Operator-supplied inference credentials (BYOK)
 
-Nous does not sell inference, resell capacity, or become a provider. BYOK exists because two lanes require semantic execution: K2 bounded distillation now has a project-local PostgreSQL/MCP claim/submit caller but still delegates the actual model/tool loop to an already-running coding host, while bounded small-worker decisions need an explicitly supplied execution binding. Without an operator-supplied credential those lanes run only through a coding host that already holds its own subscription; Nous never owns or routes that model loop.
+Nous does not sell inference, resell capacity, or become a provider. BYOK exists because two lanes require semantic execution: K2 bounded distillation now has a project-local PostgreSQL/MCP claim/submit caller but still delegates the actual model/tool loop to an already-running coding host, while bounded small-worker decisions need an explicitly supplied execution binding. Without an operator-supplied credential those lanes run only through a coding host that already holds its own subscription, or stay unavailable. Nous never owns or routes a *harness's* model loop. For its own Jev/System One lane (K2/K3 paired with a deterministic prefilter and calibration set) Nous is the caller of record: a Nous worker makes the one outbound call, receives the host-injected credential reference (for Tauri-spawned runs; standalone `mcp-server.ts` remains `process.env`-only), and chooses the model through one confined module under the bounds below.
 
-Under BYOK the operator declares exactly one execution binding: one endpoint, one model identifier, and one credential *reference*. The secret value lives in the operator's own OS credential store or process environment. It is never written to PostgreSQL, Git, memory, logs, evidence, or any projection, and it is never echoed back through an API.
+Under BYOK the operator declares one execution binding: one endpoint and one credential *reference*; the model identifier is chosen per call by one confined module from operator-declared or checked-in ids. Rust (Tauri host) owns OS credential-store access (Windows Credential Manager, macOS Keychain, Linux Secret Service), injecting credentials strictly into spawned child environments for Tauri-spawned K2 runs (`k2-dispatch-once.ts`), while non-empty trimmed process env overrides the keychain (`Decision 2`; empty env never shadows) and standalone `architecture/src/mcp-server.ts` remains `process.env`-only. On headless Linux without an unlocked Secret Service, credential custody uses non-empty process env only (`Decision 3`)—never plaintext files (`providers.secrets.json` forbidden). UI/API expose only a `configured` boolean, a bounded validity state, and the closed `activeSource` kind (`env` | `keychain` | `cli_login` | `none`).
 
-One invariant separates BYOK from the provider/model gateway this repository deleted under P0 and still guards: **Nous never chooses.** It does not discover providers, enumerate or rank models, resolve aliases or lineups, route, load-balance, substitute, or fail over. A declared binding is used exactly as declared or the call is refused. There is no routing table, no compatibility wrapper, and no OpenAI-compatible surface — those stay outside core and deleted. BYOK supplies a credential and binds one execution target; it is not a gateway.
+One invariant separates BYOK from the provider/model gateway this repository deleted under P0 and still guards: **Nous is a caller, never a gateway.** It does not discover providers over the network, enumerate or rank models, resolve aliases or lineups, load-balance, or route by price or latency, and it serves no OpenAI-compatible surface to anyone. **Superseded 2.2:** "Nous never chooses" — Nous may now choose the model for its own lane, from operator-declared or checked-in ids, in one confined module, and records the choice in the per-call receipt. A call goes to one binding or is refused; **no silent failover** to a different endpoint, credential, or model. Under ratified `Decision 1` and final owner answers `OQ-1`–`OQ-5`, visible, toggleable, calibration-gated, receipted fallback is allowed: ACP desk `autoFallbackEnabled` defaults `true` (`OQ-1`), `agy` lists `claude-*` models shown and badged `"third-party via agy"` while never defaulting or falling back to them (`OQ-2`), in-workspace sensitive files use interactive `AskUser` with `60s` timeout -> `cancelled` while outside-workspace files stay `Denied` (`OQ-3`), every cross-harness desk replay of prompt + context requires fresh per-replay confirmation (`fallback_replay_pending` / `acp_respond_fallback_replay`, no per-project standing consent, `OQ-4`), and visible `useOsKeychain=true` / `authMode=cli_login` toggles are marked `"default, owner skipped"` (`OQ-5`). K2 fallback fails closed without a passing calibration receipt. There is no routing table and no compatibility wrapper; those stay outside core and deleted.
 
 Absence stays a first-class outcome. With no binding declared, every dependent lane fails closed exactly as it does today, no lifecycle state becomes unreachable, and the local product remains complete without an account, a key, or a network.
 
-What crosses the network is bounded by the existing evidence boundary and nothing wider: the frozen K2 capsule and the declared model identity. Raw prompts, transcripts, source bodies, command output, credentials, and secrets do not cross by default. Paid operation records bounded per-call receipts — binding identity, capsule digest, declared model identifier, provider-reported usage counts when the provider returns them, and outcome — never payload.
+What crosses the network is bounded by the existing evidence boundary and nothing wider: the frozen K2 capsule and the chosen model identifier (body) plus the authorization header—no raw prompts, transcripts, source bodies, command output, or other secrets. Paid operation records bounded per-call receipts — binding identity, capsule digest, chosen model identifier, `choiceReasonCode`, `activeSource`, provider-reported usage counts when the provider returns them, and outcome — never payload.
 
-**Open decision, not settled by this document:** whether the outbound call is made by a Nous worker process or delegated to a host adapter that already owns process and credential custody. The first is simpler and makes Nous the caller of record; the second preserves the existing "host owns execution" boundary and reuses the adapter contract. This choice determines which DoD gates apply and must be ratified before implementation begins, not during it.
+**Decision (ratified 2026-12-07, Adit):** the outbound K2 call is made by a Nous worker process; Nous is the caller of record, Rust (Tauri host) owns OS credential-store custody (applying strictly to Tauri-spawned K2 runs), non-empty env wins over keychain, headless Linux stays env-only without keyfiles, and visible/toggleable/recorded fallback is permitted under explicit bounds. Host adapters keep owning harness processes and their own model loops (`Decision 7` advertised models; `Decision 6` drops Grok `--always-approve`). Final owner answers (`OQ-1`–`OQ-7`, 2026-12-07) ratify `OQ-1`–`OQ-4` and `OQ-6` (direct `main` landing via owner-ratified 4 stacked PRs), mark `OQ-5` `"default, owner skipped"`, and hold `OQ-7` (`WP-05` `grok-build` remains acceptance held — `mock-proven only`, live `grok` `UNPROVEN`; `docs/carbon-plan/inputs/adit-grok-deferral.md` is a deferral, not a waiver). Native OS keychains (Windows Credential Manager, macOS Keychain, unprovisioned Linux Secret Service) remain explicitly `UNPROVEN`.
 
 ### 6.1 Capability status at current checkpoint
 
 Status key: **Available** -- implemented, test evidence present. **Gate-blocked** -- implemented but pending acceptance gate closure. **Post-MVP** -- product direction accepted, implementation contract or code not yet complete. See DoD for current gate detail.
 
-Migration counts named in the rows below are historical receipts and stay true at the SHAs they record; the current tree carries 47 migrations.
+Migration counts named in the rows below are historical receipts and stay true at the SHAs they record; the current tree carries 49 migrations.
 
 | Capability | Status | Notes |
 |---|---|---|
@@ -253,28 +273,33 @@ Migration counts named in the rows below are historical receipts and stay true a
 | R7 — Bounded memory/retention | Available | Milestone continuity, reference-safe retention, payload janitor |
 | R8 — Graphify structure hints | Gate-blocked | Prepare/publication/reconcile/hint code + unit tests exist; isolated PostgreSQL covers publication/reconciliation. Implemented tests are not a release gate. Polyglot-profile acceptance and remaining D8 proof stay open |
 | R9 — Minimal MCP surface | Gate-blocked | Current 13-contract surface is live in code; `knowledge_dispatch` is the new caller-backed contract and still needs current-session restart/discovery proof. The whole surface remains subject to keep/merge/move/delete necessity audit; legacy branded tools remain non-selectable |
-| R10 — Native context economy | Gate-blocked | The orientation-only pure compiler core, pure `knowledge_overview/v2` mapper, pure frozen `task` compiler, and pure capped `expansion` compiler are integrated. Canonical host resolution plus server-owned default-ON mandatory task composition now reach a revalidated metadata-only v2 start intent after admission; disabled behavior retains v1 and enabled refusal fails closed. Guarded PostgreSQL proves the real authority path. Web/dev still binds no outbound host adapter, so live delivery remains open. A bounded single-repository evaluator at `ffe80f9` remains mechanically classified, uses a lane-declared P0 floor, and cannot activate. Exact-key L1/L2 cache proof exists at `1c7223ce6323a0b4f677a5ea75f3f90675c65323`, pure retention planning at `3a527e7e2c9d13b94c297b9eb6c2dd71ae9deadc`, and bounded project-scoped deletion at `6255622b040273b8ce680608e8011e32e665e9e4`; authoritative key inputs, candidate reading, production cache resolution, measured janitor policy/registration, expansion delivery, representative multi-project thresholds, and parent acceptance remain open. The retired experiment is historical only |
-| R11 — Multi-host portability | Post-MVP | Deferred until native lifecycle, the website orchestration workspace, and CLI detection are accepted |
-| R12 — Local orchestration workspace | Gate-blocked | The web/dev base and adaptive workspace modes are integrated at `381da04`, extended through `4260cfd` by the activity workspace, bounded Graphify neighborhood focus, ported operator workspace views, and the operator rail with build-freshness and shell runtime proof. Projected work/evidence/structure surfaces are wired and routing collapsed to primary `/`, `/evidence`, `/structure` with secondary deep links retained. H0 selected-adapter Continue controls, bounded activity, and final website acceptance remain open. Tauri stays later packaging of the same contract. |
+| R10 — Native context economy | Gate-blocked | The orientation-only pure compiler core, pure `knowledge_overview/v2` mapper, pure frozen `task` compiler, and pure capped `expansion` compiler are integrated. Canonical host resolution plus server-owned default-ON mandatory task composition now reach a revalidated metadata-only v2 start intent after admission; disabled behavior retains v1 and enabled refusal fails closed. Guarded PostgreSQL proves the real authority path. Web/dev still binds no outbound host adapter, so live delivery remains open. A bounded single-repository evaluator at `ffe80f9` remains mechanically classified, uses a lane-declared P0 floor, and cannot activate. Exact-key L1/L2 cache proof exists at `1c7223ce6323a0b4f677a5ea75f3f90675c65323`, pure retention planning at `3a527e7e2c9d13b94c297b9eb6c2dd71ae9deadc`, and bounded project-scoped deletion at `6255622b040273b8ce680608e8011e32e665e9e4`; the task-scoped authority-first v2 cache caller, candidate reading, policy owner and registered janitor are integrated at `a27275f`. Expansion delivery, native Tauri K5 consumption, representative multi-project thresholds, and parent acceptance remain open. The retired experiment is historical only |
+| R11 — Multi-host portability | Post-MVP | Deferred until integrated desktop lifecycle/host acceptance and CLI detection are accepted |
+| R12 — Local orchestration workspace | Gate-blocked | The web/dev base and adaptive workspace modes are integrated at `381da04`, extended through `4260cfd` by the activity workspace, bounded Graphify neighborhood focus, ported operator workspace views, and the operator rail with build-freshness and shell runtime proof. Projected work/evidence/structure surfaces are wired and routing collapsed to primary `/`, `/evidence`, `/structure` with secondary deep links retained. H0 selected-adapter controls and integrated desktop acceptance remain open. At `6db95bd`, rotating local endpoint bootstrap and native V1 admission are wired; real-route socket proof uses a stub resolver, V2/resume remain refused, and the existing pane lacks production identity binding. Tauri/Rust is the first target host runtime; the website remains a preview/reference and UI redesign is a separate collaborator lane. |
 | R13/K0 — Knowledge foundation | Available | Frozen v1 discovery contracts, truthful evidence inspection, bounded receipt construction, and project-bound atomic pointer/event promotion passed focused and isolated-PostgreSQL proof; this is not a knowledge store or distiller |
-| R13/K1 — Eligibility and durable jobs | Gate-blocked | Deterministic eligibility, durable jobs/leases/cursors, evidence recheck, and quarantine are integrated with a live `knowledge` lane, and the eligible-event seam is wired inside `promoteVerifiedArtifact`; that promotion function has no non-test caller, so the upstream production producer and parent acceptance remain open |
+| R13/K1 — Eligibility and durable jobs | Gate-blocked | Deterministic eligibility, durable jobs/leases/cursors, evidence recheck, and quarantine are integrated with a live `knowledge` lane, and the eligible-event seam is wired inside `promoteVerifiedArtifact`; `accepted-checkpoint-producer.ts` calls that promotion helper, but a runtime entrypoint for the producer has not been established by the current source audit. Upstream reachability and parent acceptance remain open |
 | R13/K2 — Bounded semantic capsule | Gate-blocked | Frozen capsule/result contracts now have a project-local production caller: `knowledge_dispatch` claims one trusted K1 lease, records the K2 capsule before handoff, restores only the exact persisted capsule and current fence, and submits under a single database transaction. Guarded PostgreSQL fresh-applied 44 migrations and passed 2/2 claim/submit plus stale/cross-project assertions with zero skips. Startup grants are configured, but current-session restart/discovery and one genuine host-owned source-read/Agent/submit receipt remain open |
 | R13/K3 — Canonical knowledge lifecycle | Gate-blocked | Canonical identity, reviewed publication, exact current-version resolution, append-only lineage, scoped aliases, and durable four-facet freshness are accepted at `4260cfd`. The production dispatch submit path now persists unpublished candidate versions plus bounded classification and producer attention while database constraints keep `authority_granted=false`; no submit publishes, ratifies, accepts an alias, or retires lineage. Guarded PostgreSQL proves the durable attention and zero-publication boundary. Genuine live-host production remains open. Rebuild equivalence is proven at `1d11c7651e34cc5b1a73fdbbb8b80a55d2184382` under ratified derived-baseline semantics |
 | R13/K4 — Truth resolution and bounded consumers | Gate-blocked | Flag-gated consumers and exact descriptive P2 task composition are shipped, and overview, mission advisory, mandatory task, and mandatory orientation now default ON for the active live trial, with explicit disable retained. The earlier record-identity blocker is resolved without letting the producer mint scope: Nous derives frozen context from source class, derives the normalized local key from the bounded statement, and derives a UTF-8-safe display label from that same statement. The production `knowledge_dispatch` submit path now reaches unpublished K3 admission and durable attention under exact capsule/lease fences; guarded PostgreSQL proves this with zero publication or authority. This does not yet prove learned Nous semantics: the upstream genuine promotion/source corpus, current-session Claude-owned Agent execution, measured thresholds over the authorized read-only `my-monorepo`/`routersmartpos`/`fraud-report-system` corpus, and live K4 delivery remain open. Historical receipt `7a99e0fd05a2ad30243153d2e92ac867cfe86c02` remains exact: 0/20 overlap, all 20 degraded, P0=4, P2=0, and `activationEligible=false`; historical K4 pilot receipts retain their recorded migration/count ceilings |
 | R14 — Lazy workspace/runtime boundary | Gate-blocked | Minimal `README.md`/`INDEX.md` bootstrap, artifact content identity, orientation view publication, and scheduled evidence publication/recovery lanes with digest-addressed durable staging are integrated incremental slices; an originating publication producer, cross-lane publication, and end-to-end acceptance remain open |
-| R15 — Operator-supplied inference credentials (BYOK) | Post-MVP | Product direction accepted as the settled paid model and scoped as checkpoint two. No contract, no code, no schema, and no gate exists today. The caller-of-record decision (Nous worker vs. host adapter) is unresolved and blocks implementation |
+| R15 — Operator-supplied inference credentials (BYOK) | Post-MVP | Product direction accepted as the settled paid model and scoped as checkpoint two. The caller-of-record decision is ratified (Nous worker, 2026-12-07) with Rust OS credential-store custody (`keychain.rs`, `settings_store.rs`) for Tauri-spawned K2 runs (`k2-dispatch-once.ts`), non-empty env winning precedence, headless env-only fallback, K2 prefilter/model-selection/calibration modules, and confinement guards. Native Windows Credential Manager, macOS Keychain, and unprovisioned Linux Secret Service remain explicitly `UNPROVEN`, and live guarded-cluster K2 distillation acceptance stays open; B1 remains `[ ]` |
 
 ### 6.2 Checkpoint order
 
-Capability status answers *what is built*. This answers *what is built next*, and it is deliberately short — a checkpoint that is not one of these three is not scheduled.
+The PM's 2026-09-09 decision supersedes the website-host-first sequence; it does not waive any release proof.
 
 | # | Checkpoint | Bar | State |
 |---|---|---|---|
-| 1 | **Local website UI** | Every projected surface a live operator reaches actually works against real data with its lane flags on. Defects that would break launch are fixed; the rest are recorded, not fixed | In progress; the launch checkpoint |
-| 2 | **BYOK (R15)** | Contract, gates, and one refused-by-default proof exist before any outbound call | Not started; blocked on checkpoint 1 and on the caller-of-record decision |
-| — | Tauri packaging | Unchanged: packages an already-accepted website experience | Deferred behind both |
+| 1a | **Documentation and H0 contract** | Reconcile governance and publish a separate documentation checkpoint before runtime edits | Active |
+| 1b | **Tauri/Rust host (H0 + D1)** | Implement process ownership, PTY, identity, input, interrupt, resume, transient output and K5 handoff; prove real behavior and failure/recovery | Approved next; not yet implemented |
+| Parallel | **D0 UI preview** | Collaborator-owned React/mockup work; no production Node PTY | Separate lane; integrates with the desktop contract |
+| 1c | **Integrated local product acceptance** | Desktop host + UI + authority + K4/K5 representative/expansion/delivery criteria and convergence | Open; not satisfied by component tests |
+| 2 | **BYOK (R15)** | Frozen binding contract, credential-store round trip, confinement guards, and calibration before any production inference call. Caller of record: Nous worker (ratified 2026-12-07) | Deferred until checkpoint 1c; no gateway scope reopened |
 
-K4 and K5 are not a fourth checkpoint. They are DoD scope this document already claims, so they close inside checkpoint 1 rather than beside it — claiming them as product scope while their writers have no production caller is the specific dishonesty this ordering exists to prevent.
+Tauri implementation begins after the documentation/contract checkpoint, not
+after BYOK or a Node-host rewrite. K4/K5 parent criteria remain explicit release
+requirements. Their dependence on real host delivery must not create a cycle
+that prevents H0 from being built.
 
 ## 7. Moat hypothesis
 
@@ -321,17 +346,17 @@ This model remains trustworthy only when every record carries provenance and fre
 
 - Lifecycle, decisions, evidence, verified resume, context capsules, host adapters, and deterministic workers are core.
 - Deterministic worker lanes run as bounded one-shot CLI invocations selected by a host or external scheduler; Nous does not own a resident worker service or scheduler.
-- React is retained for the local orchestration workspace first; Tauri is optional later packaging of the accepted website experience.
-- Stable MVP includes an optional controlled CDP adapter with explicit target identity, scoped expiring approvals/actions, cancellation, origin revalidation, and digest-only evidence. It is not the default runtime or a new lifecycle authority; richer multi-target recovery and Tauri operation remain later-horizon work.
+- The website React surface is retained as the visual and contract preview; Tauri/Rust is the target local operator runtime and first process-owning host implementation. It owns the Claude CLI process and PTY without creating a second agent loop or lifecycle authority.
+- Stable MVP includes an optional controlled CDP adapter with explicit target identity, scoped expiring approvals/actions, cancellation, origin revalidation, and digest-only evidence. It is not the default runtime or a new lifecycle authority; richer multi-target browser recovery remains later-horizon work, separate from the approved desktop host.
 - Telegram remains a thin default-off notification/transport adapter.
 - Graphify remains replaceable source structure.
-- The retired experiment runtime and its dedicated current-tree contract are deleted and guarded; historical evidence remains historical, while the deprecated inbound `omni-rewind://` token exists only to parse old ephemeral pointers and fail closed. The documentation cleanup and product-facing rebrand are settled and guarded — the product, package name, and active project slug are `nous`, and the Git remote is `github.com/ikhwan-Ap/Mantha`, a hosting-location change and not a second product name — leaving no target promotion path or production dependency. The local checkout directory still ends in the historical `hermes` basename; that filesystem path is not project identity or branding.
+- The retired experiment runtime and its dedicated current-tree contract are deleted and guarded; historical evidence remains historical, while the deprecated inbound `omni-rewind://` token exists only to parse old ephemeral pointers and fail closed. The documentation cleanup and product-facing rebrand are settled and guarded — the product, package name, and active project slug are `nous`, and the Git remote is `github.com/ikhwan-Ap/Nous`, a hosting-location detail and not a second product name — leaving no target promotion path or production dependency. The local checkout directory still ends in the historical `hermes` basename; that filesystem path is not project identity or branding.
 
 ### Outside core
 
-- Provider/account vaults, provider/model discovery, model aliases/lineups/selection/routing, direct inference, branded proxies, OpenAI-compatible gateways, and neutral compatibility wrappers preserving those semantics are outside Nous core and are removed rather than retained as advice. R15 (BYOK) does not reopen any of them: it accepts one operator-declared endpoint/model/credential-reference and uses it verbatim. The moment a candidate design needs to *pick* between two providers or models, it has left BYOK and re-entered the deleted gateway, and is refused on that ground alone.
+- General account/provider vaults, provider/model discovery, model aliases/lineups, price/latency routing, branded proxies, OpenAI-compatible gateways, and neutral compatibility wrappers preserving those semantics are outside Nous core and are removed rather than retained as advice. R15 (BYOK) does not reopen any of them. It permits exactly this: one operator-declared endpoint and credential reference per binding, the key held in the Rust-owned OS credential store or non-empty env override (not a general vault or plaintext keyfile), and model selection by one confined module among declared ids for Nous's own K2/Jev lane. The moment a design needs live discovery, ranking, load-balancing, or silent substitution between providers or models, it has left BYOK and re-entered the deleted gateway, and is refused on that ground alone. **Superseded 2.2:** the blanket exclusion of "direct inference" and "selection".
 - Nous does not become an OS, generic terminal emulator, model provider, account manager, or universal autonomous agent.
-- Rust migration is justified only by measured bottlenecks and contract parity—not by architectural fashion.
+- Rust implements the approved local process/PTY host; that is not a wholesale rewrite of TypeScript lifecycle services. Further Rust migrations require measured need and contract parity.
 
 ### Future local/open-core and hosted boundary
 
@@ -350,8 +375,8 @@ This is a post-stability product boundary, not a current repository split or lic
 | Project-aware continuity | Inspected evidence becomes validated, invalidatable domain knowledge without project-specific global hardcodes | One representative project corpus produces reviewed typed records, source-change invalidation, bounded orientation, and task-scoped retrieval with zero raw durable leakage |
 | Portable core | Lifecycle contracts do not assume harness-specific execution | Frozen fixtures plus second heterogeneous fake/real adapter parity |
 | Multi-harness product | Another CLI/SDK harness can execute the same bounded plan/result flow | Cross-adapter lease, cancellation, stale-result, restart, and continuation tests |
-| Local orchestration workspace | User can inspect progress/proof, review attention, and send bounded Fresh Start/Continue intents through the local website | Website reads projected state and invokes only the selected registered adapter; no duplicated backend truth |
-| Optional packaging | Accepted website orchestration-workspace experience can later run inside Tauri | Same APIs/projections and authority; no second state model |
+| Operator UI | User can inspect progress/proof and submit bounded Fresh Start/Continue intents in the desktop; website previews visual behavior | Collaborator-owned UI integrates with the desktop contract; preview data cannot claim a live process |
+| Desktop host | Tauri/Rust runs the installed coding CLI with owned PTY and integrates the React UI | Real start/input/interrupt/resume/K5 delivery and restart proof; existing TypeScript/PostgreSQL authority retained |
 | Orchestrated browser | Named CDP sessions/targets participate in lifecycle and approvals | Scoped action/evidence/redaction/restart proof |
 | Measured runtime evolution | Bottleneck-specific Rust components replace Node incrementally | Benchmarked benefit, fixture parity, shadow mode, reversible cutover |
 
@@ -404,12 +429,14 @@ Each update must:
 
 Do **not** use this PRD to schedule implementation, activate runtime, approve risk, or override live code. Those changes belong in the one authoritative master plan and explicit user gates.
 
-Release history uses two long-lived branches only: `main` identifies the latest accepted, recoverable checkpoint; `fix/workspace-regressions` carries unfinished flow debt until its next accepted promotion. A checkpoint on `main` records what passed at that boundary—it does not imply every later product horizon or open DoD gate is complete.
+Release history records reviewed checkpoints on the PM-authorized branch. `main` is the published accepted baseline; active feature/documentation branches may carry bounded unfinished work until their reviewed promotion. A checkpoint records only what passed at that boundary—it does not imply every later product horizon or open DoD gate is complete.
 
 ## 13. Change log
 
 | Version | Date | Change |
 |---|---|---|
+| 2.2 | 2026-12-07 | Adit's decisions A–C and 1–10 ratified: R15 caller of record ratified (Nous worker), Rust OS credential store custody (Tauri-spawned K2 scope vs standalone `mcp-server.ts` env-only), non-empty env wins over keychain, headless Linux env-only (zero keyfiles), confined model choice for Nous's Jev lane, visible/toggleable/recorded fallback bounds, host-side ACP desk permissions + removal of Grok `--always-approve`, and Outside-core re-scope. No capability status advanced. |
+| 2.1 | 2026-09-09 | PM approved Tauri/Rust as the first process-owning host, website as collaborator-owned UI preview, and documentation checkpoint before implementation. Supersedes the website-host-before-Tauri/BYOK sequence without closing release criteria. Cache v2 and janitor wiring are now distinguished from open expansion and host delivery. |
 | 0.1 | 2026-08-17 | Initial backward-from-end-state product definition: host-agnostic lifecycle control plane, product moat, boundaries, horizons, and measurable outcomes. |
 | 0.2 | 2026-08-18 | Added lifecycle-vs-browser task queue distinction; MVP capability status table with Available/Gate-blocked/Post-MVP; Tauri shell ownership clarified. |
 | 0.3 | 2026-08-19 | Added the post-MVP evidence-to-knowledge lifecycle, its event/worker/SessionStart boundaries, typed provenance and invalidation model, project-aware semantic fallback, and the two-branch checkpoint/development model. |

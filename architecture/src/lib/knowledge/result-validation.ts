@@ -108,6 +108,17 @@ const MACHINE_PATH_RE = /(?:^[A-Za-z]:[\\/]|^\\\\|^\/(?:Users|home|var|tmp|priva
 /** Any machine path anywhere in a statement, not only at its start. */
 const EMBEDDED_PATH_RE = /(?:[A-Za-z]:[\\/][^\s]{2,}|(?:^|\s)\/(?:Users|home|var|tmp|private|workspace)\/[^\s]{2,})/;
 
+/** A bounded class distribution over one closed semantic vocabulary. */
+export type ClassDistribution = Partial<Record<DiscoveryDeltaClass | KnowledgeKind, number>>;
+
+/** Calibrated probability metadata attached to a bounded proposal. */
+export type CalibratedProbability = {
+  pCalibrated: number;
+  uncertainty?: number;
+  classDistribution?: ClassDistribution;
+  calibrationProfileId: string;
+};
+
 /** A typed proposal exactly as a harness returns it. No state, no authority. */
 export type SemanticProposal = {
   proposalId: string;
@@ -118,6 +129,8 @@ export type SemanticProposal = {
   governingDecisionIds: string[];
   /** Optional producer-raised attention request. It carries no authority. */
   reviewRequest?: ProposalReviewRequest;
+  /** Optional calibrated probability estimate and distribution. */
+  calibratedProbability?: CalibratedProbability;
 };
 
 /** Provenance re-derived from the active capsule; never copied from the result. */
@@ -146,6 +159,8 @@ export type ValidatedSemanticProposal = {
   reviewGroup: ProposalReviewGroup;
   /** Preserved as a request only; downstream review/PM authority decides it. */
   reviewRequest?: ProposalReviewRequest;
+  /** Validated calibrated probability estimate, when supplied. */
+  calibratedProbability?: CalibratedProbability;
   provenance: ProposalProvenance;
 };
 
@@ -170,9 +185,14 @@ const RESULT_KEYS = new Set([
 ]);
 const PROPOSAL_KEYS = new Set([
   'proposalId', 'knowledgeKind', 'deltaClass', 'statement', 'dependencies', 'governingDecisionIds',
-  'reviewRequest',
+  'reviewRequest', 'calibratedProbability',
 ]);
 const REVIEW_REQUEST_KEYS = new Set(['kind', 'reason']);
+const CALIBRATED_PROBABILITY_KEYS = new Set([
+  'pCalibrated', 'uncertainty', 'classDistribution', 'calibrationProfileId',
+]);
+const CLASS_DISTRIBUTION_SUM_MIN = 0.999;
+const CLASS_DISTRIBUTION_SUM_MAX = 1.001;
 
 /**
  * Kinds whose own definition is uncertainty. Mirrors the frozen `contracts.ts`
@@ -326,6 +346,90 @@ function checkReviewRequest(
     return undefined;
   }
   return { kind: rawKind as ReviewRequestKind, reason: rawReason as ReviewRequestReason };
+}
+
+function isUnitNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+export function checkCalibratedProbability(
+  value: unknown,
+  field: string,
+  errors: KnowledgeError[],
+): CalibratedProbability | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainRecord(value)) {
+    errors.push(error('K2_CALIBRATED_PROBABILITY_INVALID', field, 'calibratedProbability must be a plain object'));
+    return undefined;
+  }
+
+  const initialErrorCount = errors.length;
+  for (const key of Object.keys(value)) {
+    if (!CALIBRATED_PROBABILITY_KEYS.has(key)) {
+      errors.push(error('K2_FIELD_UNKNOWN', `${field}.${key}`, 'unknown calibratedProbability field'));
+    }
+  }
+
+  const rawP = value.pCalibrated;
+  const rawUncertainty = value.uncertainty;
+  const rawDistribution = value.classDistribution;
+  const rawProfileId = value.calibrationProfileId;
+
+  if (!isUnitNumber(rawP)) {
+    errors.push(error('K2_CALIBRATED_PROBABILITY_INVALID', `${field}.pCalibrated`, 'pCalibrated must be a finite number in [0, 1]'));
+  }
+  if (rawUncertainty !== undefined && !isUnitNumber(rawUncertainty)) {
+    errors.push(error('K2_CALIBRATED_PROBABILITY_INVALID', `${field}.uncertainty`, 'uncertainty must be a finite number in [0, 1]'));
+  }
+  if (typeof rawProfileId !== 'string' || !ID_RE.test(rawProfileId)) {
+    errors.push(error('K2_CALIBRATED_PROBABILITY_INVALID', `${field}.calibrationProfileId`, 'calibrationProfileId must match the bounded identifier format'));
+  }
+
+  let classDistribution: ClassDistribution | undefined;
+  if (rawDistribution !== undefined) {
+    if (!isPlainRecord(rawDistribution)) {
+      errors.push(error('K2_CLASS_DISTRIBUTION_INVALID', `${field}.classDistribution`, 'classDistribution must be a plain object'));
+    } else {
+      const distKeys = Object.keys(rawDistribution);
+      if (distKeys.length === 0) {
+        errors.push(error('K2_CLASS_DISTRIBUTION_INVALID', `${field}.classDistribution`, 'classDistribution must not be empty'));
+      } else {
+        const allDelta = distKeys.every((k) => (DISCOVERY_DELTA_CLASSES as readonly string[]).includes(k));
+        const allKind = distKeys.every((k) => (KNOWLEDGE_KINDS as readonly string[]).includes(k));
+        if (!allDelta && !allKind) {
+          errors.push(error('K2_CLASS_DISTRIBUTION_INVALID', `${field}.classDistribution`, 'classDistribution keys must belong to one closed semantic vocabulary'));
+        } else {
+          const snapshot: Record<string, number> = {};
+          let sum = 0;
+          for (const key of distKeys) {
+            const prob = rawDistribution[key];
+            if (!isUnitNumber(prob)) {
+              errors.push(error('K2_CLASS_DISTRIBUTION_INVALID', `${field}.classDistribution.${key}`, 'distribution value must be a finite number in [0, 1]'));
+            } else {
+              snapshot[key] = prob;
+              sum += prob;
+            }
+          }
+          if (errors.length === initialErrorCount && (sum < CLASS_DISTRIBUTION_SUM_MIN || sum > CLASS_DISTRIBUTION_SUM_MAX)) {
+            errors.push(error('K2_CLASS_DISTRIBUTION_INVALID', `${field}.classDistribution`, 'classDistribution values must sum within [0.999, 1.001]'));
+          } else if (errors.length === initialErrorCount) {
+            classDistribution = snapshot as ClassDistribution;
+          }
+        }
+      }
+    }
+  }
+
+  if (errors.length > initialErrorCount || !isUnitNumber(rawP) || typeof rawProfileId !== 'string' || !ID_RE.test(rawProfileId)) {
+    return undefined;
+  }
+
+  return {
+    pCalibrated: rawP,
+    ...(rawUncertainty !== undefined ? { uncertainty: rawUncertainty as number } : {}),
+    ...(classDistribution !== undefined ? { classDistribution } : {}),
+    calibrationProfileId: rawProfileId,
+  };
 }
 
 function checkIds(
@@ -484,6 +588,11 @@ export function validateSemanticResult(
     const dependencies = checkIds(raw.dependencies, `${field}.dependencies`, errors, schema.maxDependencies);
     const governingDecisionIds = checkIds(raw.governingDecisionIds, `${field}.governingDecisionIds`, errors, schema.maxDependencies);
     const reviewRequest = checkReviewRequest(raw.reviewRequest, `${field}.reviewRequest`, errors);
+    const calibratedProbability = checkCalibratedProbability(
+      raw.calibratedProbability,
+      `${field}.calibratedProbability`,
+      errors,
+    );
 
     if (statement && kindKnown && classKnown && typeof raw.proposalId === 'string' && ID_RE.test(raw.proposalId)) {
       const knowledgeKind = raw.knowledgeKind as KnowledgeKind;
@@ -503,6 +612,7 @@ export function validateSemanticResult(
         // uncertain capability cannot be reviewed as settled capability work.
         reviewGroup: assertionClass === 'unknown' ? 'unknown' : REVIEW_GROUP_BY_KIND[knowledgeKind],
         ...(reviewRequest !== undefined ? { reviewRequest } : {}),
+        ...(calibratedProbability !== undefined ? { calibratedProbability } : {}),
         provenance: {
           capsuleId: capsule.capsuleId,
           capsuleDigest: capsule.capsuleDigest,

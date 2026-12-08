@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from '@/lib/queryClient';
 import { Layout } from '@/components/layout/Layout';
+import { DesktopHostStatus } from '@/components/workspace/DesktopHostStatus';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
 import { WorkPage } from '@/pages/WorkPage';
 import { HealthPage } from '@/pages/health';
@@ -29,13 +30,21 @@ function WorkspaceBootstrap() {
   }, [status]);
 
   if (status === 'loading' || status === 'idle') {
-    return <div className="grid min-h-dvh place-items-center bg-background text-sm text-muted-foreground">Connecting to the local Nous service…</div>;
+    return (
+      <div className="grid min-h-dvh place-items-center bg-background text-sm text-muted-foreground">
+        <div className="space-y-3 text-center">
+          <p>Connecting to the local Nous service…</p>
+          <DesktopHostStatus />
+        </div>
+      </div>
+    );
   }
   if (status === 'error') {
     return (
       <main className="grid min-h-dvh place-items-center bg-background p-6">
         <div className="w-full max-w-lg space-y-3">
           <ErrorAlert title="Nous service unavailable" message={describeApiFailure(new Error('workspace bootstrap failed'))} />
+          <DesktopHostStatus />
           <button type="button" className="text-sm underline" aria-label="Retry connection" onClick={() => setStatus('idle')}>Retry connection</button>
         </div>
       </main>

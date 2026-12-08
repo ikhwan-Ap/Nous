@@ -3,67 +3,83 @@
 @tailwind utilities;
 
 @layer base {
+  /*
+   * Ported from the approved mockup, docs/design/mockups/nous-product-workspace.html
+   * — the current approved design, whose earlier iteration-labelled filename
+   * was renamed with zero content changes in 199c02b. That file
+   * is the palette's authority: src/lib/theme-mockup-parity.test.ts reads its
+   * :root and [data-theme=dark] blocks directly, so this stylesheet stays a
+   * follower, not a second copy someone can let drift.
+   *
+   * The mockup names 12 raw tokens (--bg, --fg, --line, --blue, …); the
+   * app's design-system layer names ~20 (primary/secondary/destructive/
+   * sidebar-*, …). Each shadcn token maps to the nearest mockup concept:
+   * ground → background/card/popover, ink → foreground, hairline → border/
+   * input, the wash a line sits on → muted, the accent → blue/blue-soft,
+   * destructive keeps its own semantic red (the mockup's --red) rather than
+   * inheriting an unrelated token.
+   */
   :root {
-    --background: 60 11% 96%;
-    --foreground: 60 3% 12%;
-    --card: 0 0% 100%;
-    --card-foreground: 60 3% 12%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 60 3% 12%;
-    --primary: 26 90% 37%;
-    --primary-foreground: 0 0% 100%;
-    --secondary: 45 18% 93%;
-    --secondary-foreground: 60 3% 12%;
-    --muted: 45 18% 93%;
-    --muted-foreground: 51 3% 43%;
-    --accent: 30 39% 92%;
-    --accent-foreground: 26 90% 28%;
-    --destructive: 0 72% 51%;
-    --destructive-foreground: 0 0% 100%;
-    --border: 45 12% 87%;
-    --input: 45 12% 87%;
-    --ring: 26 90% 37%;
+    --background: 248 20% 99%;
+    --foreground: 248 22% 12%;
+    --card: 248 22% 97.5%;
+    --card-foreground: 248 22% 12%;
+    --popover: 248 22% 97.5%;
+    --popover-foreground: 248 22% 12%;
+    --primary: 224 78% 52%;
+    --primary-foreground: 248 20% 99%;
+    --secondary: 248 24% 95%;
+    --secondary-foreground: 248 22% 12%;
+    --muted: 248 24% 95%;
+    --muted-foreground: 248 10% 43%;
+    --accent: 224 72% 92%;
+    --accent-foreground: 224 78% 52%;
+    --destructive: 2 66% 48%;
+    --destructive-foreground: 248 20% 99%;
+    --border: 248 16% 89%;
+    --input: 248 16% 89%;
+    --ring: 224 78% 52%;
     --radius: 0.625rem;
     /* One token owns side-column motion so panels cannot drift apart. */
     --shell-panel-transition: 180ms cubic-bezier(0.4, 0, 0.2, 1);
-    --sidebar-background: 0 0% 100%;
-    --sidebar-foreground: 60 3% 12%;
-    --sidebar-primary: 26 90% 37%;
-    --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: 30 39% 92%;
-    --sidebar-accent-foreground: 26 90% 28%;
-    --sidebar-border: 45 12% 87%;
-    --sidebar-ring: 26 90% 37%;
+    --sidebar-background: 248 22% 97.5%;
+    --sidebar-foreground: 248 22% 12%;
+    --sidebar-primary: 224 78% 52%;
+    --sidebar-primary-foreground: 248 20% 99%;
+    --sidebar-accent: 224 72% 92%;
+    --sidebar-accent-foreground: 224 78% 52%;
+    --sidebar-border: 248 16% 89%;
+    --sidebar-ring: 224 78% 52%;
   }
 
   .dark {
-    --background: 60 4% 9%;
-    --foreground: 48 20% 95%;
-    --card: 60 3% 12%;
-    --card-foreground: 48 20% 95%;
-    --popover: 60 3% 12%;
-    --popover-foreground: 48 20% 95%;
-    --primary: 38 92% 50%;
-    --primary-foreground: 60 4% 9%;
-    --secondary: 45 7% 16%;
-    --secondary-foreground: 48 20% 95%;
-    --muted: 45 7% 16%;
-    --muted-foreground: 47 5% 64%;
-    --accent: 33 18% 17%;
-    --accent-foreground: 38 92% 62%;
-    --destructive: 0 63% 43%;
-    --destructive-foreground: 0 0% 100%;
-    --border: 45 7% 20%;
-    --input: 45 7% 20%;
-    --ring: 38 92% 50%;
-    --sidebar-background: 60 3% 12%;
-    --sidebar-foreground: 48 20% 95%;
-    --sidebar-primary: 38 92% 50%;
-    --sidebar-primary-foreground: 60 4% 9%;
-    --sidebar-accent: 33 18% 17%;
-    --sidebar-accent-foreground: 38 92% 62%;
-    --sidebar-border: 45 7% 20%;
-    --sidebar-ring: 38 92% 50%;
+    --background: 248 12% 5.5%;
+    --foreground: 248 16% 93%;
+    --card: 248 12% 7%;
+    --card-foreground: 248 16% 93%;
+    --popover: 248 12% 7%;
+    --popover-foreground: 248 16% 93%;
+    --primary: 224 88% 68%;
+    --primary-foreground: 248 12% 5.5%;
+    --secondary: 248 11% 10.5%;
+    --secondary-foreground: 248 16% 93%;
+    --muted: 248 11% 10.5%;
+    --muted-foreground: 248 9% 68%;
+    --accent: 224 46% 18%;
+    --accent-foreground: 224 88% 68%;
+    --destructive: 2 70% 68%;
+    --destructive-foreground: 248 12% 5.5%;
+    --border: 248 10% 17%;
+    --input: 248 10% 17%;
+    --ring: 224 88% 68%;
+    --sidebar-background: 248 12% 7%;
+    --sidebar-foreground: 248 16% 93%;
+    --sidebar-primary: 224 88% 68%;
+    --sidebar-primary-foreground: 248 12% 5.5%;
+    --sidebar-accent: 224 46% 18%;
+    --sidebar-accent-foreground: 224 88% 68%;
+    --sidebar-border: 248 10% 17%;
+    --sidebar-ring: 224 88% 68%;
   }
 }
 

@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { existsSync, readdirSync, statSync } from 'fs';
+import { existsSync, readdirSync, realpathSync, statSync, type Dirent } from 'fs';
 import { isAbsolute, relative, resolve } from 'path';
 import { corsHeaders } from '../lib/http/cors.js';
 import { projectsRoot } from '../lib/reporting/control-room.js';
@@ -7,6 +7,7 @@ import { projectsRoot } from '../lib/reporting/control-room.js';
 export interface BrowseDirsRouteContext {
   allowedOrigins: string[];
   nousRoot: string;
+  readdirSync?: (path: string, options: { withFileTypes: true }) => Dirent[];
 }
 
 function json(req: IncomingMessage, res: ServerResponse, ctx: BrowseDirsRouteContext, status: number, payload: unknown) {
@@ -14,36 +15,71 @@ function json(req: IncomingMessage, res: ServerResponse, ctx: BrowseDirsRouteCon
   res.end(JSON.stringify(payload));
 }
 
+function isOutsideRoot(rel: string): boolean {
+  return rel.startsWith('..') || isAbsolute(rel);
+}
+
 export async function routeBrowseDirs(req: IncomingMessage, res: ServerResponse, ctx: BrowseDirsRouteContext): Promise<boolean> {
-  if (!(req.method === 'GET' && req.url && req.url.startsWith('/api/browse-dirs'))) return false;
+  if (!(req.method === 'GET' && req.url && (req.url === '/api/browse-dirs' || req.url.startsWith('/api/browse-dirs?')))) return false;
   try {
     const url = new URL(req.url, 'http://localhost');
     const requestedPath = url.searchParams.get('path') || '';
-    const workspaceRoot = projectsRoot(ctx.nousRoot);
-    const target = requestedPath ? resolve(workspaceRoot, requestedPath) : workspaceRoot;
-    const resolved = resolve(target);
-    const rel = relative(workspaceRoot, resolved);
-    if (rel.startsWith('..') || isAbsolute(rel)) {
-      json(req, res, ctx, 403, { error: 'path must be inside projects root' });
-      return true;
-    }
-    if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+    if (requestedPath.includes('\0')) {
       json(req, res, ctx, 400, { error: 'path must be an existing directory' });
       return true;
     }
-    const entries = readdirSync(resolved, { withFileTypes: true })
-      .filter((d) => d.isDirectory() && !d.name.startsWith('.') && d.name !== 'node_modules')
+    const workspaceRoot = projectsRoot(ctx.nousRoot);
+    if (!existsSync(workspaceRoot)) {
+      json(req, res, ctx, 400, { error: 'path must be an existing directory' });
+      return true;
+    }
+    const realRoot = realpathSync(workspaceRoot);
+    const target = requestedPath ? resolve(workspaceRoot, requestedPath) : workspaceRoot;
+    const resolved = resolve(target);
+    const lexicalRel = relative(workspaceRoot, resolved);
+    if (isOutsideRoot(lexicalRel)) {
+      json(req, res, ctx, 403, { error: 'path must be inside projects root' });
+      return true;
+    }
+    if (!existsSync(resolved)) {
+      json(req, res, ctx, 400, { error: 'path must be an existing directory' });
+      return true;
+    }
+    const realTarget = realpathSync(resolved);
+    const rel = relative(realRoot, realTarget);
+    if (isOutsideRoot(rel)) {
+      json(req, res, ctx, 403, { error: 'path must be inside projects root' });
+      return true;
+    }
+    if (!statSync(realTarget).isDirectory()) {
+      json(req, res, ctx, 400, { error: 'path must be an existing directory' });
+      return true;
+    }
+    const readDir = ctx.readdirSync ?? readdirSync;
+    const entries = readDir(realTarget, { withFileTypes: true })
+      .filter((d) => {
+        if (d.name.startsWith('.') || d.name === 'node_modules') return false;
+        if (!d.isDirectory() && !d.isSymbolicLink()) return false;
+        const entryPath = resolve(realTarget, d.name);
+        try {
+          const entryReal = realpathSync(entryPath);
+          const entryRel = relative(realRoot, entryReal);
+          if (isOutsideRoot(entryRel)) return false;
+          return d.isDirectory() || statSync(entryReal).isDirectory();
+        } catch {
+          return false;
+        }
+      })
       .map((d) => d.name)
       .sort();
-    const parent = rel && rel !== '.' ? relative(workspaceRoot, resolve(resolved, '..')) : null;
+    const parent = rel && rel !== '.' ? relative(realRoot, resolve(realTarget, '..')) : null;
     json(req, res, ctx, 200, {
       current: (rel || '.').replace(/\\/g, '/'),
-      parent: parent && !parent.startsWith('..') ? parent.replace(/\\/g, '/') : null,
+      parent: parent && !isOutsideRoot(parent) ? parent.replace(/\\/g, '/') : null,
       entries,
-      workspaceRoot,
     });
-  } catch (err) {
-    json(req, res, ctx, 500, { error: err instanceof Error ? err.message : String(err) });
+  } catch {
+    json(req, res, ctx, 500, { error: 'directory_browse_failed' });
   }
   return true;
 }

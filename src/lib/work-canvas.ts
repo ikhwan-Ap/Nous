@@ -359,13 +359,57 @@ export function describeLogAnchor({ taskChanged, pinned, appended }: LogAnchorIn
   return 'hold-position';
 }
 
+export interface ComposerState {
+  /** Whether a host seam can actually carry this draft right now. */
+  hostConnected?: boolean;
+  draft?: string;
+  /** A send already in flight; the control shows progress, not a second send. */
+  sending?: boolean;
+}
+
+export interface ComposerDescription {
+  /** Drafting is always allowed. Refusing delivery is a different question. */
+  editable: true;
+  /** Whether the one send action can fire now. */
+  canSend: boolean;
+  /**
+   * Exactly one reason, or none at all. Never a stack: the operator cannot act
+   * on four sentences at once, so this states the single thing true now.
+   */
+  refusal: string | null;
+  hint: string;
+  /** The send control names what it will do, and says when it is working. */
+  sendLabel: string;
+}
+
 /**
- * The composer stays quietly disabled: creating, continuing and cancelling a
- * run all require the trusted host seam, which is not wired. The shape
- * deliberately carries no submit/cancel affordance for a caller to reach for.
+ * One composer, one action.
+ *
+ * The previous shape was `{ enabled: false }` with no submit affordance at
+ * all, so the field could not even be typed in and the surface explained its
+ * own inertness in prose. The PM rejected that: drafting is the operator's,
+ * and the host boundary belongs to the send action — stated once, where the
+ * action is.
+ *
+ * The refusal vocabulary is unchanged and still frozen; only where and how
+ * often it is rendered has changed.
  */
-export function describeComposer(): { enabled: false; hint: string } {
-  return { enabled: false, hint: HOST_NOT_CONNECTED };
+export function describeComposer(state: ComposerState = {}): ComposerDescription {
+  const draft = (state.draft ?? '').trim();
+  const hostConnected = state.hostConnected ?? false;
+  const sending = state.sending ?? false;
+
+  // Order matters: an empty draft is not a refusal, it is simply nothing to
+  // send, so it must not borrow the host's sentence.
+  const refusal = !hostConnected ? HOST_NOT_CONNECTED : null;
+
+  return {
+    editable: true,
+    canSend: hostConnected && !sending && draft.length > 0,
+    refusal,
+    hint: hostConnected ? 'Continue this work' : HOST_NOT_CONNECTED,
+    sendLabel: sending ? 'Sending' : 'Send',
+  };
 }
 
 /* ------------------------------------------------------------------------ *
@@ -423,6 +467,8 @@ export interface LifecycleWorkEntry {
   runId: string | null;
   taskId: string | null;
   sessionId: string | null;
+  /** Lookup identity only; the host pane separately verifies admission. */
+  executionId?: string | null;
   workerId?: string;
   evidence?: LifecycleEvidencePointer[];
 }
@@ -440,6 +486,46 @@ const TERMINAL_WORK_STATES: ReadonlySet<string> = new Set([
 const OPEN_WORK_STATES: ReadonlySet<string> = new Set([
   'pending', 'queued', 'started', 'running', 'active', 'blocked',
 ]);
+
+/**
+ * The activity belonging to one selected piece of work.
+ *
+ * The canvas used to hand the timeline EVERY entry the project read returned,
+ * for every selection, so opening other work re-rendered the same project-wide
+ * log under a new title. Remounting on selection did not help: it replaced the
+ * same list with itself.
+ *
+ * Membership is decided by EXPLICIT shared identity only — the task, run,
+ * execution or session the route actually named. Three rules follow from that,
+ * and each one exists to stop an invented relationship:
+ *
+ *  - A null identity is not an identity. Two entries that both lack a task do
+ *    not thereby belong together, so an uncorrelated event stays on its own
+ *    rather than being adopted by whatever happens to be selected.
+ *  - Membership is not transitive here. Only entries sharing an identity with
+ *    the SELECTION are included; chaining A→B→C would assert a grouping the
+ *    projection never carried.
+ *  - The selected entry is always its own first member.
+ *
+ * Order and truncation are the caller's; this only decides membership.
+ */
+export function selectWorkActivity(
+  entries: readonly LifecycleWorkEntry[],
+  selected: LifecycleWorkEntry | null,
+): LifecycleWorkEntry[] {
+  if (!selected) return [];
+
+  const identity = (entry: LifecycleWorkEntry): string[] => [
+    entry.taskId ? `task:${entry.taskId}` : null,
+    entry.runId ? `run:${entry.runId}` : null,
+    entry.executionId ? `execution:${entry.executionId}` : null,
+    entry.sessionId ? `session:${entry.sessionId}` : null,
+  ].filter((value): value is string => value !== null);
+
+  const anchor = new Set(identity(selected));
+  return entries.filter((entry) => entry.id === selected.id
+    || identity(entry).some((value) => anchor.has(value)));
+}
 
 /** Outcomes the route emits. Every one of them reports work that has stopped. */
 const TERMINAL_OUTCOMES: ReadonlySet<string> = new Set([
@@ -615,6 +701,34 @@ export function orderLifecycleWorkForLog(
   return entries.slice(0, LIFECYCLE_WORK_MAX_ENTRIES).reverse();
 }
 
+/**
+ * Labels the harness writes about ITSELF, which are not the operator's work.
+ *
+ * Measured live from the packaged desktop: the canvas rendered one row per
+ * tool call — `tool:Write Complete · 156ms`, `tool:PowerShell`,
+ * `host:file:changed` — so the surface filled with the machinery of running
+ * rather than with what was produced. This is the same class of noise as the
+ * CLI's startup banner, and it belongs in the background for the same reason.
+ *
+ * Anchored and namespaced deliberately. A loose match on "tool" would also
+ * hide "toolkit migration"; a loose match on "host" would hide "hosting
+ * review". Only an exact `tool:`/`host:` event namespace is chatter, so real
+ * work that merely contains those letters still reaches the operator.
+ */
+const HOST_CHATTER_LABEL = /^(?:tool|host):/;
+
+/**
+ * Whether this entry is the harness operating itself rather than work.
+ *
+ * Display-only, like the terminal-chrome filter: nothing here changes the
+ * lifecycle projection, the stored events, or what any other surface may read.
+ * The ledger stays complete; the canvas stays legible.
+ */
+export function isHostChatter(entry: LifecycleWorkEntry): boolean {
+  const label = text(entry.label);
+  return label !== null && HOST_CHATTER_LABEL.test(label);
+}
+
 export interface LifecycleWorkStep {
   /** The human sentence, at reading size. */
   line: string;
@@ -783,6 +897,10 @@ export function readLifecycleWork(response: unknown): LifecycleWorkRead {
       return unavailable('unreadable_response');
     }
     if (candidate.time !== null && typeof candidate.time !== 'string') {
+      return unavailable('unreadable_response');
+    }
+    if (candidate.executionId !== undefined && candidate.executionId !== null
+      && (typeof candidate.executionId !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(candidate.executionId))) {
       return unavailable('unreadable_response');
     }
     for (const binding of [candidate.runId, candidate.taskId, candidate.sessionId]) {

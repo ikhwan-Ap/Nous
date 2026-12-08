@@ -1,0 +1,250 @@
+/**
+ * The composer actually carries the operator's text to the host.
+ *
+ * Measured live before this suite existed: the packaged window ran, the service
+ * answered, and the composer still said "Nous is not connected to a host right
+ * now." — because `WorkPage.tsx` passed `hostConnected: false` as a literal. The
+ * first rule below is therefore that the connected state is DERIVED. The second
+ * is the one that makes flipping it safe: the send seam has to carry the text.
+ *
+ * `useHostSession.send` accepted an operation and an identity and nothing else,
+ * so a lit-up button would have sent an empty `input` body — a control that
+ * looks live and delivers nothing, which is worse than an honest refusal.
+ *
+ * Pure contract tests: `describeComposerConnection` and the send seam are plain
+ * functions, so what is asserted here is the decision, not a rendering of it.
+ */
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test, { describe } from 'node:test';
+import {
+  HOST_NOT_CONNECTED,
+  describeComposer,
+} from './work-canvas';
+import {
+  describeComposerConnection,
+  emptySession,
+  submittedInput,
+  type HostIdentity,
+  type HostSession,
+} from './host-session';
+import { createHostSessionStore, hostSessionReducer } from './use-host-session';
+
+const ID: HostIdentity = { projectId: 'nous', sessionId: 's1', executionId: 'e1' };
+const EPOCH = '11111111-1111-4111-8111-111111111111';
+
+/** A session the host has reported as running, through the real reducer. */
+function runningSession(): HostSession {
+  const bound = hostSessionReducer(
+    { session: null, hostPresent: true, hostEpoch: EPOCH },
+    { type: 'bind', identity: ID, hostEpoch: EPOCH },
+  );
+  const launching = hostSessionReducer(bound, {
+    type: 'response',
+    response: {
+      contractVersion: 'nous_local_host/v1',
+      requestId: 'start',
+      hostEpoch: EPOCH,
+      identity: ID,
+      status: 'accepted',
+      phase: 'launch_requested',
+    },
+  });
+  const ready = hostSessionReducer(launching, {
+    type: 'event',
+    payload: {
+      contractVersion: 'nous_local_host/v1',
+      hostEpoch: EPOCH,
+      identity: ID,
+      incarnation: '22222222-2222-4222-8222-222222222222',
+      event: 'startup_ready',
+    },
+  });
+  assert.equal(ready.session?.phase, 'running', 'fixture must reach running through the real reducer');
+  return ready.session!;
+}
+
+describe('the composer reads the host rather than a literal', () => {
+  test('a running admitted session is connected, and an idle one is not', () => {
+    // RED: `WorkPage.tsx` hardcoded `hostConnected: false`, so this decision
+    // had no owner at all and no value of host state could change the answer.
+    const running = describeComposerConnection({
+      hostPresent: true, admitted: true, session: runningSession(),
+    });
+    assert.equal(running.hostConnected, true);
+    const description = describeComposer({ draft: 'continue', hostConnected: running.hostConnected });
+    assert.equal(description.canSend, true);
+    assert.equal(description.refusal, null);
+    assert.equal(description.hint, 'Continue this work',
+      'a connected composer must not keep saying the host is absent');
+
+    const idle = describeComposerConnection({
+      hostPresent: true, admitted: true, session: emptySession(ID, EPOCH),
+    });
+    assert.equal(idle.hostConnected, false, 'an idle session cannot take input');
+  });
+
+  test('every way of having no host still refuses, in the frozen vocabulary', () => {
+    const cases: Array<[string, Parameters<typeof describeComposerConnection>[0]]> = [
+      ['no session bound', { hostPresent: true, admitted: true, session: null }],
+      ['no host at all', { hostPresent: false, admitted: true, session: runningSession() }],
+      ['session idle', { hostPresent: true, admitted: true, session: emptySession(ID, EPOCH) }],
+      ['unadmitted work never started', { hostPresent: true, admitted: false, session: emptySession(ID, EPOCH) }],
+    ];
+    for (const [label, input] of cases) {
+      const read = describeComposerConnection(input);
+      assert.equal(read.hostConnected, false, label);
+      // The composer's own refusal copy is unchanged and still frozen.
+      assert.equal(describeComposer({ draft: 'x', hostConnected: read.hostConnected }).refusal,
+        HOST_NOT_CONNECTED, label);
+    }
+  });
+
+  test('a RUNNING process keeps taking input even if admission is re-read as false', () => {
+    // Written the other way first, and that was my error, not the contract's.
+    // `describeControls` gates `start` on admission and `input` on ownership,
+    // deliberately: the host refuses to spawn at all unless the authority
+    // admitted the work, so a running owned process IS post-admission evidence.
+    // Re-checking admission per keystroke would let one transient read failure
+    // silence a live CLI in the middle of a turn — the refusal would be about
+    // a network hiccup while the operator watched their typing go nowhere.
+    const read = describeComposerConnection({
+      hostPresent: true, admitted: false, session: runningSession(),
+    });
+    assert.equal(read.hostConnected, true);
+  });
+
+  test('an exited or failed session is not connected', () => {
+    for (const over of [{ exited: true }, { failed: true }]) {
+      const session = { ...runningSession(), ...over };
+      assert.equal(
+        describeComposerConnection({ hostPresent: true, admitted: true, session }).hostConnected,
+        false,
+        `${JSON.stringify(over)} must not accept input`,
+      );
+    }
+  });
+
+  test('the connection read names the identity the draft would be sent to', () => {
+    // Without this the page would have to invent an identity to send to, which
+    // is exactly what the pane's admission binding exists to prevent.
+    const read = describeComposerConnection({
+      hostPresent: true, admitted: true, session: runningSession(),
+    });
+    assert.deepEqual(read.identity, ID);
+    assert.equal(
+      describeComposerConnection({ hostPresent: true, admitted: true, session: null }).identity,
+      null,
+    );
+  });
+});
+
+describe('what reaches the PTY is exactly what was typed, plus the submit key', () => {
+  test('the draft is carried verbatim and terminated with one newline', () => {
+    // The adapter contract is explicit: `input` writes bounded UTF-8 "preserving
+    // bytes. No implicit newline". So the host must not add one — which means
+    // the surface that owns the Enter key has to send it, or the CLI receives a
+    // line the user never submitted.
+    assert.equal(submittedInput('review the auth flow'), 'review the auth flow\r');
+  });
+
+  test('interior newlines from Shift+Enter survive', () => {
+    assert.equal(submittedInput('first line\nsecond line'), 'first line\nsecond line\r');
+  });
+
+  test('surrounding whitespace is preserved, and a whitespace-only draft sends nothing', () => {
+    assert.equal(submittedInput('  spaced  '), '  spaced  \r');
+    for (const empty of ['', '   ', '\n\t ']) {
+      assert.equal(submittedInput(empty), null, `${JSON.stringify(empty)} is nothing to send`);
+    }
+  });
+
+  test('invalid input still reaches the host validator intact, where it is refused before PTY write', () => {
+    // Truncating would send a DIFFERENT instruction than the one on screen.
+    // Dropping it here would make the control appear to do nothing. Rust owns
+    // the existing bounded/NUL validator, reports `invalid_input`, and the page
+    // keeps the draft because the write was not accepted.
+    const huge = 'a'.repeat(16_384);
+    assert.equal(submittedInput(huge), `${huge}\r`);
+    assert.equal(submittedInput('bad\u0000text'), 'bad\u0000text\r');
+  });
+});
+
+describe('the send seam carries a body', () => {
+  test('an input send reaches the bridge with the exact text', async () => {
+    // RED: `UseHostSessionResult.send` took (operation, identity) only, so the
+    // text had nowhere to travel. A lit-up button would have written nothing.
+    const sent: Array<{ operation: string; body: unknown }> = [];
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const bridge = {
+      epoch: EPOCH,
+      async send(operation: string, identity: HostIdentity, body?: unknown) {
+        sent.push({ operation, body });
+        return {
+          contractVersion: 'nous_local_host/v1',
+          requestId: 'r',
+          hostEpoch: EPOCH,
+          identity,
+          status: 'accepted' as const,
+          phase: 'input_written',
+        };
+      },
+    };
+    const { sendHostOperation } = await import('./use-host-session');
+    const accepted = await sendHostOperation(store, bridge, 'input', ID, { text: 'ship it\r' });
+    assert.equal(accepted, true);
+    assert.deepEqual(sent, [{ operation: 'input', body: { text: 'ship it\r' } }]);
+  });
+
+  test('a refused input is reported as not sent, and its reason is kept', async () => {
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const bridge = {
+      epoch: EPOCH,
+      async send(_operation: string, identity: HostIdentity) {
+        return {
+          contractVersion: 'nous_local_host/v1',
+          requestId: 'r',
+          hostEpoch: EPOCH,
+          identity,
+          status: 'rejected' as const,
+          phase: 'none',
+          reason: 'not_running',
+        };
+      },
+    };
+    const { sendHostOperation } = await import('./use-host-session');
+    assert.equal(await sendHostOperation(store, bridge, 'input', ID, { text: 'x\r' }), false);
+    assert.equal(store.getState().session?.lastRefusal, 'not_running');
+  });
+
+  test('with no bridge nothing is sent and nothing is claimed', async () => {
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const { sendHostOperation } = await import('./use-host-session');
+    assert.equal(await sendHostOperation(store, null, 'input', ID, { text: 'x\r' }), false);
+    assert.equal(store.getState().session?.lastRefusal ?? null, null,
+      'an absent bridge is not a refusal the host gave');
+  });
+});
+
+describe('the canvas wires the real path', () => {
+  const workCanvas = () => readFileSync(join(process.cwd(), 'src', 'pages', 'WorkPage.tsx'), 'utf8');
+
+  test('no literal host-connected value is hardcoded in the canvas', () => {
+    // The exact defect measured on the packaged desktop.
+    const source = workCanvas();
+    assert.doesNotMatch(source, /hostConnected:\s*(?:true|false)/,
+      'the composer must derive connection from host state, never assert it');
+  });
+
+  test('the draft survives a refused send and clears only on an accepted one', () => {
+    const source = workCanvas();
+    // A cleared field asserts delivery; the D0 slice-1 rule, still binding.
+    assert.match(source, /accepted[\s\S]{0,200}setDraft\(''\)/,
+      'the draft may only be cleared after the host accepted the write');
+  });
+});

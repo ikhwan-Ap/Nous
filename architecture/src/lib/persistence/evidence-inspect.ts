@@ -12,6 +12,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import type { ArtifactRegistry, CaseManifest } from './artifact-registry.js';
 import { ARTIFACT_DIGEST_ALGORITHM, ARTIFACT_DIGEST_ALGORITHM_VERSION, verifyArtifactContent } from './artifact-content-identity.js';
+import { BRAND_SCHEME, normalizeBrandPointer } from '../brand/brand-identity.js';
 
 export type EvidenceSourceType =
   | 'composer_artifact'
@@ -467,7 +468,7 @@ function pathMatchesVerifiedArtifact(
   return rel === '';
 }
 
-/** Resolve `nous://project/<slug>/(runtime|nous-workspace)/<encoded>` to a contained path. */
+/** Resolve `nous://project/<slug>/(runtime|nous-workspace)/<encoded>` (or safe alias scheme) to a contained path. */
 export function resolveCanonicalArtifactPointer(
   nousRoot: string,
   pointer: string,
@@ -475,9 +476,11 @@ export function resolveCanonicalArtifactPointer(
 ): { absolute: string } | null {
   if (pointer.length > 2048 || /[\x00-\x1f\x7f]/.test(pointer)) return null;
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(projectSlug)) return null;
-  const prefix = `nous://project/${projectSlug}/`;
-  if (!pointer.startsWith(prefix)) return null;
-  const match = /^(runtime|nous-workspace)\/([^?#]+)$/.exec(pointer.slice(prefix.length));
+  const canonical = normalizeBrandPointer(pointer);
+  if (!canonical) return null;
+  const prefix = `${BRAND_SCHEME}project/${projectSlug}/`;
+  if (!canonical.startsWith(prefix)) return null;
+  const match = /^(runtime|nous-workspace)\/([^?#]+)$/.exec(canonical.slice(prefix.length));
   if (!match) return null;
   let relativePath: string;
   try {

@@ -3,11 +3,13 @@ import { createServer } from 'http';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
 import { join, extname, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
-import { parseServerEnv, type ServerEnv, DEFAULTS } from './lib/core/runtime-config.js';
+import { parseServerEnv, parseRateLimit, type ServerEnv, DEFAULTS } from './lib/core/runtime-config.js';
 import { listKnownProjects, isKnownProject, projectLabel, projectRoot, projectProfile, resolveProjectFile, NOUS_META_SLUG } from './lib/core/domain.js';
 import { runtimeStateSummary, runtimeLabel, runtimeMode, isRuntimeEnabled } from './lib/core/runtime-state.js';
-import { sanitizePromptInjection } from './lib/security/redaction.js';
+import { redactSecrets, sanitizePromptInjection } from './lib/security/redaction.js';
 import { isAuthorized as checkAuth } from './lib/security/auth.js';
+import { corsHeaders } from './lib/http/cors.js';
+import { FixedWindowLimiter, MAX_BUCKETS, clientIp as resolveClientIp } from './lib/http/rate-limiter.js';
 import { getCodeIndex } from './lib/search/code-index.js';
 import { reconcileHighRisk } from './lib/tools/reconcile.js';
 import { searchSourcesForTopic, searchSources } from './lib/search/search.js';
@@ -37,7 +39,14 @@ import { routeProjectImport } from './routes/project-import-routes.js';
 import { routeEvents } from './routes/events-routes.js';
 import { routeLifecycle } from './routes/lifecycle-routes.js';
 import { routeHostControl } from './routes/host-control-routes.js';
-import { createHostControlService } from './lib/integrations/host-control-adapter.js';
+import { createDebouncedPostTurnTrigger, routeAcpActivity } from './routes/acp-activity-routes.js';
+import { createHostControlService, type HostControlServiceOptions } from './lib/integrations/host-control-adapter.js';
+import { attachHostEndpoint, isNativeAcpActivityPath, isNativeAdmissionPath, isNativeSessionPath, isNativeSessionStartPath } from './lib/integrations/host-endpoint-startup.js';
+import { createStartReadiness } from './lib/integrations/native-start-readiness.js';
+import { routeNativeStartReadiness } from './routes/native-start-readiness-route.js';
+import { routeNativeSession } from './routes/native-session-routes.js';
+import { routeDesktopSessionStart } from './routes/desktop-session-routes.js';
+import { routeNativeAdmission, routeNativeStartContext } from './routes/native-admission-routes.js';
 import { createCanonicalExecutionResolver } from './lib/persistence/host-control-executions.js';
 import { composeMandatoryTaskProjection } from './lib/context/mandatory-task-projection.js';
 import { createPostgresCompiledContextCache } from './lib/context/compiled-context-cache.js';
@@ -47,6 +56,8 @@ import { requestGraphifyRebuild, resolveRegisteredProjectIdOrThrow } from './lib
 import { readLifecycleOverview } from './lib/lifecycle/overview.js';
 import { readRecentWork } from './lib/lifecycle/recent-work.js';
 import { appendNousEvent, ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger, withNousEventClient } from './lib/events/index.js';
+import { projectPendingLifecycleEvents } from './lib/events/subscribers/host-event-projector.js';
+import { repairPendingWorkspaceProjections } from './lib/lifecycle/achievement.js';
 import { ensureBrowserSelectionsTable, cleanupOldSelections } from './lib/browser/index.js';
 import { ensureBrowserTasksTable, reconcileStaleLocks } from './lib/browser-tasks/index.js';
 import { drainAllBrowsersForShutdown } from './lib/browser/engine.js';
@@ -54,6 +65,16 @@ import { createSessionProjectBindingStore, resolveSessionProjectSlug, type Resol
 
 const env: ServerEnv = parseServerEnv(process.env);
 const taskContextCache = createPostgresCompiledContextCache({ databaseUrl: env.NOUS_DATABASE_URL });
+
+/**
+ * Correlated native-session startup observations, held for the host to read.
+ *
+ * A start-context pickup can only be made by a CLI this host spawned, so the
+ * delivery itself is evidence that the process launched and ran its
+ * SessionStart hook. In-memory and process-lifetime by design: this is a
+ * transport observation, never lifecycle state, and it is never persisted.
+ */
+const startReadiness = createStartReadiness();
 
 /**
  * The server's configured project. Immutable: it is the scope for requests that
@@ -73,6 +94,54 @@ function isValidAbsPath(p: string | undefined): p is string {
   return existsSync(p);
 }
 const NOUS_REPO_ROOT = isValidAbsPath(env.NOUS_ROOT) ? env.NOUS_ROOT : join(__dirname, '..', '..', '..');
+
+const POST_TURN_PROJECTION_DEBOUNCE_MS = (() => {
+  const raw = process.env.NOUS_POST_TURN_PROJECTION_DEBOUNCE_MS?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return 250;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) ? Math.max(0, Math.min(parsed, 60_000)) : 250;
+})();
+
+function logPostTurnProjectionError(context: string, detail: unknown): void {
+  const raw = detail instanceof Error ? detail.message : String(detail);
+  const safe = redactSecrets(raw).redacted;
+  console.error(`[post-turn-projection] ${context}: ${safe}`);
+}
+
+async function runPostTurnProjectionPass(): Promise<void> {
+  const databaseUrl = (process.env.NOUS_WORKER_DATABASE_URL?.trim() || env.NOUS_DATABASE_URL || '').trim();
+  if (!databaseUrl) return;
+
+  // Bounded drain: pass 1 may observe & persist the commit-visibility watermark
+  // (returning eventsProcessed=0, halted=true), and pass 2 consumes once settled.
+  const MAX_PROJECTION_PASSES = 4;
+  for (let pass = 0; pass < MAX_PROJECTION_PASSES; pass += 1) {
+    const projected = await projectPendingLifecycleEvents({ databaseUrl, limit: 100 });
+    if (!projected.ok) {
+      logPostTurnProjectionError('projection failed', projected.error);
+      break;
+    }
+    if (!projected.halted) break;
+    if (projected.eventsProcessed === 0 && pass + 1 < MAX_PROJECTION_PASSES) {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 25));
+    }
+  }
+
+  const repaired = await repairPendingWorkspaceProjections({
+    nousRoot: NOUS_REPO_ROOT,
+    databaseUrl,
+    limit: 100,
+  });
+  if (!repaired.ok) {
+    logPostTurnProjectionError('workspace_projection failed', repaired.error);
+  }
+}
+
+const postTurnProjection = createDebouncedPostTurnTrigger({
+  debounceMs: POST_TURN_PROJECTION_DEBOUNCE_MS,
+  run: runPostTurnProjectionPass,
+  onError: (err) => logPostTurnProjectionError('unexpected error', err),
+});
 
 
 class HttpError extends Error {
@@ -208,91 +277,46 @@ const ALLOWED_ORIGINS = env.NOUS_V2_ALLOWED_ORIGIN
   .map((origin) => origin.trim())
   .filter((origin) => origin.length > 0);
 
-function resolveOrigin(req: import('http').IncomingMessage): string | null {
-  const origin = req.headers.origin;
-  if (typeof origin !== 'string' || !origin) return null;
-  return ALLOWED_ORIGINS.includes(origin) ? origin : null;
-}
-
-/**
- * Mirrors the common helper's allowance. `X-Nous-Session` is not CORS-safelisted,
- * so a cross-origin browser preflights it here too and drops the real request
- * unless this OPTIONS short-circuit names it.
- */
-const ALLOWED_REQUEST_HEADERS = 'Content-Type, Authorization, X-Nous-Session';
-
-function corsHeaders(req: import('http').IncomingMessage, extra: Record<string, string> = {}): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': ALLOWED_REQUEST_HEADERS,
-    Vary: 'Origin',
-    ...extra,
-  };
-  const allowed = resolveOrigin(req);
-  if (allowed) {
-    headers['Access-Control-Allow-Origin'] = allowed;
-    headers['Access-Control-Allow-Credentials'] = 'true';
-  }
-  return headers;
-}
-
 const API_TOKEN = env.NOUS_V2_API_TOKEN.trim();
-const RATE_LIMIT = Math.max(0, Number(env.NOUS_V2_RATE_LIMIT_PER_MINUTE) || 0);
-const MUTATION_RATE_LIMIT = Math.max(0, Number(process.env.NOUS_V2_MUTATION_RATE_LIMIT_PER_MINUTE) || 20);
+const RATE_LIMIT = parseRateLimit(env.NOUS_V2_RATE_LIMIT_PER_MINUTE, Number(DEFAULTS.V2_RATE_LIMIT_PER_MINUTE));
+const MUTATION_RATE_LIMIT = parseRateLimit(process.env.NOUS_V2_MUTATION_RATE_LIMIT_PER_MINUTE, 20);
 function authorized(req: import('http').IncomingMessage): boolean {
   const header = req.headers['authorization'];
   const authValue = Array.isArray(header) ? header[0] : (typeof header === 'string' ? header : null);
   return checkAuth(authValue, API_TOKEN);
 }
 
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+const rateLimiter = new FixedWindowLimiter({
+  limit: RATE_LIMIT,
+  windowMs: 60_000,
+  maxBuckets: MAX_BUCKETS,
+});
+
+// Lower per-client limit for expensive mutation endpoints.
+const mutationLimiter = new FixedWindowLimiter({
+  limit: MUTATION_RATE_LIMIT,
+  windowMs: 60_000,
+  maxBuckets: MAX_BUCKETS,
+});
 
 function clientIp(req: import('http').IncomingMessage): string {
-  if (TRUST_PROXY) {
-    const forwarded = req.headers['x-forwarded-for'];
-    if (typeof forwarded === 'string') return forwarded.split(',')[0].trim();
-  }
-  return req.socket.remoteAddress || 'unknown';
+  return resolveClientIp(req, TRUST_PROXY);
 }
 
 function rateLimited(req: import('http').IncomingMessage): boolean {
-  if (RATE_LIMIT <= 0) return false;
-  const key = clientIp(req);
-  const now = Date.now();
-  const bucket = rateBuckets.get(key);
-  if (!bucket || now >= bucket.resetAt) {
-    rateBuckets.set(key, { count: 1, resetAt: now + 60_000 });
-    return false;
-  }
-  bucket.count += 1;
-  return bucket.count > RATE_LIMIT;
+  return rateLimiter.isLimited(clientIp(req));
 }
 
-// Lower per-client limit for expensive mutation endpoints.
-const mutationBuckets = new Map<string, { count: number; resetAt: number }>();
 function mutationRateLimited(req: import('http').IncomingMessage): boolean {
-  if (MUTATION_RATE_LIMIT <= 0) return false;
-  const key = clientIp(req);
-  const now = Date.now();
-  const bucket = mutationBuckets.get(key);
-  if (!bucket || now >= bucket.resetAt) {
-    mutationBuckets.set(key, { count: 1, resetAt: now + 60_000 });
-    return false;
-  }
-  bucket.count += 1;
-  return bucket.count > MUTATION_RATE_LIMIT;
+  return mutationLimiter.isLimited(clientIp(req));
 }
 
-// Cleanup stale rate limit buckets every 60 seconds
+// Cleanup stale rate limit buckets every 60 seconds; unref so shutdown is not held open.
 setInterval(() => {
   const now = Date.now();
-  for (const [key, bucket] of rateBuckets.entries()) {
-    if (now >= bucket.resetAt) rateBuckets.delete(key);
-  }
-  for (const [key, bucket] of mutationBuckets.entries()) {
-    if (now >= bucket.resetAt) mutationBuckets.delete(key);
-  }
-}, 60_000);
+  rateLimiter.sweep(now);
+  mutationLimiter.sweep(now);
+}, 60_000).unref();
 
 function isMissingRelationError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -304,10 +328,14 @@ function controlRoomDbUnavailable(err: unknown): boolean {
   return isMissingRelationError(err) || /NOUS_DATABASE_URL is required|connection|ECONNREFUSED|password authentication failed/i.test(msg);
 }
 
-const PROTECTED_PREFIXES = ['/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/browser', '/api/browser-tasks', '/api/reconcile', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n', '/api/lifecycle', '/api/events', '/api/host-control'];
-
-function requiresProtection(url: string): boolean {
-  return PROTECTED_PREFIXES.some((prefix) => url.startsWith(prefix));
+function requiresProtection(method: string | undefined, url: string): boolean {
+  // Exact GET /api/health (no query string, no extra slashes) is the sole
+  // unauthenticated exception, matching routeGovernance's exact path check.
+  if (method === 'GET' && url === '/api/health') return false;
+  const rawPathname = url.split('?', 1)[0];
+  const pathname = rawPathname.replace(/\/+/g, '/');
+  if (pathname === '/api' || pathname.startsWith('/api/')) return true;
+  return pathname.split('/').filter(Boolean)[0] === 'api';
 }
 
 function defaultProjectRepoRoot(): string {
@@ -372,18 +400,35 @@ const server = createServer((req, res) => {
   void (async () => {
   if (!req.url) { res.writeHead(400).end('no url'); return; }
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, corsHeaders(req));
+    res.writeHead(204, corsHeaders(req, ALLOWED_ORIGINS));
     res.end();
     return;
   }
-  if (requiresProtection(req.url)) {
-    if (!authorized(req)) {
-      res.writeHead(401, corsHeaders(req, { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer realm="nous-v2"' }));
+  if (requiresProtection(req.method, req.url)) {
+    // The desktop holds the native handoff credential and nothing else: its
+    // packaged origin has no Vite proxy, so it never sees NOUS_V2_API_TOKEN.
+    // A renderer `fetch` always sends an Origin; the Rust host's loopback
+    // request does not, so an absent Origin is what distinguishes the trusted
+    // local host from the webview it owns. The allow-list and method live in
+    // the endpoint module, not here.
+    const nativeAuthorized = req.headers.origin === undefined
+      && nativeEndpoint.authorized(req.url, req.headers.authorization, req.method);
+    const requestAuthorized = (isNativeAdmissionPath(req.url) || isNativeSessionPath(req.url)
+      || isNativeSessionStartPath(req.url) || isNativeAcpActivityPath(req.url))
+      // Admission, desktop bootstrap and interactive-session creation are
+      // native-only: an API token is neither an execution grant nor authority
+      // to initialize native scope.
+      ? nativeAuthorized
+      // Everything else keeps API-token auth — the website preview depends on
+      // it — and additionally accepts the native credential for its reads.
+      : authorized(req) || nativeAuthorized;
+    if (!requestAuthorized) {
+      res.writeHead(401, corsHeaders(req, ALLOWED_ORIGINS, { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer realm="nous-v2"' }));
       res.end(JSON.stringify({ error: { message: 'unauthorized', type: 'invalid_request_error' } }));
       return;
     }
     if (rateLimited(req)) {
-      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
+      res.writeHead(429, corsHeaders(req, ALLOWED_ORIGINS, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
       res.end(JSON.stringify({ error: { message: 'rate limit exceeded', type: 'rate_limit_error' } }));
       return;
     }
@@ -392,6 +437,27 @@ const server = createServer((req, res) => {
   // the requesting session, never to a value another session left behind.
   const requestSession = await requestSessionScope(req);
   const requestProject = requestSession.projectSlug;
+  if (await routeNativeSession(req, res, {
+    configuredProject: configuredProjectSlug,
+    sessionToken: extractSessionToken(req) ?? '',
+    maxBodyBytes: MAX_BODY_BYTES,
+    lookupSession: async (token) => {
+      if (!env.NOUS_DATABASE_URL) throw new Error('database_unavailable');
+      return getWorkspaceSession(token, env.NOUS_DATABASE_URL);
+    },
+    registeredProjectId: async (slug) => {
+      if (!isKnownProject(slug) || !env.NOUS_DATABASE_URL) return null;
+      const result = await withNousEventClient(async (client) => {
+        const rows = await client.query('SELECT id FROM projects WHERE slug = $1', [slug]);
+        return typeof rows.rows[0]?.id === 'string' ? rows.rows[0].id : null;
+      }, env.NOUS_DATABASE_URL);
+      return result.ok ? result.value : null;
+    },
+    initSession: async (slug) => {
+      if (!env.NOUS_DATABASE_URL) throw new Error('database_unavailable');
+      return initWorkspaceSession({ databaseUrl: env.NOUS_DATABASE_URL, source: 'cli', projectSlug: slug, nousRoot: env.NOUS_ROOT });
+    },
+  })) return;
   if (await routeGovernance(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     databaseUrl: env.NOUS_DATABASE_URL,
@@ -439,7 +505,8 @@ const server = createServer((req, res) => {
       maxBodyBytes: MAX_BODY_BYTES,
       maxMessageChars: MAX_MESSAGE_CHARS,
       trustProxy: TRUST_PROXY,
-      protectedPrefixes: PROTECTED_PREFIXES,
+      authPolicy: 'default_deny_api_except_health',
+      protectedPrefixes: ['/api/*'],
       activeProjectSlug: requestProject,
       knownProjects: listKnownProjects().map(p => typeof p === 'string' ? p : p.slug),
     }),
@@ -492,16 +559,7 @@ const server = createServer((req, res) => {
       sessionId: sessionToken,
       databaseUrl: env.NOUS_DATABASE_URL,
     });
-    if (await routeHostControl(req, res, {
-      allowedOrigins: ALLOWED_ORIGINS,
-      maxBodyBytes: MAX_BODY_BYTES,
-      activeProjectId: activeProjectId ?? '',
-      activeSessionId: sessionToken,
-      resolveCanonicalExecution,
-      appendHostEvent: (event) => appendNousEvent(event, { databaseUrl: env.NOUS_DATABASE_URL }),
-      service: createHostControlService({
-        resolveCanonicalExecution,
-        composeTaskContext: (execution) => composeMandatoryTaskProjection({
+    const composeTaskContext: NonNullable<HostControlServiceOptions['composeTaskContext']> = (execution) => composeMandatoryTaskProjection({
           projectId: execution.projectId,
           planId: execution.taskContextIdentity?.planId ?? '',
           runId: execution.taskContextIdentity?.runId ?? '',
@@ -517,8 +575,57 @@ const server = createServer((req, res) => {
           registeredProjectSlug: requestProject,
           resolveKnowledgeOverview: (input) =>
             resolveOrientationKnowledgeOverview(input, { env: process.env }),
-        }),
-      }),
+        });
+    const nativeContext = {
+      maxBodyBytes: MAX_BODY_BYTES,
+      activeProjectId: activeProjectId ?? '',
+      activeSessionId: sessionToken,
+      // The registered project's own directory. The host launches the CLI
+      // here so the project's hooks are found; started anywhere else it
+      // collects no task context while still looking like a healthy session.
+      // Read from the registry, never from the request.
+      activeProjectRoot: projectRoot(requestProject),
+      resolveCanonicalExecution,
+      composeTaskContext,
+      // A delivered pickup is the correlated startup observation: only a CLI
+      // this host spawned can reach that route, so the collection proves the
+      // process launched and ran its SessionStart hook. The host reads it back
+      // below and promotes its owned process to ready on that evidence.
+      onStartContextDelivered: (executionId: string) => { startReadiness.record(executionId); },
+    };
+    // Creation is lifecycle authority, not a launch: it registers the one
+    // execution the pane can subsequently ask this same admission/context
+    // boundary to resolve. Exact native-only route; empty caller body.
+    if (await routeDesktopSessionStart(req, res, {
+      maxBodyBytes: MAX_BODY_BYTES,
+      activeProjectId: activeProjectId ?? '',
+      activeSessionId: sessionToken,
+      databaseUrl: env.NOUS_DATABASE_URL,
+    })) return;
+    if (await routeNativeAdmission(req, res, nativeContext)) return;
+    // The host's own readiness read. Not in the desktop read set: taking the
+    // signal consumes it, so a renderer that could reach it would steal the one
+    // observation the host needs.
+    if (routeNativeStartReadiness(req, res, { readiness: startReadiness })) return;
+    // Start-context pickup: the same scope, the same resolver, the same
+    // composer. Reusing this context is what keeps the pickup from becoming a
+    // second, weaker way to reach the mandatory floor.
+    if (await routeNativeStartContext(req, res, nativeContext)) return;
+    if (await routeAcpActivity(req, res, {
+      maxBodyBytes: MAX_BODY_BYTES,
+      activeProjectId: activeProjectId ?? '',
+      activeSessionId: sessionToken,
+      appendHostEvent: (event) => appendNousEvent(event, { databaseUrl: env.NOUS_DATABASE_URL }),
+      onTurnCompleted: () => { postTurnProjection.schedule(); },
+    })) return;
+    if (await routeHostControl(req, res, {
+      allowedOrigins: ALLOWED_ORIGINS,
+      maxBodyBytes: MAX_BODY_BYTES,
+      activeProjectId: activeProjectId ?? '',
+      activeSessionId: sessionToken,
+      resolveCanonicalExecution,
+      appendHostEvent: (event) => appendNousEvent(event, { databaseUrl: env.NOUS_DATABASE_URL }),
+      service: createHostControlService({ resolveCanonicalExecution, composeTaskContext }),
     })) return;
   }
   if (await routeGovernanceData(req, res, {
@@ -648,7 +755,7 @@ const server = createServer((req, res) => {
     const known = err instanceof HttpError;
     if (process.env.NOUS_DEBUG) console.error('Nous HTTP handler failed', err);
     if (!res.headersSent) {
-      res.writeHead(known ? err.status : 500, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.writeHead(known ? err.status : 500, corsHeaders(req, ALLOWED_ORIGINS, { 'Content-Type': 'application/json' }));
       res.end(JSON.stringify(known
         ? { error: { code: 'HTTP_ERROR', message: err.message } }
         : { error: { code: 'INTERNAL', message: 'internal error' } }));
@@ -658,6 +765,7 @@ const server = createServer((req, res) => {
   });
 });
 
+const nativeEndpoint = attachHostEndpoint(server);
 const port = Number(env.NOUS_V2_PORT) || Number(DEFAULTS.V2_PORT);
 server.listen(port, env.NOUS_V2_BIND, () => {
   void ensureNousEventsTable(env.NOUS_DATABASE_URL).then((result) => {
@@ -700,7 +808,7 @@ server.listen(port, env.NOUS_V2_BIND, () => {
     configuredProject: configuredProjectSlug,
     projectScope: 'per-session (in-process bindings do not survive a restart)',
     assistantLayers: ['code-source-search', 'ownership-gate-resolver', 'domain-guard', 'project-switch'],
-    auth: API_TOKEN ? 'token_required' : 'open_localhost',
+    auth: API_TOKEN ? 'token_or_native_handoff' : 'native_handoff_only',
     allowedOrigins: ALLOWED_ORIGINS.length ? ALLOWED_ORIGINS : 'none (no browser CORS)',
     rateLimitPerMinute: RATE_LIMIT,
   }, null, 2));
@@ -711,6 +819,7 @@ let _shutdownOnce = false;
 async function _gracefulShutdown(signal: string) {
   if (_shutdownOnce) return;
   _shutdownOnce = true;
+  postTurnProjection.dispose();
   console.log(`Nous received ${signal}, draining browser sessions...`);
   try { await drainAllBrowsersForShutdown(); } catch { /* non-blocking */ }
   server.close(() => { process.exit(0); });

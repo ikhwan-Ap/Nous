@@ -232,17 +232,13 @@ export function ArtifactsPage() {
     <div className="space-y-5">
       {/* Header. Counts describe the BOUNDED slice, never a registry total. */}
       <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="flex items-center gap-2 text-base font-medium text-foreground">
-            <MaterialSymbol name="inventory_2" size={18} className="text-muted-foreground" />
-            Evidence
-          </h1>
-          <p className="mt-1 text-[13px] text-muted-foreground">
-            Immutable artifact registry for{' '}
-            <span className="font-mono text-foreground">{activeProject || DASH}</span>. Read-only —
-            no lifecycle action is exposed by this endpoint.
-          </p>
-        </div>
+        {/* The shell's stage header names this section and its project, so the
+            heading and the project crumb were both being printed twice. What
+            remains is the one fact the header cannot carry: this registry is
+            READ-ONLY, which is why no row offers an action. */}
+        <p className="min-w-0 text-[13px] text-muted-foreground">
+          Immutable artifact registry. Read-only — no lifecycle action is exposed by this endpoint.
+        </p>
         <div className="flex flex-wrap items-center gap-2">
           {summary.states.map((s) => (
             <SolidBadge key={s.state} variant={s.variant} className="gap-1">
@@ -259,8 +255,11 @@ export function ArtifactsPage() {
         </div>
       </header>
 
-      {/* Unavailable / error banner (dismissible; queryStatus stays authoritative) */}
-      {error && <ErrorAlert message={error} onDismiss={() => setError('')} />}
+      {/* No banner here. A failed list read used to be announced twice at once:
+          this banner, plus the in-place state where the rows would have been.
+          One unreachable registry read as two failures. The in-place state is
+          the one kept — it sits where the missing data is, and it carries the
+          bounded reason, so nothing actionable was dropped with the banner. */}
 
       {/* Filters */}
       <Card className="py-4">
@@ -466,7 +465,11 @@ export function ArtifactsPage() {
                     </p>
                     <p className="mt-1 text-[13px] text-muted-foreground">
                       {failed
-                        ? 'The registry could not be read. The list above is not a verdict on what exists.'
+                        // The bounded reason travels with the state it explains
+                        // rather than in a separate banner. `error` is already
+                        // funnelled through describeApiFailure, so no raw
+                        // backend message, path or stack can reach the screen.
+                        ? `${error || 'The registry could not be read.'} This list is not a verdict on what exists.`
                         : 'No artifact matches the current filters for this project.'}
                     </p>
                   </td>
