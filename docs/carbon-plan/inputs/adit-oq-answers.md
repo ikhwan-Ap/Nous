@@ -8,3 +8,5 @@ Final owner decisions. Do not re-decide.
 - OQ-5: Not answered (skipped). Keep the plan's recommended default (visible toggles useOsKeychain=true, authMode=cli_login, env as badged override) and mark it "default, owner skipped".
 - OQ-6: Retarget PR #17 directly to main after merging main into it (not via docs/tauri-host-direction).
 - OQ-7: HOLD WP-05 as not-accepted until grok is installed and a live smoke passes. WP-05 code stays on the branch, but its acceptance is pending a live grok smoke (no --always-approve; watchdog stays).
+
+> **Superseded for OQ-7 only (2026-12-08 05:10 WIB):** OQ-7 was waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred). See [`adit-oq7-waiver.md`](./adit-oq7-waiver.md). The OQ-1..OQ-6 answers above are unchanged.

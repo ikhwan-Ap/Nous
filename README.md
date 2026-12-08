@@ -98,7 +98,7 @@ npm install
 npm run desktop                 # persistent local PG + build-if-needed + server + nous-host
 npm run desktop:dev             # Vite dev server (:4501) + server (:4500) + nous-host
 npm run desktop:smoke           # headless supervisor boot smoke (PG + 49 migrations + /api/health + teardown)
-npm run acceptance:golden-path  # US-09 scripted PG 17 :55433 mock-ACP Golden-Path proof (holds OQ-7 gate)
+npm run acceptance:golden-path  # US-09 scripted PG 17 :55433 mock-ACP Golden-Path proof (OQ-7 waived by Adit, mock-only proof accepted)
 ```
 
 Manual two-terminal startup (against an external PostgreSQL instance) remains available:
@@ -409,7 +409,7 @@ Stated plainly, because overstating them is the failure mode this project exists
 - **No automatic achievement.** Blocked until a trusted producer supplies current dependency fingerprints.
 - **No automatic knowledge ratification.** Publication, lineage retirement, and alias acceptance each require a reviewer identity that database constraints refuse to let a worker mint for itself. These stay human-driven by design.
 - **No wired three-purpose context compiler.** Pure compiler cores now exist for all three output purposes — orientation, frozen `task`, and capped `expansion` — plus a pure overview-v2 record mapper; the mapper translates only ungoverned `explicit_fact` items into P2 metadata and cannot satisfy mandatory P0 by itself. The compiled-context cache is production-wired: the task composer consumes it authority-first through the forward-only v2 store with exact-identity keys and payload-schema validation, and the registered `compiled_context_janitor` lane bounds its lifetime — but no live outbound host delivery exists. The task compiler has synthetic and single-repository project-derived measurements, neither of which closes representative sampling or activation.
-- **Multi-harness proof is mock-only.** Claude Code remains the reference PTY harness. `cursor-agent` and `agy` ACP drivers exist and are exercised against mock ACP servers by the Golden-Path proof; a headless real-turn smoke for Cursor exists (`scripts/acceptance/cursor-acp-real-turn-smoke.ts`), but this README does not claim it passed. `grok-build` is `mock-proven only` and its live CLI is `UNPROVEN` (`OQ-7`).
+- **Multi-harness proof is mock-only.** Claude Code remains the reference PTY harness. `cursor-agent` and `agy` ACP drivers exist and are exercised against mock ACP servers by the Golden-Path proof; a headless real-turn smoke for Cursor exists (`scripts/acceptance/cursor-acp-real-turn-smoke.ts`), but this README does not claim it passed. `grok-build` is `mock-proven only` and its live CLI is `UNPROVEN`; `OQ-7` was waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](docs/carbon-plan/inputs/adit-oq7-waiver.md).
 - **No standalone desktop release yet.** The local packaged shell requires the installed development toolchain/runtime and has no installer or accepted native execution bridge. The website remains a visual and contract preview, not a competing host runtime.
 
 **In progress**

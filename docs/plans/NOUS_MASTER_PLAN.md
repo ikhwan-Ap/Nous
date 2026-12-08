@@ -29,7 +29,7 @@ The active product direction is:
   - `OQ-4`: Every cross-harness desk replay of prompt + context requires fresh per-replay confirmation (`fallback_replay_pending` -> `acp_respond_fallback_replay`; no per-project standing consent toggle).
   - `OQ-5`: `useOsKeychain = true` and `authMode = cli_login` remain marked `"default, owner skipped"`. Native OS keychains (Windows Credential Manager, macOS Keychain, and unprovisioned Linux Secret Service) remain explicitly **`UNPROVEN`**.
   - `OQ-6`: PR #18 merged at Gate A (`22f6445`); owner ratified 4 stacked PRs (`PR-A`..`PR-D`) targeting `main` (owner merge approval required).
-  - `OQ-7` **(Mock-Proven Waiver Recorded):** `WP-05` (`grok-build`) remains **`mock-proven only`** (live `grok` CLI **`UNPROVEN`**); `US-09` close-out notes a mock-proof waiver, but no written waiver is committed under `docs/carbon-plan/inputs/`; `docs/carbon-plan/inputs/adit-grok-deferral.md` is a dated deferral record, not a waiver, so treat `OQ-7` as held until the owner's written waiver or a live smoke is recorded.
+  - `OQ-7` — **waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred).** `WP-05` (`grok-build`) is accepted on the mock ACP proof, so `US-09` counts as PASS; `grok-build` keeps its honesty label **`mock-proven only`** (live `grok` CLI **`UNPROVEN`**). Written trace: [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](../carbon-plan/inputs/adit-oq7-waiver.md) (2026-12-08 05:10 WIB, answer "Waive, mock cukup"). This supersedes the HOLD in [`adit-oq-answers.md`](../carbon-plan/inputs/adit-oq-answers.md); [`adit-grok-deferral.md`](../carbon-plan/inputs/adit-grok-deferral.md) remains the earlier deferral record.
 
 ### Historical K4/K5 pilot & provenance receipts
 

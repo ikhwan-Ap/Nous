@@ -10,3 +10,5 @@ Final owner decision. Do not re-decide.
   - This file is NOT a `WP-18` close-out waiver (v2.4.1). Before `WP-18` `PASS`, Adit is asked whether this remark waives finishing with `H0-ACP` `mock-proven only`, or whether `WP-05` §5.4 must still run. DoD `H0-ACP` keeps `grok-build` labeled `mock-proven only` / `UNPROVEN` until then.
   - Live grok smoke (`WP-05` §5.4) runs later only when Adit signs grok in and explicitly asks for it; a later PASS promotes `WP-05` to `ACCEPTED`.
 - **Not changed:** `OQ-7` itself (`docs/carbon-plan/inputs/adit-oq-answers.md`) still holds `WP-05` acceptance; this file only records that the owner chose to defer the smoke and proceed with Cursor and agy first.
+
+> **Later decision (2026-12-08 05:10 WIB):** OQ-7 was waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred). See [`adit-oq7-waiver.md`](./adit-oq7-waiver.md). The record above is kept as written on 2026-12-07.
