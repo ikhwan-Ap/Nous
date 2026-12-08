@@ -6,10 +6,10 @@ import { EventEmitter } from 'node:events';
 import type { Socket } from 'node:net';
 import { execFile, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runDoctor, doctorCli, supportsNode, probeAcceptancePort, probeClaude, nativeClaudePath, CLAUDE_BINARY_NAME, CLAUDE_PACKAGE_BINARY, type DoctorDependencies } from '../../../../scripts/local-doctor.js';
+import { runDoctor, doctorCli, supportsNode, NODE_REQUIREMENT, probeAcceptancePort, probeClaude, nativeClaudePath, CLAUDE_BINARY_NAME, CLAUDE_PACKAGE_BINARY, type DoctorDependencies } from '../../../../scripts/local-doctor.js';
 
 const healthy: DoctorDependencies = {
-  nodeVersion: '22.12.0', env: {}, envFileExists: () => false,
+  nodeVersion: '26.14.0', env: {}, envFileExists: () => false,
   resolveDependency: () => '/synthetic/package', findPostgres: () => '/synthetic/pg',
   probePort: async () => 'unreachable', probeClaude: async () => 'available',
   probeAcpHarnesses: async () => [
@@ -20,11 +20,17 @@ const healthy: DoctorDependencies = {
 const check = async (id: string, overrides: Partial<DoctorDependencies> = {}) =>
   (await runDoctor({ ...healthy, ...overrides })).checks.find((item) => item.id === id)!;
 
-test('Node compatibility matches the pinned Vite engine and rejects prereleases', () => {
+test('Node compatibility matches the release baseline (engines.node, .nvmrc) and rejects prereleases', () => {
   const require = createRequire(import.meta.url);
-  assert.equal(JSON.parse(readFileSync(require.resolve('vite/package.json'), 'utf8')).engines.node, '^20.19.0 || >=22.12.0');
-  for (const version of ['20.19.0', '20.20.0', '22.12.0', '23.0.0', '26.3.1']) assert.equal(supportsNode(version), true, version);
-  for (const version of ['18.20.0', '20.18.9', '21.9.0', '22.11.9', '22.12.0-rc.1', 'invalid']) assert.equal(supportsNode(version), false, version);
+  const pkg = JSON.parse(readFileSync(require.resolve('../../../../package.json'), 'utf8'));
+  assert.equal(pkg.engines.node, NODE_REQUIREMENT);
+  const nvmrc = readFileSync(fileURLToPath(new URL('../../../../.nvmrc', import.meta.url)), 'utf8').trim();
+  assert.equal(supportsNode(nvmrc), true, nvmrc);
+  assert.equal(NODE_REQUIREMENT, `>=${nvmrc}`);
+  const lock = JSON.parse(readFileSync(require.resolve('../../../../package-lock.json'), 'utf8'));
+  assert.equal(lock.packages[''].engines?.node, NODE_REQUIREMENT);
+  for (const version of ['26.14.0', '26.15.2', '27.0.0', '28.1.0']) assert.equal(supportsNode(version), true, version);
+  for (const version of ['20.19.0', '22.12.0', '24.23.0', '26.13.9', '26.14.0-rc.1', 'invalid']) assert.equal(supportsNode(version), false, version);
 });
 test('unsupported Node and missing dependencies/PostgreSQL fail required checks', async () => {
   assert.equal((await check('node', { nodeVersion: '18.0.0' })).status, 'fail');

@@ -18,13 +18,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pgBinDir } from './acceptance/local-pg.js';
 import { ACCEPTANCE_TARGET, validateAcceptanceDatabaseUrl } from './acceptance/guard.js';
 
-// Vite 7.3.6's installed engine requirement. A regression test fences drift.
-export const NODE_REQUIREMENT = '^20.19.0 || >=22.12.0';
+// Release baseline: the current Node Active LTS (26.x "Lithium"). Must match
+// package.json engines.node and .nvmrc; a regression test fences drift.
+export const NODE_REQUIREMENT = '>=26.14.0';
 export function supportsNode(version: string): boolean {
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
   if (!match) return false;
   const [, major, minor] = match.map(Number);
-  return (major === 20 && minor >= 19) || (major === 22 && minor >= 12) || major > 22;
+  return (major === 26 && minor >= 14) || major > 26;
 }
 
 /** D-US20-002 (supersedes D-US20-001). Bounds `--version` and `acp --help`. Login is not probed. */
@@ -643,7 +644,7 @@ export async function runDoctor(deps: DoctorDependencies = defaults()): Promise<
   const checks: Check[] = [];
   const add = (id: string, status: Check['status'], code: string, hint: string) => checks.push({ id, status, code, hint });
   const nodeOk = supportsNode(deps.nodeVersion);
-  add('node', nodeOk ? 'pass' : 'fail', nodeOk ? 'supported' : 'unsupported', `Vite requires Node ${NODE_REQUIREMENT}.`);
+  add('node', nodeOk ? 'pass' : 'fail', nodeOk ? 'supported' : 'unsupported', `Nous requires Node ${NODE_REQUIREMENT} (Active LTS baseline, see .nvmrc).`);
   for (const name of ['tsx', 'pg', 'vite']) {
     try {
       deps.resolveDependency(name);

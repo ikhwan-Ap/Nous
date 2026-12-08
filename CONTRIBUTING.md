@@ -4,7 +4,7 @@ Thanks for helping improve Nous. Keep changes focused, verifiable, and grounded 
 
 ## Prerequisites
 
-- **Node.js** `^20.19.0 || >=22.12.0` (with `npm`)
+- **Node.js** `>=26.14.0`, the current Active LTS (with `npm`); `.nvmrc` pins `26.14.0`, so `nvm use` / `fnm use` picks it up
 - **Rust** (stable toolchain with `clippy`)
 - **PostgreSQL 17** (PostgreSQL 16–18 server binaries: `initdb`, `pg_ctl`, `createdb`, `postgres` — `npm run desktop` starts and manages a local cluster automatically when binaries are present, or uses `DATABASE_URL` / `NOUS_DATABASE_URL`)
 - **Linux system libraries** (for Tauri / WebKitGTK and D-Bus keyring):
