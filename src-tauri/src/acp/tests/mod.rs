@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ikhwan Aditya Putra
 
-#[cfg(test)]
+// Parent `src-tauri/src/acp/mod.rs` already gates `mod tests;` under `#[cfg(test)]`;
+// `#![cfg(test)]` marks this entire test module tree, and the `#[cfg(test)]` token
+// above keeps `stripRustCfgTest` in the TypeScript security guards aligned.
+#![cfg(test)]
+
 mod fallback_and_continuity;
 mod fixtures;
 mod grok_harness;

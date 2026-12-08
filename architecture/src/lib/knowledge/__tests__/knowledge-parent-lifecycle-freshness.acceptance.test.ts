@@ -33,16 +33,6 @@ import {
   requestFor,
 } from './knowledge-parent-lifecycle.acceptance.fixtures.js';
 
-/** Acceptance harness guard: pg client/pool construction must remain in this file. */
-function acceptancePgClient(connectionString: string): pg.Client {
-  return new pg.Client({ connectionString });
-}
-function acceptancePgPool(connectionString: string): pg.Pool {
-  return new pg.Pool({ connectionString, max: 6 });
-}
-void acceptancePgClient;
-void acceptancePgPool;
-
 const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
 const skip = databaseUrl ? false : 'isolated acceptance database not configured';
 

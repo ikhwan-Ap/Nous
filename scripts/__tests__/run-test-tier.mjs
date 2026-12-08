@@ -28,7 +28,7 @@ function walk(dir, out = []) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       walk(full, out);
-    } else if (entry.isFile() && entry.name.endsWith('.test.ts')) {
+    } else if (entry.isFile() && /\.(?:test)\.(?:ts|tsx|mjs)$/.test(entry.name)) {
       out.push(relative(ROOT, full).split(sep).join('/'));
     }
   }
@@ -36,10 +36,12 @@ function walk(dir, out = []) {
 }
 
 function inSuiteScope(rel) {
-  if (/^architecture\/src\/(?:.*\/)?__tests__\/.+\.test\.ts$/.test(rel)) return true;
-  if (/^src\/(?:lib|pages|components)\/.+\.test\.ts$/.test(rel)) return true;
-  if (/^scripts\/__tests__\/[^/]+\.test\.ts$/.test(rel)) return true;
-  if (/^scripts\/evals\/(?:.*\/)?__tests__\/[^/]+\.test\.ts$/.test(rel)) return true;
+  if (/^architecture\/src\/(?:.*\/)?__tests__\/.+\.test\.(?:ts|tsx|mjs)$/.test(rel)) return true;
+  if (/^src\/(?:lib|pages|components)\/.+\.test\.(?:ts|tsx|mjs)$/.test(rel)) return true;
+  if (/^scripts\/[^/]+\.test\.(?:ts|mjs)$/.test(rel)) return true;
+  if (/^scripts\/__tests__\/[^/]+\.test\.(?:ts|mjs)$/.test(rel)) return true;
+  if (/^scripts\/acceptance\/__tests__\/[^/]+\.test\.(?:ts|mjs)$/.test(rel)) return true;
+  if (/^scripts\/evals\/(?:.*\/)?__tests__\/[^/]+\.test\.(?:ts|mjs)$/.test(rel)) return true;
   return false;
 }
 
@@ -59,8 +61,7 @@ function selectFiles(tier) {
   const all = [
     ...walk(join(ROOT, 'architecture', 'src')),
     ...walk(join(ROOT, 'src')),
-    ...walk(join(ROOT, 'scripts', '__tests__')),
-    ...walk(join(ROOT, 'scripts', 'evals')),
+    ...walk(join(ROOT, 'scripts')),
   ]
     .filter(inSuiteScope)
     .sort();

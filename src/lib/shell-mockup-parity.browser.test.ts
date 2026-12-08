@@ -33,7 +33,7 @@ import {
   mockupToken,
   requireFreshBuild,
   serve,
-} from './shell-mockup-parity.fixtures';
+} from './shell-mockup-parity.test.fixtures';
 
 test('the built bundle corresponds to current sources', () => {
   const executable = resolveBrowserExecutable();

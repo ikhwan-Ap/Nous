@@ -30,12 +30,6 @@ import {
 } from './orchestration-submissions.acceptance.fixtures.js';
 
 
-/** Acceptance harness guard: pg client construction must remain in this file. */
-function acceptancePgClient(connectionString: string): pg.Client {
-  return new pg.Client({ connectionString });
-}
-void acceptancePgClient;
-
 const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
 const skip = databaseUrl ? false : 'isolated acceptance database not configured';
 

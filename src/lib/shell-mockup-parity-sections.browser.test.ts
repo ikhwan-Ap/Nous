@@ -16,7 +16,7 @@ import {
   mockupStageHeadHeight,
   requireFreshBuild,
   serve,
-} from './shell-mockup-parity.fixtures';
+} from './shell-mockup-parity.test.fixtures';
 
 describe('the shipped shell renders the approved mockup — sections and theming', () => {
   let browser: Browser;
