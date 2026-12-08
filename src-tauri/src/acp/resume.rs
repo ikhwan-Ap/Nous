@@ -868,13 +868,13 @@ impl AcpRuntime {
             .read_lifecycle_decisions_with_timeout(&session_token, k5_timeout)
             .ok()
             .and_then(|val| {
-                if admitted_project_id.is_none() {
-                    if let Some(ref bound) = bound_project_id {
-                        let pid = val.get("projectId").and_then(Value::as_str);
-                        let pslug = val.get("projectSlug").and_then(Value::as_str);
-                        if pid != Some(bound.as_str()) && pslug != Some(bound.as_str()) {
-                            return None;
-                        }
+                if admitted_project_id.is_none()
+                    && let Some(ref bound) = bound_project_id
+                {
+                    let pid = val.get("projectId").and_then(Value::as_str);
+                    let pslug = val.get("projectSlug").and_then(Value::as_str);
+                    if pid != Some(bound.as_str()) && pslug != Some(bound.as_str()) {
+                        return None;
                     }
                 }
                 parse_lifecycle_decisions_json(&val, admitted_project_id.as_deref())
