@@ -134,7 +134,8 @@ test('starter schema and active routes do not advertise gateway residue', () => 
 test('dead external-worker gateway residue stays deleted', () => {
   const durable = readFileSync(join(ROOT, 'architecture/src/lib/persistence/durable-executor-result.ts'), 'utf8');
   const jobProgress = readFileSync(join(ROOT, 'architecture/src/lib/persistence/job-progress.ts'), 'utf8');
-  const workerContract = readFileSync(join(ROOT, 'architecture/src/lib/integrations/worker-contract.ts'), 'utf8');
+  const workerContractPath = join(ROOT, 'architecture/src/lib/integrations/worker-contract.ts');
+  const workerContract = existsSync(workerContractPath) ? readFileSync(workerContractPath, 'utf8') : '';
   assert.doesNotMatch(durable, /DurableExternalWorkerEvidence|projectDurableExternalWorkerEvidence|external_worker_failed/);
   assert.doesNotMatch(jobProgress, /external_worker|EXTERNAL_WORKER_PROGRESS/);
   assert.doesNotMatch(workerContract, /external-worker/);

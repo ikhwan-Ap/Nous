@@ -9,7 +9,6 @@ import {
   reconcileCore,
   validateReconcileInput,
 } from '../graph-annotation-reconcile-core.js';
-import { reconcileToNewDigest } from '../graph-annotation-store.js';
 
 const PROJECT_ID = 'nous';
 const OLD_DIGEST = 'a'.repeat(64);
@@ -276,32 +275,6 @@ test('reconcileCore releases its probe savepoint on the success path (no danglin
     'probe savepoint is released before the lock is taken');
 });
 
-test('wrapper second-write failure: first copy is applied, then ROLLBACK restores pre-transaction state (no partial commit possible)', async () => {
-  // Partial-write rollback regression: TWO copyable rows, the SECOND INSERT
-  // fails. The first write genuinely landed before the failure, so only the
-  // caller-owned ROLLBACK can prevent a partial reconcile from surviving.
-  const fake = makeWrapperClient({
-    rows: [
-      coreRow({ node_id: 'src/graph.ts', authority_ref: 'task-1' }),
-      coreRow({ node_id: 'src/second.ts', authority_ref: 'task-2' }),
-    ],
-    failInsertNumber: 2,
-  });
-  const result = await reconcileToNewDigest(fake.client, {
-    ...coreArgs({ newNodeIds: new Set(['src/graph.ts', 'src/second.ts']) }),
-  });
-  assert.equal(result.ok, false);
-  if (result.ok) return;
-  assert.equal(result.error, 'graph_annotation_store_failed');
-  const sqls = fake.calls.map((call) => call.sql);
-  assert.equal(sqls[sqls.length - 1], 'ROLLBACK', 'failure must end in ROLLBACK');
-  assert.equal(sqls.includes('COMMIT'), false, 'failed wrapper must never COMMIT');
-  assert.equal(sqls.filter((sql) => sql === 'INSERT INTO graph_lifecycle_annotations' || isAnnotationInsert(sql)).length >= 1, true,
-    'at least one copy INSERT genuinely executed before the failure');
-  assert.equal(fake.rows.filter((row) => row.graph_digest === NEW_DIGEST).length, 0,
-    'the already-applied first copy is GONE after ROLLBACK — no partial page survives');
-});
-
 test('reconcileCore wraps a mid-work DB failure in a stable ReconcileCoreError (mustRollback), never a success-shaped value', async () => {
   const fake = makeCoreClient({ rows: [coreRow()], failOn: /INSERT INTO graph_lifecycle_annotations/ });
   await assert.rejects(
@@ -383,88 +356,4 @@ test('validateReconcileInput refuses invalid/unreadable/absent-resolver cases wi
   const missingResolver = { ...base } as Record<string, unknown>;
   delete missingResolver.resolveAuthority;
   assert.deepEqual(validateReconcileInput(missingResolver as never), { ok: false, error: 'authority_resolver_required' });
-});
-
-// ---------------------------------------------------------------------------
-// Wrapper contract: BEGIN → core(lock/read/work) → COMMIT; core error → ROLLBACK
-// ---------------------------------------------------------------------------
-
-function makeWrapperClient(options: { rows?: CoreRow[]; failOn?: RegExp; failInsertNumber?: number } = {}) {
-  const calls: Array<{ sql: string; params: unknown[] }> = [];
-  const rows: CoreRow[] = (options.rows ?? [coreRow({ node_id: 'src/graph.ts' })]).map((row) => ({ ...row }));
-  let insertAttempts = 0;
-  // Snapshot/restore so a mid-page failure through ROLLBACK restores pre-tx state
-  // (mirrors the accepted store suite's BEGIN-snapshot semantics).
-  let snapshot: CoreRow[] | null = null;
-  const client = {
-    async query(sql: string, params: unknown[] = []): Promise<{ rows: any[] }> {
-      const trimmed = sql.trim();
-      calls.push({ sql: trimmed, params });
-      if (trimmed === 'BEGIN') {
-        snapshot = rows.map((row) => ({ ...row }));
-        return { rows: [] };
-      }
-      if (trimmed === 'COMMIT') {
-        snapshot = null;
-        return { rows: [] };
-      }
-      if (trimmed === 'ROLLBACK') {
-        if (snapshot) rows.splice(0, rows.length, ...snapshot.map((row) => ({ ...row })));
-        snapshot = null;
-        return { rows: [] };
-      }
-      if (/^(SAVEPOINT|RELEASE SAVEPOINT) /.test(trimmed)) return { rows: [] };
-      if (trimmed === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
-      if (/^SELECT pg_advisory_xact_lock/.test(trimmed)) return { rows: [{ pg_advisory_xact_lock: null }] };
-      if (options.failOn?.test(trimmed)) throw new Error('fake wrapper client failure');
-      if (isAnnotationSelect(trimmed)) {
-        return { rows: rows.filter((row) => row.graph_digest === params[1] && row.status === 'active')
-          .slice(0, Number(params[3])).map((row) => ({ ...row })) };
-      }
-      if (isAnnotationInsert(trimmed)) {
-        insertAttempts += 1;
-        if (options.failInsertNumber !== undefined && insertAttempts === options.failInsertNumber) {
-          throw new Error('fake wrapper client failure (second write)');
-        }
-        // Persist so a subsequent failure can prove partial-write state existed
-        // before ROLLBACK restores the snapshot.
-        const inserted: CoreRow = {
-          id: 9000 + insertAttempts, project_id: PROJECT_ID, graph_digest: NEW_DIGEST,
-          node_id: String(params[2]), tag_type: String(params[3]),
-          authority_ref: String(params[4]), authority_kind: String(params[5]),
-          metadata: String(params[6]), status: 'active',
-          created_at: '2026-08-16T11:00:00.000Z', updated_at: '2026-08-16T11:00:00.000Z',
-        };
-        rows.push(inserted);
-        return { rows: [{ id: inserted.id }] };
-      }
-      if (isAnnotationUpdate(trimmed)) return { rows: [{ id: 9002 }] };
-      return { rows: [] };
-    },
-  };
-  return { client, calls, rows };
-}
-
-test('wrapper executes BEGIN → core(lock/read/work) → COMMIT in order', async () => {
-  const fake = makeWrapperClient();
-  const result = await reconcileToNewDigest(fake.client, coreArgs());
-  assert.equal(result.ok, true);
-  const sqls = fake.calls.map((call) => call.sql);
-  assert.equal(sqls[0], 'BEGIN', 'wrapper must open the transaction');
-  assert.equal(sqls[sqls.length - 1], 'COMMIT', 'wrapper must commit last');
-  const lock = sqls.findIndex((sql) => /^SELECT pg_advisory_xact_lock/.test(sql));
-  assert.ok(lock > 0, 'core must lock inside the wrapper transaction');
-  const select = sqls.findIndex((sql) => isAnnotationSelect(sql));
-  assert.ok(select > lock, 'core must read only after locking');
-});
-
-test('wrapper catches a core failure: ROLLBACK issued, COMMIT never issued, bounded STORE_FAILED returned', async () => {
-  const fake = makeWrapperClient({ failOn: /INSERT INTO graph_lifecycle_annotations/ });
-  const result = await reconcileToNewDigest(fake.client, coreArgs());
-  assert.equal(result.ok, false);
-  if (result.ok) return;
-  assert.equal(result.error, 'graph_annotation_store_failed');
-  const sqls = fake.calls.map((call) => call.sql);
-  assert.equal(sqls[sqls.length - 1], 'ROLLBACK', 'core failure must trigger ROLLBACK');
-  assert.equal(sqls.includes('COMMIT'), false, 'failed wrapper must never COMMIT');
 });

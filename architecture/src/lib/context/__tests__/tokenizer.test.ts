@@ -13,8 +13,6 @@ import {
   shouldAutoCompact,
   AUTO_COMPACT_TOKEN_THRESHOLD,
 } from '../context-budget.js';
-import { estimateTokens } from '../context-builder.js';
-import { deriveContextIntegrity, shouldBlockAutoPromote } from '../context-integrity.js';
 
 test('countTokens: BPE backend preferred when js-tiktoken loads', () => {
   __resetTokenizerForTests();
@@ -28,11 +26,10 @@ test('countTokens: BPE backend preferred when js-tiktoken loads', () => {
   assert.ok(Math.abs(bpe - heur) / heur >= 0.2 || bpe !== heur);
 });
 
-test('countTokens / estimateTokens / estimateContextSize share BPE path', () => {
+test('countTokens / estimateContextSize share BPE path', () => {
   __resetTokenizerForTests();
   const sample = 'const x = 1;\nexport function add(a, b) { return a + b; }\n';
   const n = countTokens(sample);
-  assert.equal(estimateTokens(sample), Math.max(1, n));
   assert.equal(estimateContextSize(sample), n);
 });
 
@@ -97,8 +94,4 @@ test('requestContextCompaction: never silent drop — sets contextTruncated/degr
   assert.match(result.summary, /contextTruncated=true/);
   assert.ok(result.reasons.length > 0);
   assert.ok(result.originalTokens > result.compactedTokens);
-
-  const integrity = deriveContextIntegrity(undefined, { packTrimmed: result.contextTruncated });
-  assert.equal(integrity.contextTruncated, true);
-  assert.equal(shouldBlockAutoPromote(integrity), true);
 });

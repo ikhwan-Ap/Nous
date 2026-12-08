@@ -21,7 +21,6 @@ const TS_PERMISSION_POLICY_RE =
   /\bworkspace_safe\b|auto[-_]?allow|\ballowedOutcome\b|\bselectedOption\b|\boptionId\b|\bpermission_result\b|\bpath_in_workspace\b/;
 const ACP_REQUEST_PERMISSION_RE = /session\/request_permission/;
 const ALLOWED_K2_CANCEL_ONLY = new Set([
-  'lib/knowledge/k2-grok-stand-in.ts',
   'lib/knowledge/k2-acp-adapter.ts',
 ]);
 

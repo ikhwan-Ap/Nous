@@ -31,7 +31,6 @@ const HARNESS_KEY_ENV_RE =
 const ALLOWED_HARNESS_KEY_TS = new Set([
   'lib/security/credential-store.ts',
   'lib/knowledge/k2-adapter-config.ts',
-  'lib/knowledge/k2-grok-stand-in.ts',
   'lib/knowledge/k2-acp-adapter.ts',
 ]);
 const ALLOWED_HARNESS_KEY_RUST = new Set([

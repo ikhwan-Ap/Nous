@@ -9,10 +9,6 @@ import test from 'node:test';
 import pg from 'pg';
 import { publishKnowledgeVersion } from '../publication.js';
 import { resolveCurrentKnowledge } from '../resolution.js';
-import { persistLineagePlan, KNOWLEDGE_LINEAGE_EDGE_COLUMNS } from '../lineage-persistence.js';
-import {
-  KNOWLEDGE_ALIAS_COLUMNS,
-} from '../alias-persistence.js';
 import {
   reconcileKnowledgeFreshness,
   KNOWLEDGE_FRESHNESS_STATE_COLUMNS,
@@ -24,10 +20,8 @@ import {
   POINTER,
   SOURCE_DIGEST,
   admitOne,
-  aliasFor,
   binding,
   drainInvalidation,
-  lineageRequest,
   newProject,
   publicationFor,
   requestFor,
@@ -501,50 +495,6 @@ test('real PostgreSQL: reconciliation consumes E5 stale state and never reactiva
   }
 });
 
-test('real PostgreSQL: a foreign project slug cannot write lineage into another namespace', { skip }, async () => {
-  assert.ok(databaseUrl);
-  const observer = new pg.Client({ connectionString: databaseUrl });
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
-  await observer.connect();
-  try {
-    const { projectId, projectSlug, suffix } = await newProject(observer, 'seam');
-    const stranger = await newProject(observer, 'seam-stranger');
-    const a = await admitOne(observer, pool, {
-      projectId, projectSlug, suffix, label: 'sa', contextId: 'ordering-domain',
-      localKey: 'seam a', displayLabel: 'Seam A', statement: 'Seam A statement.',
-    });
-    const b = await admitOne(observer, pool, {
-      projectId, projectSlug, suffix, label: 'sb', contextId: 'ordering-domain',
-      localKey: 'seam b', displayLabel: 'Seam B', statement: 'Seam B statement.',
-    });
-
-    // The UUID belongs to one project; the slug to ANOTHER. This pair must not
-    // be able to write anything at all.
-    const mismatched = await persistLineagePlan(pool as never, lineageRequest(projectId, [{
-      kind: 'supersession', predecessorId: a.knowledgeId, successorId: b.knowledgeId,
-      sourcePointer: POINTER, sourceDigest: SOURCE_DIGEST,
-    }]), stranger.projectSlug);
-    assert.equal(mismatched.ok, false);
-    assert.ok(!mismatched.ok && mismatched.error === 'project_slug_unknown');
-
-    const written = await observer.query(
-      'SELECT count(*) AS n FROM knowledge_lineage_edges WHERE project_id = $1',
-      [projectId],
-    );
-    assert.equal(Number(written.rows[0].n), 0, 'a mismatched identity pair wrote nothing');
-
-    // The MATCHED pair works, so the refusal above is the seam and not a bug.
-    const matched = await persistLineagePlan(pool as never, lineageRequest(projectId, [{
-      kind: 'supersession', predecessorId: a.knowledgeId, successorId: b.knowledgeId,
-      sourcePointer: POINTER, sourceDigest: SOURCE_DIGEST,
-    }]), projectSlug);
-    assert.ok(matched.ok, `matched pair failed: ${JSON.stringify(matched)}`);
-  } finally {
-    await pool.end();
-    await observer.end();
-  }
-});
-
 test('real PostgreSQL: a mismatched UUID/slug pair cannot publish or resolve', { skip }, async () => {
   assert.ok(databaseUrl);
   const observer = new pg.Client({ connectionString: databaseUrl });
@@ -759,8 +709,6 @@ test('real PostgreSQL: the 2026-09-07 migration applied its guarantees, not just
     //    breaks a writer; an EXTRA one is an unreviewed sink the frozen list
     //    never approved.
     const frozen: Array<[string, readonly string[]]> = [
-      ['knowledge_lineage_edges', KNOWLEDGE_LINEAGE_EDGE_COLUMNS],
-      ['knowledge_aliases', KNOWLEDGE_ALIAS_COLUMNS],
       ['knowledge_freshness_state', KNOWLEDGE_FRESHNESS_STATE_COLUMNS],
     ];
     for (const [table, columns] of frozen) {

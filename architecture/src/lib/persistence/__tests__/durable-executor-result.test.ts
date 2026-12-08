@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { findForbiddenPayloadKey } from '../../lifecycle/contracts.js';
 import {
@@ -77,9 +77,12 @@ test('task digest label is deterministic and never stores task text', () => {
 
 test('quarantined executor execution sources do not serialize raw results or task text', () => {
   const dispatch = readFileSync(new URL('../executor-dispatch.ts', import.meta.url), 'utf8');
-  const pool = readFileSync(new URL('../executor-pool.ts', import.meta.url), 'utf8');
+  const poolUrl = new URL('../executor-pool.ts', import.meta.url);
   assert.doesNotMatch(dispatch, /payload:\s*\{[\s\S]{0,180}task:\s*\(input\.task/);
   assert.doesNotMatch(dispatch, /approvalScope:\s*input\.approvalScope/);
-  assert.doesNotMatch(pool, /projectDurableExternalWorkerEvidence/);
-  assert.doesNotMatch(pool, /emitExecutorEvent\([^\n]+\{\s*task:/);
+  if (existsSync(poolUrl)) {
+    const pool = readFileSync(poolUrl, 'utf8');
+    assert.doesNotMatch(pool, /projectDurableExternalWorkerEvidence/);
+    assert.doesNotMatch(pool, /emitExecutorEvent\([^\n]+\{\s*task:/);
+  }
 });

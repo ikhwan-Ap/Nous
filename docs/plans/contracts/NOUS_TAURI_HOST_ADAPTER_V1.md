@@ -378,25 +378,19 @@ promotes the launch with `startup_ready`. Still open on the PTY path: resume
 (`/admission/resume` returns `resume_unavailable`), live Claude CLI PTY
 consumed-byte proof, process-tree crash-recovery proof, and expansion delivery.
 
-On Windows with installed rustup/Cargo and WebView2, run from the primary checkout:
+The original v1 Windows-only shell helper and window smoke script have been
+superseded by the cross-platform desktop smoke and Rust test suite. From the
+primary checkout with an installed Rust toolchain:
 
-```powershell
-# Optional only for a nonstandard installed toolchain/linker:
-# $env:NOUS_RUST_TOOLCHAIN = 'stable-x86_64-pc-windows-gnullvm'
-# $env:NOUS_LLVM_BIN = '<installed LLVM-MinGW bin directory>'
-# $env:CARGO_HOME = '<explicitly shared Cargo home>'
-. ./scripts/rust-env.ps1
+```bash
 npm run build
-& $env:NOUS_CARGO "+$env:NOUS_RUST_TOOLCHAIN" build --manifest-path src-tauri/Cargo.toml --bin nous-host
-node scripts/acceptance/tauri-window.mjs
+cargo test --manifest-path src-tauri/Cargo.toml
+npm run desktop:smoke
 ```
 
-The helper installs nothing, guesses no sibling project, changes no persistent
-settings, and uses the primary checkout's shared target/cache directories. A
-nonstandard Cargo home must be explicitly supplied; normal rustup installations
-use their standard home/PATH. gnullvm requires its LLVM-MinGW `libunwind.dll` on
-PATH at runtime as well as its linker at build time. The helper sets that PATH
-for this shell. This is not a standalone installer/distributable claim.
+This runs the packaged desktop shell smoke and Rust host-adapter test suite
+without modifying persistent settings or claiming a standalone
+installer/distributable.
 
 `custom-protocol` is the default Cargo feature so direct builds embed `dist/`.
 To use the configured UI-only dev server instead, explicitly build/run with

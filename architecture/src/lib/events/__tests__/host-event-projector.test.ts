@@ -11,7 +11,6 @@ import {
   type LifecycleProjectionState,
 } from '../subscribers/host-event-projector.js';
 import { readFileSync } from 'node:fs';
-import { mapClaudeCodeHook } from '../../integrations/claude-code-adapter.js';
 import { computeResumeDigest } from '../../context/context-lock.js';
 import { countTokens } from '../../context/tokenizer.js';
 import type { LifecycleEventEnvelope, LifecyclePlan } from '../../lifecycle/contracts.js';
@@ -106,13 +105,24 @@ function storedFromEnvelope(id: string, envelope: LifecycleEventEnvelope): Store
   };
 }
 
-test('synthetic Claude hook persists once and projects one host transition', async () => {
-  const mapped = mapClaudeCodeHook(
-    { hook_event_name: 'SessionStart', session_id: 'session-1', cwd: 'D:/repo', source: 'startup' },
-    { projectId: 'nous', receivedAt: now },
-  );
-  assert.equal(mapped.status, 'mapped');
-  if (mapped.status !== 'mapped') return;
+test('synthetic host session-start envelope persists once and projects one host transition', async () => {
+  const envelope: LifecycleEventEnvelope = {
+    schemaVersion: '1',
+    type: 'host:session:started',
+    eventClass: 'RAW_EVENT',
+    projectId: 'nous',
+    sessionId: 'session-1',
+    subject: { type: 'host_session', id: 'session-1' },
+    source: 'claude-code-hook',
+    idempotencyKey: 'claude:SessionStart:session-1:startup',
+    hostEventId: 'host-session-start-1',
+    correlationId: 'session-1',
+    generation: 0,
+    trustLevel: 'high',
+    occurredAt: now,
+    receivedAt: now,
+    payload: { source: 'startup' },
+  };
 
   let inserts = 0;
   const client = {
@@ -124,11 +134,11 @@ test('synthetic Claude hook persists once and projects one host transition', asy
       throw new Error(`unexpected query: ${sql} ${params.length}`);
     },
   };
-  const persisted = await appendNousEvent(mapped.envelopes[0], { client });
+  const persisted = await appendNousEvent(envelope, { client });
   assert.equal(persisted.status, 'success');
   assert.equal(inserts, 1);
 
-  const projected = projectLifecycleEvents([storedFromEnvelope('1', mapped.envelopes[0])]);
+  const projected = projectLifecycleEvents([storedFromEnvelope('1', envelope)]);
   assert.equal(projected.ok, true);
   if (!projected.ok) return;
   assert.equal(projected.state.hostSessions['session-1']?.status, 'active');

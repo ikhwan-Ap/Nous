@@ -246,21 +246,37 @@ describe('scripts/affected-gate.mjs (--dry-run)', () => {
       assert.match(res.lines[0]!, /^\[gate\] mode=PK-Node files=\d+$/, `${path} must widen to PK-Node`);
     }
 
-    const accOnlyWithoutDb = runDry([
-      '--files',
-      'architecture/src/lib/knowledge/accepted-checkpoint-producer.ts',
-      '--dry-run',
-    ]);
-    assert.equal(accOnlyWithoutDb.status, 0);
-    assert.equal(accOnlyWithoutDb.lines[0], '[gate] mode=PK-Node files=1');
+    const accTmp = mkdtempSync(join(tmpdir(), 'nous-gate-acc-only-'));
+    try {
+      mkdirSync(join(accTmp, 'architecture/src/lib/sample/__tests__'), { recursive: true });
+      writeFileSync(
+        join(accTmp, 'architecture/src/lib/sample/acc-only.ts'),
+        'export const sample = 1;\n',
+      );
+      writeFileSync(
+        join(accTmp, 'architecture/src/lib/sample/__tests__/acc-only.acceptance.test.ts'),
+        "import { sample } from '../acc-only.js';\nvoid sample;\n",
+      );
 
-    const accOnlyWithDb = runDry(
-      ['--files', 'architecture/src/lib/knowledge/accepted-checkpoint-producer.ts', '--dry-run'],
-      { NOUS_ACCEPTANCE_DATABASE_URL: 'postgres://127.0.0.1:55433/nous_acceptance' },
-    );
-    assert.equal(accOnlyWithDb.status, 0);
-    assert.equal(accOnlyWithDb.lines[0], '[gate] mode=FK files=1');
-    assert.match(accOnlyWithDb.stdout, /accepted-checkpoint-producer\.acceptance\.test\.ts/);
+      const accOnlyWithoutDb = runDry(
+        ['--files', 'architecture/src/lib/sample/acc-only.ts', '--dry-run'],
+        {},
+        accTmp,
+      );
+      assert.equal(accOnlyWithoutDb.status, 0);
+      assert.equal(accOnlyWithoutDb.lines[0], '[gate] mode=PK-Node files=1');
+
+      const accOnlyWithDb = runDry(
+        ['--files', 'architecture/src/lib/sample/acc-only.ts', '--dry-run'],
+        { NOUS_ACCEPTANCE_DATABASE_URL: 'postgres://127.0.0.1:55433/nous_acceptance' },
+        accTmp,
+      );
+      assert.equal(accOnlyWithDb.status, 0);
+      assert.equal(accOnlyWithDb.lines[0], '[gate] mode=FK files=1');
+      assert.match(accOnlyWithDb.stdout, /acc-only\.acceptance\.test\.ts/);
+    } finally {
+      rmSync(accTmp, { recursive: true, force: true });
+    }
 
     const discoveryRes = runDry(['--files', 'src-tauri/src/discovery.rs', '--dry-run']);
     assert.equal(discoveryRes.status, 0);

@@ -60,7 +60,6 @@ import {
 } from '../canonical-identity.js';
 import { type KnowledgePublicationCandidate } from '../publication.js';
 import { type KnowledgeResolutionRequest } from '../resolution.js';
-import { buildLineagePlan } from '../lineage.js';
 import { recordCapsuleIdentity } from '../capsule-persistence.js';
 import {
   K2_SEMANTIC_CAPSULE_CONTRACT_VERSION,
@@ -340,40 +339,6 @@ export async function newProject(observer: pg.Client, name: string): Promise<{ p
   const projectSlug = `k3p-${name}-${suffix}`;
   await observer.query('INSERT INTO projects (id, slug, name) VALUES ($1, $2, $3)', [projectId, projectSlug, `K3P ${name}`]);
   return { projectId, projectSlug, suffix };
-}
-
-export function lineageRequest(projectId: string, operations: unknown[], overrides: Record<string, unknown> = {}) {
-  const plan = buildLineagePlan({ projectId, reasonCode: 'source_superseded', operations });
-  assert.ok(plan.ok, `plan build failed: ${JSON.stringify(plan)}`);
-  return {
-    plan: plan.value,
-    reviewerId: 'k3p-lineage-reviewer',
-    reviewerClearance: 'user',
-    tier: 'C',
-    proposerId: 'k3p-lineage-proposer',
-    operationId: 'k3p-lineage-op-1',
-    ...overrides,
-  };
-}
-
-export function aliasFor(projectId: string, targetKnowledgeId: string, overrides: Record<string, unknown> = {}) {
-  return {
-    projectId,
-    contextId: 'ordering-domain',
-    knowledgeKind: 'glossary_term',
-    term: 'Settlement Period',
-    targetKnowledgeId,
-    reviewState: 'accepted',
-    aliasVersion: 1,
-    sourcePointer: POINTER,
-    sourceDigest: SOURCE_DIGEST,
-    tier: 'B',
-    reviewerId: 'k3p-alias-reviewer',
-    reviewerClearance: 'user',
-    proposerId: 'k3p-alias-proposer',
-    operationId: 'k3p-alias-op-1',
-    ...overrides,
-  };
 }
 
 /** Drain the EXISTING E5 worker to quiescence. */

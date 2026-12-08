@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EventPersistResult, StoredNousEvent } from '../../events/types.js';
 import { projectLifecycleEvents } from '../../events/subscribers/host-event-projector.js';
-import { mapClaudeCodeHook } from '../../integrations/claude-code-adapter.js';
 import type {
   LifecycleEventEnvelope,
   OrchestrationPlan,
@@ -191,48 +190,6 @@ test('fake Claude host completes implementation and review with replay-inert lif
       runId: 123,
     } as unknown as HostDispatchReceipt, planned.plan, 123 as unknown as string).ok,
     false,
-  );
-
-  const receipts = dispatch.tasks.map((task) =>
-    mapClaudeCodeHook({
-      hook_event_name: 'SubagentStop',
-      session_id: 'session-1',
-      prompt_id: 'prompt-1',
-      agent_id: task.hostAgentId,
-      agent_type: task.taskId === 'review'
-        ? 'reviewer'
-        : 'implementer',
-      last_assistant_message:
-        'private host transcript',
-    }, {
-      projectId: 'nous',
-      receivedAt: NOW,
-    }),
-  );
-  for (const [index, receipt] of receipts.entries()) {
-    assert.equal(receipt.status, 'mapped');
-    if (receipt.status !== 'mapped') continue;
-    assert.equal(
-      receipt.envelopes[0].type,
-      'host:agent:run:finished',
-    );
-    assert.equal(
-      receipt.envelopes[0].subject.id,
-      dispatch.tasks[index].hostAgentId,
-    );
-    assert.doesNotMatch(
-      JSON.stringify(receipt.envelopes[0]),
-      /private host transcript/,
-    );
-  }
-  assert.equal(
-    new Set(receipts.flatMap((receipt) =>
-      receipt.status === 'mapped'
-        ? receipt.envelopes.map((event) =>
-            event.idempotencyKey)
-        : [],
-    )).size,
-    planned.plan.tasks.length,
   );
 
   const result: OrchestrationResult = {

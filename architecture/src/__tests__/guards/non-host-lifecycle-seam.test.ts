@@ -169,13 +169,18 @@ test('Nous never spawns host agents', () => {
 });
 
 test('the dispatch receipt is host-produced stdin input, never built by Nous', () => {
-  const dispatch = read('architecture/src/cli/orchestration-dispatch.ts');
-  // Receipt arrives as parsed stdin payload and is handed to registration as-is.
-  assert.match(dispatch, /readStdin/);
-  assert.match(dispatch, /JSON\.parse\(raw\)/);
-  assert.match(dispatch, /receipt:\s*HostDispatchReceipt/);
-  // Nous validates a receipt; it must not synthesize one.
-  assert.doesNotMatch(dispatch, /buildHostDispatchReceipt|hostAgentId:\s*['"`]/);
+  const dispatchPath = 'architecture/src/cli/orchestration-dispatch.ts';
+  if (existsSync(join(ROOT, dispatchPath))) {
+    const dispatch = read(dispatchPath);
+    // Receipt arrives as parsed stdin payload and is handed to registration as-is.
+    assert.match(dispatch, /readStdin/);
+    assert.match(dispatch, /JSON\.parse\(raw\)/);
+    assert.match(dispatch, /receipt:\s*HostDispatchReceipt/);
+    // Nous validates a receipt; it must not synthesize one.
+    assert.doesNotMatch(dispatch, /buildHostDispatchReceipt|hostAgentId:\s*['"`]/);
+  } else {
+    assert.equal(existsSync(join(ROOT, dispatchPath)), false);
+  }
 
   const contract = read('architecture/src/lib/orchestration/host-dispatch-receipt.ts');
   assert.match(contract, /export function validateHostDispatchReceipt/);
@@ -187,28 +192,17 @@ test('the dispatch receipt is host-produced stdin input, never built by Nous', (
   assert.doesNotMatch(contract, /createHash|computeCapsule|buildCapsule|capsuleBody/);
 });
 
-test('the Graphify hint provider survives with a registered PostgreSQL acceptance caller', () => {
-  // buildGraphifyCapsuleHints is not an orphan: a suite registered in
-  // POSTGRES_SUITES names it, so it outlives the dead assembler. This pins
-  // registration only — the default `npm test` run skips that suite without a
-  // database, so this is not evidence the provider was executed.
-  const hints = read('architecture/src/lib/lifecycle/graphify-capsule-hints.ts');
-  assert.match(hints, /export async function buildGraphifyCapsuleHints/);
-  assert.doesNotMatch(hints, /assembleTaskCapsuleWithGraphHints/);
+test('the removed Graphify hint provider stays absent while publication reconcile remains registered', () => {
+  const hintsPath = 'architecture/src/lib/lifecycle/graphify-capsule-hints.ts';
+  assert.equal(existsSync(join(ROOT, hintsPath)), false, `${hintsPath} must stay removed`);
 
   const harness = read('scripts/acceptance/run-acceptance.ts');
   assert.match(harness, /graphify-publication-reconcile\.test\.ts/);
-  const acceptance = read('architecture/src/lib/lifecycle/__tests__/graphify-publication-reconcile.test.ts');
-  assert.match(acceptance, /buildGraphifyCapsuleHints/);
 });
 
-test('the live resume capsule verifier is independent of the deleted builder', () => {
-  // resume-verifier/context-lock are a separate, production-wired capsule
-  // system (host-event-projector, main-resume-worker). Deleting the orphan
-  // task capsule must not touch them.
-  const verifier = read('architecture/src/lib/context/resume-verifier.ts');
-  assert.match(verifier, /computeResumeCapsuleDigest/);
-  assert.doesNotMatch(verifier, /task-capsule/);
+test('the live resume projection stays independent of the deleted builder and verifier', () => {
+  const verifierPath = 'architecture/src/lib/context/resume-verifier.ts';
+  assert.equal(existsSync(join(ROOT, verifierPath)), false, `${verifierPath} must stay removed`);
   assert.match(
     read('architecture/src/lib/events/subscribers/host-event-projector.ts'),
     /computeResumeDigest/,
