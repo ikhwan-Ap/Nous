@@ -73,6 +73,11 @@ describe('scripts/affected-gate.mjs (--dry-run)', () => {
     for (const integrationFile of [
       'src/integrations/antigravity/AgySettingsFields.tsx',
       'src/integrations/claude/ClaudeLoginNotice.tsx',
+      'src/components/workspace/AgentConfigOptionsPicker.tsx',
+      'src/components/workspace/AgentDeskHeader.tsx',
+      'src/components/workspace/AgentThreadToolbar.tsx',
+      'src/components/workspace/AgentFallbackReplayBar.tsx',
+      'src/components/workspace/AgentPromptComposer.tsx',
     ]) {
       const intRes = runDry(['--files', integrationFile, '--dry-run']);
       assert.equal(intRes.status, 0, `${integrationFile} should exit 0`);
@@ -185,6 +190,21 @@ describe('scripts/affected-gate.mjs (--dry-run)', () => {
       'npm run security:audit',
       'git diff --check',
     ]);
+
+    for (const acpLibFile of [
+      'src/lib/acp-desk.ts',
+      'src/lib/acp-desk-types.ts',
+      'src/lib/acp-desk-options.ts',
+      'src/lib/acp-desk-actions.ts',
+    ]) {
+      const libRes = runDry(['--files', acpLibFile, '--dry-run']);
+      assert.equal(libRes.status, 0, `${acpLibFile} should exit 0`);
+      assert.equal(libRes.lines[0], '[gate] mode=PK-Node files=1', `${acpLibFile} should run PK-Node`);
+      assert.ok(libRes.lines.includes('npm run typecheck'));
+      assert.ok(libRes.lines.includes('npm run build'));
+      assert.ok(libRes.lines.includes('npm test'));
+      assert.ok(!libRes.lines.some((l) => l.startsWith('cargo ')));
+    }
   });
 
   test('acceptance tests are skipped unless NOUS_ACCEPTANCE_DATABASE_URL is set, deleted files widen, and unknown flags exit 2', () => {
