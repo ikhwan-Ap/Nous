@@ -30,11 +30,135 @@ use nous_local_host::ipc::{allows_navigation, dispatch, CallerContext};
 use nous_local_host::pty::PtyTransport;
 use nous_local_host::supervisor::{Emission, Supervisor};
 use nous_local_host::terminal_reply::{dispatch_terminal_reply, TerminalReplyRequest};
+use std::io::Write;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State};
 use uuid::Uuid;
+
+/// Opt-in env flag enabling the bounded WebKit GUI mount/exception smoke probe.
+/// Off by default; never activates in normal desktop sessions.
+const WEBKIT_SMOKE_ENV: &str = "NOUS_WEBKIT_SMOKE";
+const WEBKIT_SMOKE_TITLE_PREFIX: &str = "__NOUS_WEBKIT_SMOKE__:";
+const WEBKIT_SMOKE_STDOUT_PREFIX: &str = "NOUS_WEBKIT_SMOKE_RESULT ";
+const MAX_WEBKIT_SMOKE_PAYLOAD_BYTES: usize = 2048;
+
+/// Read-only document-start probe injected ONLY when `NOUS_WEBKIT_SMOKE=1`.
+/// Captures uncaught JS exceptions / unhandled rejections (including frozen
+/// prototype module-evaluation crashes) and reports bounded DOM mount facts
+/// once `#root` settles — zero credentials, storage, or user content.
+const WEBKIT_SMOKE_PROBE_JS: &str = r#"(function () {
+  var startedAt = Date.now();
+  var errors = [];
+  var errorCount = 0;
+  var settledAt = null;
+  var emitted = false;
+
+  function clip(value, max) {
+    var text = String(value == null ? '' : value).replace(/[\r\n\t]+/g, ' ').trim();
+    return text.length > max ? text.slice(0, max) : text;
+  }
+
+  function recordError(kind, message) {
+    errorCount += 1;
+    if (errors.length < 5) {
+      errors.push({ kind: clip(kind, 48), message: clip(message, 160) });
+    }
+  }
+
+  window.addEventListener('error', function (ev) {
+    var name = ev && ev.error && ev.error.name ? ev.error.name : 'Error';
+    var msg = ev && ev.error && ev.error.message ? ev.error.message : (ev && ev.message ? ev.message : '');
+    if (!msg && ev && ev.target && ev.target.tagName) {
+      name = 'ResourceError';
+      msg = String(ev.target.tagName) + ' ' + String(ev.target.src || ev.target.href || '');
+    }
+    recordError(name, msg || 'script_error');
+  }, true);
+
+  window.addEventListener('unhandledrejection', function (ev) {
+    var reason = ev ? ev.reason : null;
+    var name = reason && reason.name ? reason.name : 'UnhandledRejection';
+    var msg = reason && reason.message ? reason.message : String(reason == null ? 'unhandledrejection' : reason);
+    recordError(name, msg);
+  });
+
+  function sample() {
+    var root = document.getElementById('root');
+    var rootChildren = root ? root.childElementCount : 0;
+    var bodyText = document.body ? String(document.body.textContent || '') : '';
+    var connecting = bodyText.indexOf('Connecting to the local Nous service') !== -1;
+    var serviceUnavailable = bodyText.indexOf('Nous service unavailable') !== -1;
+    var errorBoundaryTriggered = bodyText.indexOf('This page could not be rendered.') !== -1;
+    var workspaceReady = Boolean(document.querySelector('[aria-label="Workspace"]'));
+    var agentDeskMounted = Boolean(document.querySelector('[aria-label="Agent desk"]'));
+    return {
+      mounted: rootChildren > 0,
+      rootChildren: rootChildren,
+      prototypeFrozen: Object.isFrozen(Object.prototype),
+      route: String(location && location.pathname ? location.pathname : '/').slice(0, 64),
+      workspaceReady: workspaceReady,
+      agentDeskMounted: agentDeskMounted,
+      serviceUnavailable: serviceUnavailable,
+      errorBoundaryTriggered: errorBoundaryTriggered,
+      errorCount: errorCount,
+      errors: errors,
+      elapsedMs: Date.now() - startedAt,
+      connecting: connecting
+    };
+  }
+
+  function emit(report) {
+    if (emitted) return;
+    emitted = true;
+    try {
+      document.title = '__NOUS_WEBKIT_SMOKE__:' + JSON.stringify({
+        mounted: report.mounted,
+        rootChildren: report.rootChildren,
+        prototypeFrozen: report.prototypeFrozen,
+        route: report.route,
+        workspaceReady: report.workspaceReady,
+        agentDeskMounted: report.agentDeskMounted,
+        serviceUnavailable: report.serviceUnavailable,
+        errorBoundaryTriggered: report.errorBoundaryTriggered,
+        errorCount: report.errorCount,
+        errors: report.errors,
+        elapsedMs: report.elapsedMs
+      });
+    } catch (_err) {
+      document.title = '__NOUS_WEBKIT_SMOKE__:{"mounted":false,"rootChildren":0,"errorCount":1,"errors":[{"kind":"ProbeError","message":"serialize_failed"}]}';
+    }
+  }
+
+  var timer = window.setInterval(function () {
+    if (emitted) {
+      window.clearInterval(timer);
+      return;
+    }
+    var now = Date.now();
+    var elapsed = now - startedAt;
+    var state = sample();
+    if (state.mounted && !state.connecting) {
+      if (settledAt === null) {
+        settledAt = now;
+      } else if (now - settledAt >= 400) {
+        window.clearInterval(timer);
+        emit(state);
+        return;
+      }
+    } else if (!state.mounted && state.errorCount > 0 && elapsed >= 1500) {
+      window.clearInterval(timer);
+      emit(state);
+      return;
+    }
+    if (elapsed >= 12000) {
+      window.clearInterval(timer);
+      emit(state);
+    }
+  }, 100);
+})();"#;
 
 /// How often the host looks for output and exits.
 ///
@@ -466,9 +590,29 @@ fn main() {
             } else {
                 app.config().build.dev_url.clone()
             };
-            tauri::WebviewWindowBuilder::from_config(app, config)?
-                .on_navigation(move |url| allows_navigation(url, dev_url.as_ref()))
-                .build()?;
+            let mut builder = tauri::WebviewWindowBuilder::from_config(app, config)?
+                .on_navigation(move |url| allows_navigation(url, dev_url.as_ref()));
+            if std::env::var(WEBKIT_SMOKE_ENV).as_deref() == Ok("1") {
+                let emitted = Arc::new(AtomicBool::new(false));
+                builder = builder
+                    .initialization_script(WEBKIT_SMOKE_PROBE_JS)
+                    .on_document_title_changed(move |_window, title| {
+                        let Some(payload) = title.strip_prefix(WEBKIT_SMOKE_TITLE_PREFIX) else {
+                            return;
+                        };
+                        if payload.len() > MAX_WEBKIT_SMOKE_PAYLOAD_BYTES
+                            || payload.contains('\n')
+                            || payload.contains('\r')
+                        {
+                            return;
+                        }
+                        if !emitted.swap(true, Ordering::SeqCst) {
+                            println!("{WEBKIT_SMOKE_STDOUT_PREFIX}{payload}");
+                            let _ = std::io::stdout().flush();
+                        }
+                    });
+            }
+            builder.build()?;
 
             // The drain runs on its own thread and consults nothing about the
             // window. A hidden, unfocused, or unresponsive renderer must not be

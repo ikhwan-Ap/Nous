@@ -1,12 +1,18 @@
 /**
- * Read-only lifecycle routes (overview, workspace-projection, recent-work, decisions).
+ * Read-only lifecycle & K3 knowledge overview routes.
  * GET /api/lifecycle/overview?projectSlug=<slug>
  * GET /api/lifecycle/recent-work?projectSlug=<slug>&limit=<limit>
  * GET /api/lifecycle/decisions?projectSlug=<slug>
+ * GET /api/knowledge/overview?projectSlug=<slug>
  * Bounded output, stable unavailable reasons, no raw payloads.
  */
 import type { IncomingMessage, ServerResponse } from 'http';
 import { corsHeaders } from '../lib/http/cors.js';
+import {
+  K3_OVERVIEW_CONTRACT_VERSION,
+  K3_OVERVIEW_HELD_LIMIT,
+  type KnowledgeK3OverviewResult,
+} from '../lib/knowledge/k3-overview-read.js';
 import type { LifecycleDecisionsResult } from '../lib/lifecycle/decision-ledger-read.js';
 import type { LifecycleOverviewResult } from '../lib/lifecycle/overview.js';
 import type { RecentWorkResult } from '../lib/lifecycle/recent-work.js';
@@ -28,6 +34,7 @@ export interface LifecycleRouteContext {
   readRecentWork?: (input: { projectSlug: string; limit?: number }) => Promise<RecentWorkResult>;
   readWorkspaceProjection?: (input: { projectSlug: string }) => Promise<LifecycleWorkspaceProjectionResult>;
   readDecisions?: (input: { projectSlug: string }) => Promise<LifecycleDecisionsResult>;
+  readKnowledgeOverview?: (input: { projectSlug: string }) => Promise<KnowledgeK3OverviewResult>;
 }
 
 function json(req: IncomingMessage, res: ServerResponse, ctx: LifecycleRouteContext, status: number, payload: unknown) {
@@ -161,6 +168,61 @@ export async function routeLifecycle(req: IncomingMessage, res: ServerResponse, 
       json(req, res, ctx, 200, await ctx.readDecisions({ projectSlug: ctx.activeProjectSlug }));
     } catch {
       json(req, res, ctx, 503, { state: 'unavailable', reason: 'decisions_read_failed', active: [], superseded: [] });
+    }
+    return true;
+  }
+
+  if (path === '/api/knowledge/overview' || path.startsWith('/api/knowledge/overview?')) {
+    const unavailablePayload = (reason: string) => ({
+      state: 'unavailable' as const,
+      contractVersion: K3_OVERVIEW_CONTRACT_VERSION,
+      reason,
+      publishedCount: null,
+      publishedByTier: null,
+      heldCount: null,
+      discussionRequiredCount: null,
+      heldCandidates: [],
+      limit: K3_OVERVIEW_HELD_LIMIT,
+      truncated: false,
+    });
+
+    // Session-scope fail-closed parity with `/api/lifecycle/decisions`:
+    // refuse stale/unbound `X-Nous-Session` tokens and native requests without a
+    // bound session rather than falling back to the default project.
+    const staleOrUnboundToken =
+      ctx.requestSession !== undefined
+      && ctx.requestSession.sessionToken !== null
+      && ctx.requestSession.boundSessionToken === null;
+    const nativeWithoutBoundSession =
+      ctx.nativeAuthorized === true
+      && (ctx.requestSession?.boundSessionToken ?? null) === null;
+    if (staleOrUnboundToken || nativeWithoutBoundSession) {
+      json(req, res, ctx, 403, unavailablePayload('unbound_session'));
+      return true;
+    }
+
+    const url = new URL(path, 'http://localhost');
+    const slug = (url.searchParams.get('projectSlug') || ctx.activeProjectSlug || '').trim();
+    if (!SLUG_RE.test(slug)) {
+      json(req, res, ctx, 400, unavailablePayload('invalid_project_slug'));
+      return true;
+    }
+    if (!ctx.isKnownProject(slug)) {
+      json(req, res, ctx, 200, unavailablePayload('unknown_project'));
+      return true;
+    }
+    if (slug !== ctx.activeProjectSlug) {
+      json(req, res, ctx, 403, unavailablePayload('active_project_mismatch'));
+      return true;
+    }
+    if (!ctx.readKnowledgeOverview) {
+      json(req, res, ctx, 503, unavailablePayload('knowledge_overview_unconfigured'));
+      return true;
+    }
+    try {
+      json(req, res, ctx, 200, await ctx.readKnowledgeOverview({ projectSlug: ctx.activeProjectSlug }));
+    } catch {
+      json(req, res, ctx, 503, unavailablePayload('knowledge_overview_read_failed'));
     }
     return true;
   }

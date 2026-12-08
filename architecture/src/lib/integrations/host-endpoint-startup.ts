@@ -71,6 +71,7 @@ const DESKTOP_READ_PATHS = new Set([
   // The other rail pages. Exact GETs only. A prefix would also admit a write
   // that happens to share the first segment.
   '/api/artifacts',
+  '/api/knowledge/overview',
   '/api/projects',
   '/api/graphify/status',
   '/api/graphify/view',
