@@ -22,9 +22,11 @@ import {
   buildManagedPgCtlOptions,
   createDesktopLogger,
   DEFAULT_DESKTOP_PG_PORT,
+  DEFAULT_PG_SHUTDOWN_WAIT_MS,
   ensureDistBuild,
   ensureHostBinary,
   extractSecretValues,
+  isPostgresShuttingDownError,
   MIGRATIONS_TABLE,
   parseDesktopArgs,
   planPendingMigrations,
@@ -40,6 +42,7 @@ import {
   sanitizeLogLine,
   spawnManagedProcess,
   stopOwnedPostgres,
+  waitForShuttingDownPostgres,
   type DesktopMigrationsResult,
   type ManagedPostgresHandle,
   type ManagedProcessHandle,
@@ -423,6 +426,117 @@ describe('US-06 unit: configuration, PG hardening, build checks, and secret reda
         ['-D', '/tmp/fake-pg-c', '-m', 'immediate', '-t', '5', '-w', 'stop'],
       ]);
       assert.deepEqual(kills, [[77003, 'SIGKILL']]);
+    }
+  });
+
+  test('waitForShuttingDownPostgres reuses healthy cluster, waits up to 5s on ECONNREFUSED/57P03, and rethrows other errors or timeout', async () => {
+    // Classifier checks: ECONNREFUSED, AggregateError, SQLSTATE 57P03 shutting down vs starting up / unrelated.
+    assert.equal(isPostgresShuttingDownError(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })), true);
+    assert.equal(
+      isPostgresShuttingDownError(new AggregateError([Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })])),
+      true,
+    );
+    assert.equal(
+      isPostgresShuttingDownError(Object.assign(new Error('the database system is shutting down'), { code: '57P03' })),
+      true,
+    );
+    assert.equal(isPostgresShuttingDownError({ code: '57P03' }), true);
+    assert.equal(
+      isPostgresShuttingDownError(Object.assign(new Error('the database system is starting up'), { code: '57P03' })),
+      false,
+    );
+    assert.equal(
+      isPostgresShuttingDownError(Object.assign(new Error('password authentication failed'), { code: '28P01' })),
+      false,
+    );
+
+    // Case A: healthy cluster -> reused immediately without polling.
+    {
+      let polls = 0;
+      const state = await waitForShuttingDownPostgres({
+        ensureDatabaseExists: async () => {},
+        isRunning: () => {
+          polls += 1;
+          return true;
+        },
+      });
+      assert.equal(state, 'reused');
+      assert.equal(polls, 0);
+    }
+
+    // Case B: SQLSTATE 57P03 'the database system is shutting down' -> waits with injected clock until postmaster exits.
+    {
+      let clock = 1_000;
+      const sleeps: number[] = [];
+      let checks = 0;
+      const state = await waitForShuttingDownPostgres({
+        ensureDatabaseExists: async () => {
+          throw Object.assign(new Error('the database system is shutting down'), { code: '57P03' });
+        },
+        isRunning: () => {
+          checks += 1;
+          return checks <= 3;
+        },
+        now: () => clock,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          clock += ms;
+        },
+      });
+      assert.equal(state, 'exited');
+      assert.equal(checks, 4);
+      assert.deepEqual(sleeps, [100, 100, 100]);
+    }
+
+    // Case C: ECONNREFUSED when postmaster already exited -> returns 'exited' with 0 sleeps.
+    {
+      const sleeps: number[] = [];
+      const state = await waitForShuttingDownPostgres({
+        ensureDatabaseExists: async () => {
+          throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:54329'), { code: 'ECONNREFUSED' });
+        },
+        isRunning: () => false,
+        sleep: async (ms) => { sleeps.push(ms); },
+      });
+      assert.equal(state, 'exited');
+      assert.deepEqual(sleeps, []);
+    }
+
+    // Case D: postmaster never exits within 5s ceiling -> rethrows original error after exactly 5000ms.
+    {
+      let clock = 0;
+      let sleptTotal = 0;
+      const err = Object.assign(new Error('the database system is shutting down'), { code: '57P03' });
+      await assert.rejects(
+        () => waitForShuttingDownPostgres({
+          ensureDatabaseExists: async () => { throw err; },
+          isRunning: () => true,
+          now: () => clock,
+          sleep: async (ms) => {
+            sleptTotal += ms;
+            clock += ms;
+          },
+        }),
+        (caught: unknown) => caught === err,
+      );
+      assert.equal(sleptTotal, DEFAULT_PG_SHUTDOWN_WAIT_MS);
+    }
+
+    // Case E: unrelated error (28P01 auth failure) -> rethrows immediately with 0 polls/sleeps.
+    {
+      let polls = 0;
+      const authErr = Object.assign(new Error('password authentication failed'), { code: '28P01' });
+      await assert.rejects(
+        () => waitForShuttingDownPostgres({
+          ensureDatabaseExists: async () => { throw authErr; },
+          isRunning: () => {
+            polls += 1;
+            return true;
+          },
+        }),
+        (caught: unknown) => caught === authErr,
+      );
+      assert.equal(polls, 0);
     }
   });
 });
