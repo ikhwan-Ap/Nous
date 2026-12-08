@@ -28,6 +28,46 @@ pub fn binary_file_name() -> &'static str {
 /// Bounded so a pathological PATH cannot turn discovery into a long scan.
 const MAX_PATH_ENTRIES: usize = 128;
 
+/// ACP desk CLI binary names checked alongside the legacy PTY CLI when
+/// deciding whether any coding CLI resolves on PATH.
+pub const ACP_CLI_NAMES: &[&str] = &["cursor-agent", "agy", "claude-agent-acp"];
+
+/// Whether at least one ACP desk CLI (`cursor-agent`, `agy`, or
+/// `claude-agent-acp`) resolves on PATH.
+///
+/// Bounded to [`MAX_PATH_ENTRIES`] like [`resolve_from_path`]. `is_runnable` is
+/// injected so search order and extension handling can be tested without a real
+/// filesystem.
+pub fn has_acp_cli_on_path(path_var: &str, is_runnable: &dyn Fn(&Path) -> bool) -> bool {
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let extensions: &[&str] = if cfg!(windows) {
+        &[".com", ".exe", ".bat", ".cmd"]
+    } else {
+        &[""]
+    };
+
+    for entry in path_var.split(separator).take(MAX_PATH_ENTRIES) {
+        let entry = entry.trim().trim_matches('"').trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let dir = Path::new(entry);
+        for name in ACP_CLI_NAMES {
+            for ext in extensions {
+                let candidate = if ext.is_empty() {
+                    dir.join(name)
+                } else {
+                    dir.join(format!("{name}{ext}"))
+                };
+                if is_runnable(&candidate) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiscoveryError {
     /// No shim on PATH at all.
@@ -203,26 +243,36 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    fn fs(paths: &[&str]) -> impl Fn(&Path) -> bool {
-        let set: HashSet<String> = paths.iter().map(|p| p.to_string()).collect();
-        move |p: &Path| set.contains(&p.to_string_lossy().replace('/', "\\"))
+    fn path_sep() -> &'static str {
+        if cfg!(windows) {
+            ";"
+        } else {
+            ":"
+        }
     }
 
-    fn joined(parts: &[&str]) -> String {
-        let mut p = PathBuf::new();
-        for part in parts {
-            p.push(part);
+    fn sample_root(name: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("D:\\{name}"))
+        } else {
+            PathBuf::from(format!("/{name}"))
         }
-        p.to_string_lossy().replace('/', "\\")
+    }
+
+    fn fs(paths: &[PathBuf]) -> impl Fn(&Path) -> bool {
+        let set: HashSet<PathBuf> = paths.iter().cloned().collect();
+        move |p: &Path| set.contains(p)
     }
 
     #[test]
     fn a_shim_on_path_is_not_treated_as_the_executable() {
         // Only the shim exists — the package binary is missing.
-        let shim = joined(&["D:\\tools", "claude.ps1"]);
-        let exists = fs(&[&shim]);
+        let dir = sample_root("tools");
+        let shim_name = if cfg!(windows) { "claude.ps1" } else { "claude" };
+        let shim = dir.join(shim_name);
+        let exists = fs(&[shim]);
         assert_eq!(
-            resolve_from_path("D:\\tools", &exists),
+            resolve_from_path(&dir.to_string_lossy(), &exists),
             Err(DiscoveryError::ShimWithoutBinary),
             "a wrapper script must never be handed to a PTY"
         );
@@ -230,47 +280,52 @@ mod tests {
 
     #[test]
     fn an_npm_global_install_resolves_to_the_package_binary() {
-        let dir = "D:\\node";
-        let shim = joined(&[dir, "claude.ps1"]);
-        let binary = joined(&[
-            dir,
-            "node_modules",
-            "@anthropic-ai",
-            "claude-code",
-            "bin",
-            binary_file_name(),
-        ]);
-        let exists = fs(&[&shim, &binary]);
+        let dir = sample_root("node");
+        let shim_name = if cfg!(windows) { "claude.ps1" } else { "claude" };
+        let shim = dir.join(shim_name);
+        let binary = dir
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join("claude-code")
+            .join("bin")
+            .join(binary_file_name());
+        let exists = fs(&[shim, binary.clone()]);
 
-        let resolved = resolve_from_path(dir, &exists).unwrap();
-        assert_eq!(resolved.to_string_lossy().replace('/', "\\"), binary);
+        let resolved = resolve_from_path(&dir.to_string_lossy(), &exists).unwrap();
+        assert_eq!(resolved, binary);
     }
 
     #[test]
     fn a_local_dependency_resolves_one_level_up_from_dot_bin() {
-        let bin_dir = joined(&["C:\\proj", "node_modules", ".bin"]);
-        let shim = joined(&[&bin_dir, "claude.cmd"]);
+        let proj = sample_root("proj");
+        let bin_dir = proj.join("node_modules").join(".bin");
+        let shim_name = if cfg!(windows) { "claude.cmd" } else { "claude" };
+        let shim = bin_dir.join(shim_name);
         // Package sits beside `.bin`, i.e. under `node_modules`' parent.
-        let binary = joined(&[
-            "C:\\proj",
-            "node_modules",
-            "node_modules",
-            "@anthropic-ai",
-            "claude-code",
-            "bin",
-            binary_file_name(),
-        ]);
-        let exists = fs(&[&shim, &binary]);
+        let binary = proj
+            .join("node_modules")
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join("claude-code")
+            .join("bin")
+            .join(binary_file_name());
+        let exists = fs(&[shim, binary.clone()]);
 
-        let resolved = resolve_from_path(&bin_dir, &exists).unwrap();
-        assert_eq!(resolved.to_string_lossy().replace('/', "\\"), binary);
+        let resolved = resolve_from_path(&bin_dir.to_string_lossy(), &exists).unwrap();
+        assert_eq!(resolved, binary);
     }
 
     #[test]
     fn an_absent_cli_is_reported_as_not_on_path() {
         let exists = fs(&[]);
+        let path_var = format!(
+            "{}{}{}",
+            sample_root("a").display(),
+            path_sep(),
+            sample_root("b").display()
+        );
         assert_eq!(
-            resolve_from_path("D:\\a;D:\\b", &exists),
+            resolve_from_path(&path_var, &exists),
             Err(DiscoveryError::NotOnPath)
         );
     }
@@ -278,15 +333,18 @@ mod tests {
     #[test]
     fn an_empty_or_blank_path_entry_is_skipped() {
         let exists = fs(&[]);
+        let sep = path_sep();
+        let blank = format!("{sep}  {sep}{sep}");
         assert_eq!(
-            resolve_from_path(";  ;;", &exists),
+            resolve_from_path(&blank, &exists),
             Err(DiscoveryError::NotOnPath)
         );
     }
 
     #[test]
     fn a_pathological_path_does_not_turn_into_an_unbounded_scan() {
-        let huge = vec!["D:\\nowhere"; 10_000].join(";");
+        let nowhere = sample_root("nowhere").to_string_lossy().into_owned();
+        let huge = vec![nowhere.as_str(); 10_000].join(path_sep());
         let probes = std::cell::Cell::new(0usize);
         let counting = |_: &Path| {
             probes.set(probes.get() + 1);
@@ -297,10 +355,62 @@ mod tests {
         // Three shim probes per entry on Windows, one on Unix.
         let per_entry = if cfg!(windows) { 3 } else { 1 };
         let probed = probes.get();
+        assert!(probed > 0);
         assert!(
             probed <= MAX_PATH_ENTRIES * per_entry,
             "discovery probed {probed} times; the PATH scan must stay bounded"
         );
+    }
+
+    #[test]
+    fn has_acp_cli_on_path_detects_cursor_agent_or_agy_and_stays_bounded() {
+        let dir = sample_root("acp-bin");
+        let cursor_name = if cfg!(windows) {
+            "cursor-agent.exe"
+        } else {
+            "cursor-agent"
+        };
+        let agy_name = if cfg!(windows) { "agy.cmd" } else { "agy" };
+        let claude_acp_name = if cfg!(windows) {
+            "claude-agent-acp.cmd"
+        } else {
+            "claude-agent-acp"
+        };
+
+        let only_cursor = fs(&[dir.join(cursor_name)]);
+        assert!(has_acp_cli_on_path(&dir.to_string_lossy(), &only_cursor));
+
+        let only_agy = fs(&[dir.join(agy_name)]);
+        assert!(has_acp_cli_on_path(&dir.to_string_lossy(), &only_agy));
+
+        let only_claude_acp = fs(&[dir.join(claude_acp_name)]);
+        assert!(has_acp_cli_on_path(
+            &dir.to_string_lossy(),
+            &only_claude_acp
+        ));
+
+        let empty = fs(&[]);
+        assert!(!has_acp_cli_on_path(&dir.to_string_lossy(), &empty));
+
+        let sep = path_sep();
+        let blank = format!("{sep}  {sep}{sep}");
+        assert!(!has_acp_cli_on_path(&blank, &only_agy));
+
+        let nowhere = sample_root("nowhere").to_string_lossy().into_owned();
+        let huge = vec![nowhere.as_str(); 10_000].join(sep);
+        let probes = std::cell::Cell::new(0usize);
+        let counting = |_: &Path| {
+            probes.set(probes.get() + 1);
+            false
+        };
+        assert!(!has_acp_cli_on_path(&huge, &counting));
+        let per_entry = if cfg!(windows) {
+            ACP_CLI_NAMES.len() * 4
+        } else {
+            ACP_CLI_NAMES.len()
+        };
+        assert!(probes.get() > 0);
+        assert!(probes.get() <= MAX_PATH_ENTRIES * per_entry);
     }
 
     #[test]

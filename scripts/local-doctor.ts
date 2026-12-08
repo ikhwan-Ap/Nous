@@ -1,10 +1,19 @@
 #!/usr/bin/env tsx
 /** Read-only local setup diagnostics. Does not load .env, connect to PostgreSQL,
- * run migrations, start services, or certify acceptance/runtime readiness. */
-import { execFile } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+ * run migrations, start services, certify acceptance/runtime readiness, or probe
+ * harness login. */
+import {
+  execFile,
+  spawn as childSpawn,
+  spawnSync,
+  type ChildProcess,
+  type ExecFileOptions,
+} from 'node:child_process';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createConnection, type Socket } from 'node:net';
+import { homedir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pgBinDir } from './acceptance/local-pg.js';
 import { ACCEPTANCE_TARGET, validateAcceptanceDatabaseUrl } from './acceptance/guard.js';
@@ -18,8 +27,31 @@ export function supportsNode(version: string): boolean {
   return (major === 20 && minor >= 19) || (major === 22 && minor >= 12) || major > 22;
 }
 
+/** D-US20-002 (supersedes D-US20-001). Bounds `--version` and `acp --help`. Login is not probed. */
+export const ACP_PROBE_TIMEOUT_MS = 2000;
+export const ACP_PROBE_MAX_BUFFER = 4096;
+const MAX_PATH_ENTRIES = 128;
+const DEFAULT_PATHEXT = ['.COM', '.EXE', '.BAT', '.CMD'];
+const SAFE_WINDOWS_EXTENSIONS = new Set(DEFAULT_PATHEXT);
+const WINDOWS_SHELL_META = /([()\][%!^"`<>&|;,= \t*?])/g;
+const UNSAFE_WINDOWS_SHIM_PATH = /[\0\r\n"%]/;
+const PRESENT_HARNESS_CODES = new Set(['acp_capable', 'acp_probe_failed', 'version_probe_failed']);
+
 type PortResult = 'reachable' | 'unreachable' | 'timeout';
 type ClaudeResult = 'available' | 'unavailable';
+export const ACP_HARNESS_NAMES = ['cursor-agent', 'agy'] as const;
+export type AcpHarnessName = (typeof ACP_HARNESS_NAMES)[number];
+export type DoctorFs = {
+  stat: (candidate: string) => { isFile: boolean; mode: number } | null;
+};
+export type AcpHarnessObservation = {
+  name: AcpHarnessName;
+  found: boolean;
+  acp: boolean;
+  path?: string;
+  version?: string;
+  probeError?: boolean;
+};
 export type DoctorDependencies = {
   nodeVersion: string;
   env: Readonly<NodeJS.ProcessEnv>;
@@ -28,8 +60,16 @@ export type DoctorDependencies = {
   findPostgres: () => string;
   probePort: () => Promise<PortResult>;
   probeClaude: () => Promise<ClaudeResult>;
+  probeAcpHarnesses: () => Promise<readonly AcpHarnessObservation[]>;
 };
-type Check = { id: string; status: 'pass' | 'fail' | 'warn' | 'info'; code: string; hint: string };
+type Check = {
+  id: string;
+  status: 'pass' | 'fail' | 'warn' | 'info';
+  code: string;
+  hint: string;
+  version?: string;
+  path?: string;
+};
 export type DoctorReport = { scope: 'local_setup_only'; checks: Check[]; exitCode: 0 | 1 };
 
 /** TCP handshake only; no protocol bytes, database credentials, or SQL sent. */
@@ -109,7 +149,7 @@ export function probeClaude(
   const attempt = (command: string) => new Promise<ClaudeResult>((resolve) => {
     try {
       run(command, ['--version'], {
-        timeout: 1500, killSignal: 'SIGKILL', maxBuffer: 4096,
+        timeout: ACP_PROBE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: ACP_PROBE_MAX_BUFFER,
         windowsHide: true, shell: false,
       }, (error) => resolve(error ? 'unavailable' : 'available'));
     } catch { resolve('unavailable'); }
@@ -124,6 +164,467 @@ export function probeClaude(
   });
 }
 
+const defaultFs: DoctorFs = {
+  stat(candidate) {
+    try {
+      const info = statSync(candidate);
+      return { isFile: info.isFile(), mode: info.mode };
+    } catch {
+      return null;
+    }
+  },
+};
+
+function pathApi(platform: NodeJS.Platform) {
+  return platform === 'win32' ? path.win32 : path.posix;
+}
+
+function readEnvLast(env: Readonly<NodeJS.ProcessEnv>, name: string): string | undefined {
+  let found: string | undefined;
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === name && value !== undefined) found = value;
+  }
+  return found;
+}
+
+function normalizeDir(entry: string): string {
+  let value = entry.trim();
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1).trim();
+  if (!value || /[\0\r\n]/.test(value)) return '';
+  const stripped = value.replace(/[\\/]+$/, '');
+  if (stripped.length === 0) return value;
+  if (/^[A-Za-z]:$/.test(stripped) && /[\\/]$/.test(value)) return `${stripped}\\`;
+  return stripped;
+}
+
+function pathList(env: Readonly<NodeJS.ProcessEnv>, platform: NodeJS.Platform): string[] {
+  const api = pathApi(platform);
+  const raw = platform === 'win32' ? (readEnvLast(env, 'PATH') ?? '') : (env.PATH ?? '');
+  const delimiter = platform === 'win32' ? ';' : ':';
+  const dirs: string[] = [];
+  for (const part of raw.split(delimiter)) {
+    const dir = normalizeDir(part);
+    if (!dir || !api.isAbsolute(dir)) continue;
+    dirs.push(dir);
+    if (dirs.length >= MAX_PATH_ENTRIES) break;
+  }
+  return dirs;
+}
+
+function windowsExtensions(env: Readonly<NodeJS.ProcessEnv>): string[] {
+  const raw = readEnvLast(env, 'PATHEXT');
+  if (raw === undefined || raw.trim() === '') return [...DEFAULT_PATHEXT];
+  const parsed: string[] = [];
+  for (const part of raw.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const ext = (trimmed.startsWith('.') ? trimmed : `.${trimmed}`).toUpperCase();
+    if (!SAFE_WINDOWS_EXTENSIONS.has(ext) || parsed.includes(ext)) continue;
+    parsed.push(ext);
+  }
+  return parsed;
+}
+
+function commandNames(name: string, platform: NodeJS.Platform, extensions: readonly string[]): string[] {
+  if (platform !== 'win32') return [name];
+  const names: string[] = [];
+  for (const ext of extensions) {
+    const upper = `${name}${ext}`;
+    const lower = `${name}${ext.toLowerCase()}`;
+    if (!names.includes(upper)) names.push(upper);
+    if (!names.includes(lower)) names.push(lower);
+  }
+  return names;
+}
+
+function runnable(
+  info: { isFile: boolean; mode: number } | null,
+  candidate: string,
+  platform: NodeJS.Platform,
+  extensions: readonly string[],
+): boolean {
+  if (!info?.isFile) return false;
+  if (platform !== 'win32') return (info.mode & 0o111) !== 0;
+  return extensions.includes(path.win32.extname(candidate).toUpperCase());
+}
+
+function safeStat(fs: DoctorFs, candidate: string): { isFile: boolean; mode: number } | null {
+  try { return fs.stat(candidate); } catch { return null; }
+}
+
+function findInDirectory(
+  dir: string,
+  name: AcpHarnessName,
+  platform: NodeJS.Platform,
+  extensions: readonly string[],
+  fs: DoctorFs,
+): string | null {
+  const api = pathApi(platform);
+  for (const candidate of commandNames(name, platform, extensions)) {
+    const full = api.join(dir, candidate);
+    if (runnable(safeStat(fs, full), full, platform, extensions)) return full;
+  }
+  return null;
+}
+
+function dirKey(dir: string, platform: NodeJS.Platform): string {
+  return platform === 'win32' ? dir.toLowerCase() : dir;
+}
+
+function safeHome(): string {
+  try { return homedir(); } catch { return ''; }
+}
+
+function knownInstallDirs(name: AcpHarnessName, env: Readonly<NodeJS.ProcessEnv>, platform: NodeJS.Platform): string[] {
+  const api = pathApi(platform);
+  const dirs: string[] = [];
+  if (platform === 'win32') {
+    const profile = (readEnvLast(env, 'USERPROFILE') ?? readEnvLast(env, 'HOME') ?? '').trim();
+    const configuredLocal = readEnvLast(env, 'LOCALAPPDATA')?.trim();
+    const local = configuredLocal || (profile ? api.join(profile, 'AppData', 'Local') : '');
+    if (local) dirs.push(name === 'agy' ? api.join(local, 'agy', 'bin') : api.join(local, 'cursor-agent'));
+    if (profile) dirs.push(api.join(profile, '.local', 'bin'));
+  } else {
+    const home = (env.HOME ?? '').trim() || safeHome();
+    if (home) dirs.push(api.join(home, '.local', 'bin'));
+  }
+  return dirs.map(normalizeDir).filter((dir) => dir.length > 0 && api.isAbsolute(dir));
+}
+
+/** PATH order first. A non-file or non-executable candidate falls through to the next entry,
+ * then to the vendor install directory. */
+export function resolveAcpHarness(name: AcpHarnessName, input: {
+  env: Readonly<NodeJS.ProcessEnv>;
+  fs: DoctorFs;
+  platform?: NodeJS.Platform;
+}): string | null {
+  const platform = input.platform ?? process.platform;
+  const extensions = platform === 'win32' ? windowsExtensions(input.env) : [];
+  const seen = new Set<string>();
+  for (const dir of [...pathList(input.env, platform), ...knownInstallDirs(name, input.env, platform)]) {
+    const key = dirKey(dir, platform);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const found = findInDirectory(dir, name, platform, extensions, input.fs);
+    if (found) return found;
+  }
+  return null;
+}
+
+function escapeWindowsCommand(binary: string): string {
+  return path.win32.normalize(binary).replace(WINDOWS_SHELL_META, '^$1');
+}
+
+function escapeWindowsShellArg(arg: string): string {
+  let escaped = arg.replace(/(\\*)"/g, '$1$1\\"');
+  escaped = escaped.replace(/(\\*)$/, '$1$1');
+  escaped = `"${escaped}"`;
+  return escaped.replace(WINDOWS_SHELL_META, '^$1');
+}
+
+function isAbsoluteWindowsPath(candidate: string): boolean {
+  return !/[\0\r\n]/.test(candidate)
+    && path.win32.isAbsolute(candidate)
+    && /^[A-Za-z]:[\\/]/.test(candidate);
+}
+
+function windowsSystemRoot(env: Readonly<NodeJS.ProcessEnv>): string {
+  const raw = readEnvLast(env, 'SYSTEMROOT')?.trim();
+  if (raw && isAbsoluteWindowsPath(raw)) return raw;
+  return 'C:\\Windows';
+}
+
+function commandInterpreter(env: Readonly<NodeJS.ProcessEnv>): string {
+  const comSpec = readEnvLast(env, 'COMSPEC')?.trim();
+  if (comSpec && isAbsoluteWindowsPath(comSpec) && /[\\/]cmd\.exe$/i.test(comSpec)) {
+    return comSpec;
+  }
+  return path.win32.join(windowsSystemRoot(env), 'System32', 'cmd.exe');
+}
+
+function windowsTaskkill(env: Readonly<NodeJS.ProcessEnv>): string {
+  return path.win32.join(windowsSystemRoot(env), 'System32', 'taskkill.exe');
+}
+
+export function killProbeProcessTree(
+  pid: number | undefined,
+  child: Pick<ChildProcess, 'kill'> | undefined,
+  env: Readonly<NodeJS.ProcessEnv>,
+  platform: NodeJS.Platform,
+  runSync: typeof spawnSync = spawnSync,
+  killPid: typeof process.kill = process.kill,
+): void {
+  if (typeof pid === 'number' && pid > 0) {
+    if (platform === 'win32') {
+      try {
+        runSync(windowsTaskkill(env), ['/PID', String(pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+      } catch {
+        // Fall through to direct kill below.
+      }
+    } else {
+      try {
+        killPid(-pid, 'SIGKILL');
+      } catch {
+        // Process group may already have exited.
+      }
+    }
+  }
+  try {
+    child?.kill('SIGKILL');
+  } catch {
+    // Process may already have exited.
+  }
+}
+
+type ProbeArgv = readonly ['--version'] | readonly ['acp', '--help'];
+
+function runDetachedProbe(
+  command: string,
+  commandArgs: readonly string[],
+  options: ExecFileOptions,
+  env: Readonly<NodeJS.ProcessEnv>,
+  platform: NodeJS.Platform,
+): Promise<{ ok: boolean; stdout: string }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let aborted = false;
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    const chunks: Buffer[] = [];
+    let child: ChildProcess | undefined;
+    let killFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killFallbackTimer) clearTimeout(killFallbackTimer);
+      resolve({
+        ok,
+        stdout: ok ? Buffer.concat(chunks).toString('utf8') : '',
+      });
+    };
+
+    const abortAndKill = () => {
+      if (settled || aborted) return;
+      aborted = true;
+      clearTimeout(timer);
+      killProbeProcessTree(child?.pid, child, env, platform);
+      killFallbackTimer = setTimeout(() => {
+        child?.stdout?.destroy();
+        child?.stderr?.destroy();
+        finish(false);
+      }, 150);
+      killFallbackTimer.unref?.();
+    };
+
+    const timer = setTimeout(abortAndKill, ACP_PROBE_TIMEOUT_MS);
+
+    try {
+      child = childSpawn(command, commandArgs, {
+        env: options.env,
+        shell: false,
+        windowsHide: true,
+        detached: platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        ...(options.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      });
+    } catch {
+      finish(false);
+      return;
+    }
+
+    child.stdout?.on('error', () => {});
+    child.stderr?.on('error', () => {});
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      if (settled || aborted) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stdoutBytes += buf.length;
+      if (stdoutBytes > ACP_PROBE_MAX_BUFFER) {
+        abortAndKill();
+        return;
+      }
+      chunks.push(buf);
+    });
+
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      if (settled || aborted) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stderrBytes += buf.length;
+      if (stderrBytes > ACP_PROBE_MAX_BUFFER) {
+        abortAndKill();
+      }
+    });
+
+    child.once('error', () => finish(false));
+    child.once('close', (code, signal) => {
+      finish(!aborted && code === 0 && signal === null);
+    });
+  });
+}
+
+function invokeProbe(
+  binary: string,
+  args: ProbeArgv,
+  env: Readonly<NodeJS.ProcessEnv>,
+  spawn: typeof execFile | undefined,
+  platform: NodeJS.Platform,
+): Promise<{ ok: boolean; stdout: string }> {
+  const script = platform === 'win32' && ['.cmd', '.bat'].includes(path.win32.extname(binary).toLowerCase());
+  if (script && UNSAFE_WINDOWS_SHIM_PATH.test(binary)) {
+    return Promise.resolve({ ok: false, stdout: '' });
+  }
+  const command = script ? commandInterpreter(env) : binary;
+  const shellCommand = script
+    ? [escapeWindowsCommand(binary), ...args.map(escapeWindowsShellArg)].join(' ')
+    : '';
+  const commandArgs = script ? ['/d', '/s', '/c', `"${shellCommand}"`] : [...args];
+  const options: ExecFileOptions = {
+    timeout: ACP_PROBE_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+    maxBuffer: ACP_PROBE_MAX_BUFFER,
+    windowsHide: true,
+    shell: false,
+    encoding: 'utf8',
+    env: { ...env },
+    ...(script ? { windowsVerbatimArguments: true } : {}),
+  };
+  if (!spawn || spawn === execFile) {
+    return runDetachedProbe(command, commandArgs, options, env, platform);
+  }
+  return new Promise((resolve) => {
+    let child: ChildProcess | undefined;
+    try {
+      child = spawn(command, commandArgs, options, (error, stdout) => {
+        if (error && (error.killed || error.signal === 'SIGKILL')) {
+          killProbeProcessTree(child?.pid, child, env, platform);
+        }
+        resolve({ ok: !error, stdout: typeof stdout === 'string' ? stdout : '' });
+      });
+    } catch {
+      resolve({ ok: false, stdout: '' });
+    }
+  });
+}
+
+function versionFrom(stdout: string): string | null {
+  const line = (stdout.split(/\r?\n/, 1)[0] ?? '').replace(/[^\x20-\x7E]/g, '').trim().slice(0, 160);
+  return line.length > 0 ? line : null;
+}
+
+async function probeBinary(
+  binary: string,
+  env: Readonly<NodeJS.ProcessEnv>,
+  spawn: typeof execFile | undefined,
+  platform: NodeJS.Platform,
+): Promise<{ version: string | null; acp: boolean }> {
+  const version = await invokeProbe(binary, ['--version'], env, spawn, platform);
+  const parsed = version.ok ? versionFrom(version.stdout) : null;
+  if (!parsed) return { version: null, acp: false };
+  const acp = await invokeProbe(binary, ['acp', '--help'], env, spawn, platform);
+  return { version: parsed, acp: acp.ok };
+}
+
+async function observeHarness(
+  name: AcpHarnessName,
+  env: Readonly<NodeJS.ProcessEnv>,
+  fs: DoctorFs,
+  spawn: typeof execFile | undefined,
+  platform: NodeJS.Platform,
+): Promise<AcpHarnessObservation> {
+  try {
+    const binary = resolveAcpHarness(name, { env, fs, platform });
+    if (!binary) return { name, found: false, acp: false };
+    const probed = await probeBinary(binary, env, spawn, platform);
+    return {
+      name,
+      found: true,
+      path: binary,
+      acp: probed.acp,
+      ...(probed.version ? { version: probed.version } : {}),
+    };
+  } catch {
+    return { name, found: false, acp: false, probeError: true };
+  }
+}
+
+export function probeAcpHarnesses(options: {
+  env?: Readonly<NodeJS.ProcessEnv>;
+  fs?: DoctorFs;
+  spawn?: typeof execFile;
+  platform?: NodeJS.Platform;
+} = {}): Promise<AcpHarnessObservation[]> {
+  const env = options.env ?? process.env;
+  const fs = options.fs ?? defaultFs;
+  const platform = options.platform ?? process.platform;
+  return Promise.all(ACP_HARNESS_NAMES.map((name) => observeHarness(name, env, fs, options.spawn, platform)));
+}
+
+function sanitizeVersion(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const line = value.split(/\r?\n/, 1)[0] ?? '';
+  const cleaned = line.replace(/[^\x20-\x7E]/g, '').trim().slice(0, 160);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function sanitizePath(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const cleaned = value.replace(/[\0\r\n]/g, '').trim().slice(0, 4096);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function harnessReport(name: AcpHarnessName, item: AcpHarnessObservation | undefined): Check {
+  if (!item || item.probeError) {
+    return item?.probeError
+      ? {
+        id: name, status: 'warn', code: 'probe_failed',
+        hint: 'Harness probe failed before a result was recorded. Authentication is not checked.',
+      }
+      : { id: name, status: 'info', code: 'not_found', hint: 'Not on PATH or in known install directories.' };
+  }
+  const executable = item.found ? sanitizePath(item.path) : undefined;
+  if (!executable) return { id: name, status: 'info', code: 'not_found', hint: 'Not on PATH or in known install directories.' };
+  const version = sanitizeVersion(item.version);
+  if (!version) {
+    return {
+      id: name, status: 'warn', code: 'version_probe_failed', path: executable,
+      hint: `Found at ${executable}, but --version did not succeed. Authentication is not checked.`,
+    };
+  }
+  if (!item.acp) {
+    return {
+      id: name, status: 'warn', code: 'acp_probe_failed', version, path: executable,
+      hint: `Found ${version} at ${executable}, but acp --help did not succeed. Authentication is not checked.`,
+    };
+  }
+  return {
+    id: name, status: 'pass', code: 'acp_capable', version, path: executable,
+    hint: `ACP-capable ${version} at ${executable}. Version and acp --help only; authentication is not checked.`,
+  };
+}
+
+function harnessChecks(observations: readonly AcpHarnessObservation[]): Check[] {
+  const byName = new Map(observations.map((item) => [item.name, item]));
+  const reported = ACP_HARNESS_NAMES.map((name) => harnessReport(name, byName.get(name)));
+  const present = reported.some((item) => PRESENT_HARNESS_CODES.has(item.code));
+  if (present) {
+    return reported.map((item) => item.code === 'not_found'
+      ? { ...item, status: 'info', hint: 'Not on PATH or in known install directories.' }
+      : item);
+  }
+  return reported.map((item) => item.code === 'probe_failed'
+    ? { ...item, status: 'fail' }
+    : {
+      ...item,
+      status: 'fail',
+      hint: 'Not on PATH or in known install directories. The ACP desk needs cursor-agent or agy.',
+    });
+}
+
 function defaults(): DoctorDependencies {
   const require = createRequire(import.meta.url);
   return {
@@ -134,6 +635,7 @@ function defaults(): DoctorDependencies {
     findPostgres: () => pgBinDir(),
     probePort: () => probeAcceptancePort(),
     probeClaude: () => probeClaude(),
+    probeAcpHarnesses: () => probeAcpHarnesses(),
   };
 }
 
@@ -176,8 +678,12 @@ export async function runDoctor(deps: DoctorDependencies = defaults()): Promise<
   add('acceptance-port', 'info', port, 'TCP only at 127.0.0.1:55433; does not establish PostgreSQL identity, ownership, or readiness.');
   let claude: ClaudeResult;
   try { claude = await deps.probeClaude(); } catch { claude = 'unavailable'; }
-  add('claude', claude === 'available' ? 'pass' : 'warn', claude,
-    'Optional for local setup; full orientation acceptance needs Claude CLI. Native executable required on Windows. Version probe only; authentication is not checked.');
+  add('claude', 'info', claude, 'Optional; legacy PTY target, the ACP desk uses cursor-agent or agy.');
+  let observations: readonly AcpHarnessObservation[];
+  try { observations = await deps.probeAcpHarnesses(); } catch {
+    observations = ACP_HARNESS_NAMES.map((name) => ({ name, found: false, acp: false, probeError: true }));
+  }
+  for (const item of harnessChecks(observations)) checks.push(item);
   return { scope: 'local_setup_only', checks, exitCode: checks.some((item) => item.status === 'fail') ? 1 : 0 };
 }
 

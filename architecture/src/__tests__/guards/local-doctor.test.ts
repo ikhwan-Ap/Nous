@@ -12,6 +12,10 @@ const healthy: DoctorDependencies = {
   nodeVersion: '22.12.0', env: {}, envFileExists: () => false,
   resolveDependency: () => '/synthetic/package', findPostgres: () => '/synthetic/pg',
   probePort: async () => 'unreachable', probeClaude: async () => 'available',
+  probeAcpHarnesses: async () => [
+    { name: 'cursor-agent', found: true, path: '/synthetic/cursor-agent', version: '0.0.0-test', acp: true },
+    { name: 'agy', found: true, path: '/synthetic/agy', version: '0.0.0-test', acp: true },
+  ],
 };
 const check = async (id: string, overrides: Partial<DoctorDependencies> = {}) =>
   (await runDoctor({ ...healthy, ...overrides })).checks.find((item) => item.id === id)!;
@@ -50,11 +54,14 @@ test('TCP status is informational and does not claim database readiness', async 
     assert.equal(result.checks.find((item) => item.id === 'acceptance-port')?.status, 'info');
   }
 });
-test('probe exceptions are redacted, optional Claude failure warns', async () => {
+test('probe exceptions are redacted and Claude stays informational', async () => {
   const result = await runDoctor({ ...healthy, probePort: async () => { throw Error('secret'); }, probeClaude: async () => { throw Error('secret'); } });
   assert.equal(result.exitCode, 0);
   assert.doesNotMatch(JSON.stringify(result), /secret/);
-  assert.equal(result.checks.find((item) => item.id === 'claude')?.status, 'warn');
+  const claude = result.checks.find((item) => item.id === 'claude');
+  assert.equal(claude?.status, 'info');
+  assert.equal(claude?.code, 'unavailable');
+  assert.equal(claude?.hint, 'Optional; legacy PTY target, the ACP desk uses cursor-agent or agy.');
 });
 test('env presence only invokes presence seam; environment remains unchanged', async () => {
   const env = Object.freeze({ NOUS_DATABASE_URL: 'synthetic-secret' });
@@ -97,7 +104,7 @@ test('Claude executable probe has no shell, bounded output/timeout, and redacts 
       assert.equal(command, CLAUDE_BINARY_NAME);
       assert.deepEqual(args, ['--version']);
       assert.equal(options.shell, false);
-      assert.equal(options.timeout, 1500);
+      assert.equal(options.timeout, 2000);
       assert.equal(options.killSignal, 'SIGKILL');
       assert.equal(options.maxBuffer, 4096);
       callback(failure ? Error('secret timeout or executable failure') : null, 'secret stdout', 'secret stderr');
@@ -118,7 +125,7 @@ test('the Claude probe falls back to the npm package native executable, never a 
     attempted.push(command);
     assert.deepEqual(args, ['--version']);
     assert.equal(options.shell, false, 'no shell on any attempt');
-    assert.equal(options.timeout, 1500);
+    assert.equal(options.timeout, 2000);
     assert.equal(options.maxBuffer, 4096);
     // PATH lookup fails (only shims are there); the package executable works.
     callback(command === nativePath ? null : Error('secret ENOENT'), 'secret out', 'secret err');
