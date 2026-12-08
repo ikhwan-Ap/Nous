@@ -288,6 +288,7 @@ fn continuity_handoff_block_is_metadata_only_and_strictly_capped_at_2_kib() {
         touched_paths,
         edited_paths_count: 40,
         recent_tools,
+        ..Default::default()
     };
     let block = build_continuity_handoff_block(&meta);
     assert!(block.starts_with(CONTINUITY_HANDOFF_HEADER));
@@ -435,6 +436,7 @@ fn continuity_handoff_block_is_metadata_only_and_strictly_capped_at_2_kib() {
                 target: Some("src/safe.rs".into()),
             },
         ],
+        ..Default::default()
     };
     let sanitized_block = build_continuity_handoff_block(&poisoned);
     assert_eq!(sanitized_block.matches(CONTINUITY_HANDOFF_HEADER).count(), 1);

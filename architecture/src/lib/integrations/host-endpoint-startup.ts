@@ -58,6 +58,10 @@ const DESKTOP_READ_PATHS = new Set([
   '/api/project',
   '/api/session',
   '/api/lifecycle/recent-work',
+  // Direct read of ratified/superseded decision events from nous_events so
+  // cross-harness handoff capsules carry current authority and stale markers
+  // even when the background invalidation worker is not running.
+  '/api/lifecycle/decisions',
   // The canonical acceptance projection, so the packaged desktop can read what
   // the lifecycle model records as accepted rather than falling back to smoke
   // diagnostics. Same guard shape as recent-work: GET, validated slug, known

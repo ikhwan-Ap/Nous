@@ -4,6 +4,13 @@
 //! Resumable thread listing, cold-restart `session/load` resume, and bounded
 //! cross-harness continuation (`acp_continue_thread`).
 
+use super::handoff_capsule::{
+    build_handoff_capsule, derive_task_title_and_brief, extract_turns_from_messages,
+    parse_lifecycle_decisions_json,
+};
+pub use super::handoff_capsule::{
+    CONTINUITY_HANDOFF_FOOTER, CONTINUITY_HANDOFF_HEADER, MAX_CONTINUITY_HANDOFF_BYTES,
+};
 use super::harnesses::driver_named;
 use super::protocol::{clip, is_forbidden_control_or_format_char, normalize_workspace_path};
 use super::provider_env::is_third_party_agy_model_id;
@@ -20,13 +27,25 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const CONTINUITY_HANDOFF_HEADER: &str = "[Nous Continuity Handoff v1]";
-pub const CONTINUITY_HANDOFF_FOOTER: &str = "[/Nous Continuity Handoff]";
-/// Hard UTF-8 byte ceiling (`2 KiB`) for the metadata-only cross-harness continuity handoff block.
-pub const MAX_CONTINUITY_HANDOFF_BYTES: usize = 2 * 1024;
-
 pub fn is_continuity_handoff_echo(text: &str) -> bool {
     text.trim_start().starts_with(CONTINUITY_HANDOFF_HEADER)
+}
+
+/// Fold Unicode bracket and slash confusables to ASCII `[`, `]`, `/` so
+/// hostile homoglyph delimiters (e.g. `［/Nous Continuity Handoff］`,
+/// `[⁄Nous Continuity Handoff]`, `⟦/Nous Continuity Handoff⟧`,
+/// `【/Nous Continuity Handoff】`) are detected and neutralized alongside ASCII.
+pub(in crate::acp) fn fold_delimiter_confusable(ch: char) -> char {
+    match ch {
+        '\u{FF3B}' | '\u{27E6}' | '\u{3010}' | '\u{3014}' | '\u{3016}' | '\u{2772}'
+        | '\u{2985}' | '\u{298B}' | '\u{298D}' | '\u{298F}' | '\u{2997}' | '\u{FE5D}'
+        | '\u{FF62}' | '\u{300C}' | '\u{300E}' => '[',
+        '\u{FF3D}' | '\u{27E7}' | '\u{3011}' | '\u{3015}' | '\u{3017}' | '\u{2773}'
+        | '\u{2986}' | '\u{298C}' | '\u{298E}' | '\u{2990}' | '\u{2998}' | '\u{FE5E}'
+        | '\u{FF63}' | '\u{300D}' | '\u{300F}' => ']',
+        '\u{2044}' | '\u{2215}' | '\u{2571}' | '\u{29F8}' | '\u{FF0F}' | '\u{2AFD}' => '/',
+        other => other,
+    }
 }
 
 /// Returns true when `text` contains any reserved host-injected context marker
@@ -36,9 +55,10 @@ pub fn is_continuity_handoff_echo(text: &str) -> bool {
 /// Normalizes before matching: collapses Unicode whitespace (including `\t`,
 /// `\r`, `\n`, `\u{00A0}`, `\u{2028}`, `\u{2029}`) to single ASCII spaces,
 /// strips non-whitespace control/`Cf` format/zero-width/bidi characters, folds
-/// case with full Unicode `.to_lowercase()` (so e.g. `U+212A` folds to `k`),
-/// strips `\` escapes preceding `[`, `/`, or `]`, and removes spaces
-/// immediately following `[` or `/`.
+/// Unicode bracket/slash confusables to ASCII `[`/`]`/`/`, folds case with
+/// full Unicode `.to_lowercase()` (so e.g. `U+212A` folds to `k`), strips `\`
+/// escapes preceding `[`, `/`, or `]`, and removes spaces immediately
+/// following `[` or `/` or immediately preceding `]`.
 pub fn contains_reserved_host_context_delimiter(text: &str) -> bool {
     let mut folded = String::with_capacity(text.len());
     let mut prev_space = false;
@@ -53,6 +73,7 @@ pub fn contains_reserved_host_context_delimiter(text: &str) -> bool {
         if is_forbidden_control_or_format_char(ch) {
             continue;
         }
+        let ch = fold_delimiter_confusable(ch);
         for lower in ch.to_lowercase() {
             if lower.is_whitespace() {
                 if !prev_space {
@@ -85,6 +106,9 @@ pub fn contains_reserved_host_context_delimiter(text: &str) -> bool {
             i += 1;
             continue;
         }
+        if ch == ']' && normalized.ends_with(' ') {
+            normalized.pop();
+        }
         normalized.push(ch);
         i += 1;
     }
@@ -97,11 +121,6 @@ pub fn contains_reserved_host_context_delimiter(text: &str) -> bool {
     ]
     .iter()
     .any(|marker| normalized.contains(marker))
-}
-
-fn is_sha_hex(value: &str) -> bool {
-    let trimmed = value.trim();
-    (7..=40).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn is_sha40(value: &str) -> bool {
@@ -209,153 +228,11 @@ pub(in crate::acp) fn continuity_record_label(prior_execution_id: &str) -> Strin
     format!("{prefix}{}", clip(clean, max_id_len))
 }
 
-/// Build the metadata-only `[Nous Continuity Handoff v1]` block strictly capped at
-/// `MAX_CONTINUITY_HANDOFF_BYTES` (`2_048` UTF-8 bytes). Carries zero raw prompts,
-/// assistant text, diffs, or secrets.
+/// Build the bounded `[Nous Continuity Handoff v1]` capsule strictly capped at
+/// `MAX_CONTINUITY_HANDOFF_BYTES` (`12_288` UTF-8 bytes).
+#[cfg(test)]
 pub(in crate::acp) fn build_continuity_handoff_block(meta: &ContinuityHandoffMetadata) -> String {
-    let prior_execution_id = sanitize_handoff_token(&meta.prior_execution_id, 128)
-        .unwrap_or_else(|| "unknown".to_string());
-    let from_harness = sanitize_handoff_token(&meta.from_harness, 32)
-        .unwrap_or_else(|| "unknown".to_string());
-    let to_harness = sanitize_handoff_token(&meta.to_harness, 32)
-        .unwrap_or_else(|| "unknown".to_string());
-    let base_sha = meta
-        .base_sha
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| is_sha_hex(s))
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_else(|| "none".to_string());
-    let head_sha = meta
-        .head_sha
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| is_sha_hex(s))
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_else(|| "none".to_string());
-
-    let safe_paths: Vec<(&str, &str)> = meta
-        .touched_paths
-        .iter()
-        .filter(|(path, status)| {
-            !path.is_empty()
-                && !status.is_empty()
-                && !path.chars().any(is_forbidden_control_or_format_char)
-                && !status
-                    .chars()
-                    .any(|c| is_forbidden_control_or_format_char(c) || c.is_whitespace())
-                && !contains_reserved_host_context_delimiter(path)
-                && !contains_reserved_host_context_delimiter(status)
-        })
-        .map(|(path, status)| (path.as_str(), status.as_str()))
-        .collect();
-    let safe_tools: Vec<(&str, &str, &str, Option<&str>)> = meta
-        .recent_tools
-        .iter()
-        .filter(|fact| {
-            let valid_token = |s: &str| {
-                !s.is_empty()
-                    && !s
-                        .chars()
-                        .any(|c| is_forbidden_control_or_format_char(c) || c.is_whitespace())
-                    && !contains_reserved_host_context_delimiter(s)
-            };
-            valid_token(&fact.category) && valid_token(&fact.name) && valid_token(&fact.outcome)
-        })
-        .map(|fact| {
-            let target = fact.target.as_deref().filter(|t| {
-                !t.is_empty()
-                    && !t.chars().any(is_forbidden_control_or_format_char)
-                    && !contains_reserved_host_context_delimiter(t)
-            });
-            (
-                fact.category.as_str(),
-                fact.name.as_str(),
-                fact.outcome.as_str(),
-                target,
-            )
-        })
-        .collect();
-
-    let head = format!(
-        "{CONTINUITY_HANDOFF_HEADER}\npriorExecutionId={prior_execution_id}\nfromHarness={from_harness}\ntoHarness={to_harness}\nbaseSha={base_sha}\nheadSha={head_sha}"
-    );
-    let paths_header = format!("\ntouchedPaths={}", safe_paths.len());
-    let tools_header = format!("\nrecentTools={}", safe_tools.len());
-    let footer = format!("\n{CONTINUITY_HANDOFF_FOOTER}");
-
-    let fixed_len = head.len() + paths_header.len() + tools_header.len() + footer.len();
-    if fixed_len > MAX_CONTINUITY_HANDOFF_BYTES {
-        let minimal = format!("{head}{footer}");
-        return minimal;
-    }
-
-    let remaining = MAX_CONTINUITY_HANDOFF_BYTES - fixed_len;
-    let tools_reserve = if safe_tools.is_empty() {
-        0
-    } else {
-        remaining.min(512)
-    };
-    let paths_budget = remaining.saturating_sub(tools_reserve);
-
-    let mut paths_body = String::new();
-    let total_paths = safe_paths.len();
-    let mut omitted_paths = 0usize;
-    for (idx, (path, status)) in safe_paths.iter().enumerate() {
-        let line = format!("\n- {path} ({status})");
-        let after = total_paths.saturating_sub(idx + 1);
-        let suffix_reserve = if after > 0 {
-            format!("\n... (+{after} paths omitted)").len()
-        } else {
-            0
-        };
-        if paths_body.len() + line.len() + suffix_reserve > paths_budget {
-            omitted_paths = total_paths - idx;
-            break;
-        }
-        paths_body.push_str(&line);
-    }
-    if omitted_paths > 0 {
-        let note = format!("\n... (+{omitted_paths} paths omitted)");
-        if paths_body.len() + note.len() <= paths_budget {
-            paths_body.push_str(&note);
-        }
-    }
-
-    let tools_budget = remaining.saturating_sub(paths_body.len());
-    let mut tools_body = String::new();
-    let total_tools = safe_tools.len();
-    let mut omitted_tools = 0usize;
-    for (idx, (category, name, outcome, target)) in safe_tools.iter().enumerate() {
-        let line = match target {
-            Some(target) => format!("\n- {category}/{name} outcome={outcome} target={target}"),
-            None => format!("\n- {category}/{name} outcome={outcome}"),
-        };
-        let after = total_tools.saturating_sub(idx + 1);
-        let suffix_reserve = if after > 0 {
-            format!("\n... (+{after} tools omitted)").len()
-        } else {
-            0
-        };
-        if tools_body.len() + line.len() + suffix_reserve > tools_budget {
-            omitted_tools = total_tools - idx;
-            break;
-        }
-        tools_body.push_str(&line);
-    }
-    if omitted_tools > 0 {
-        let note = format!("\n... (+{omitted_tools} tools omitted)");
-        if tools_body.len() + note.len() <= tools_budget {
-            tools_body.push_str(&note);
-        }
-    }
-
-    let out = format!("{head}{paths_header}{paths_body}{tools_header}{tools_body}{footer}");
-    if out.len() <= MAX_CONTINUITY_HANDOFF_BYTES {
-        out
-    } else {
-        format!("{head}{footer}")
-    }
+    build_handoff_capsule(meta).block
 }
 
 /// Only an explicit replay-idle marker closes the window early. A historical
@@ -721,6 +598,11 @@ impl AcpRuntime {
                         target: sanitize_handoff_tool_target(&tool.target, cwd),
                     })
                     .collect();
+                let task_id = rt.thread_task_ids.get(prior_execution_id).cloned();
+                let (task_title, task_description) =
+                    derive_task_title_and_brief(&prior.title, &prior.messages);
+                let turns = extract_turns_from_messages(&prior.messages);
+                let plan_items = prior.plan.clone();
                 return Ok(Some(ContinuityHandoffMetadata {
                     prior_execution_id: prior_execution_id.to_string(),
                     from_harness: prior.harness.clone(),
@@ -730,6 +612,12 @@ impl AcpRuntime {
                     touched_paths,
                     edited_paths_count,
                     recent_tools,
+                    task_id,
+                    task_title,
+                    task_description,
+                    turns,
+                    plan_items,
+                    decisions: None,
                 }));
             }
         }
@@ -744,6 +632,7 @@ impl AcpRuntime {
         if driver_named(&indexed.harness).is_err() {
             return Ok(None);
         }
+        let (task_title, task_description) = derive_task_title_and_brief(&indexed.title, &[]);
         Ok(Some(ContinuityHandoffMetadata {
             prior_execution_id: prior_execution_id.to_string(),
             from_harness: indexed.harness,
@@ -753,6 +642,12 @@ impl AcpRuntime {
             touched_paths: Vec::new(),
             edited_paths_count: 0,
             recent_tools: Vec::new(),
+            task_id: None,
+            task_title,
+            task_description,
+            turns: Vec::new(),
+            plan_items: Vec::new(),
+            decisions: None,
         }))
     }
 
@@ -760,10 +655,14 @@ impl AcpRuntime {
     ///
     /// Because ACP `sessionId`s are harness-private, this opens a fresh admitted
     /// execution on `target_harness` linked to `prior_execution_id`, queues a
-    /// metadata-only `[Nous Continuity Handoff v1]` block (`<= 2 KiB`) for the
-    /// first prompt alongside K5 start-context, and records `host:session:started`
-    /// plus continuity lineage into `nous_events`. Zero raw prompts or transcripts
-    /// are ever fetched from Postgres.
+    /// bounded `[Nous Continuity Handoff v1]` capsule (`<= 12 KiB`,
+    /// `MAX_CONTINUITY_HANDOFF_BYTES`) carrying task context, prior-turn excerpts
+    /// (user prompts + final assistant replies), active/STALE decisions, open
+    /// items, touched paths, and recent tools for the first prompt alongside K5
+    /// start-context, and records `host:session:started` plus continuity lineage
+    /// into `nous_events`. Semantic prior-turn/task/open-item prose stays
+    /// Channel-1 RAM-only; `nous_events` and `acp-thread-index.json` remain
+    /// metadata-only (zero raw prompts or transcripts persisted).
     pub fn continue_thread(
         self: &Arc<Self>,
         prior_execution_id: &str,
@@ -786,7 +685,7 @@ impl AcpRuntime {
             Some(_) => return AcpReply::failure("invalid_input"),
             None => None,
         };
-        let (any_busy, cwd) = {
+        let (any_busy, cwd, k5_timeout) = {
             let Ok(rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
             };
@@ -795,13 +694,14 @@ impl AcpRuntime {
                     .iter()
                     .any(|t| t.status == "running" || t.loading_session),
                 rt.meta.cwd.clone(),
+                rt.k5_context_timeout,
             )
         };
         if any_busy {
             return AcpReply::failure("busy");
         }
 
-        let handoff_meta = match self.collect_continuity_metadata(prior_id, target, &cwd) {
+        let mut handoff_meta = match self.collect_continuity_metadata(prior_id, target, &cwd) {
             Ok(Some(meta)) => meta,
             Ok(None) => return AcpReply::failure("unknown_thread"),
             Err(reason) => return AcpReply::failure(reason),
@@ -873,14 +773,24 @@ impl AcpRuntime {
         if !usable_id(&execution_id) || execution_id == prior_id {
             return AcpReply::failure("authority_unavailable");
         }
-        if let Some(admitted_project_id) = parsed
+        let admitted_task_id = parsed
+            .get("taskId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| usable_id(id))
+            .map(str::to_string);
+        if handoff_meta.task_id.is_none() {
+            handoff_meta.task_id = admitted_task_id.clone();
+        }
+        let admitted_project_id: Option<String> = parsed
             .get("projectId")
             .or_else(|| parsed.pointer("/identity/projectId"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|id| is_valid_project_id(id))
-        {
-            self.bind_project_id(Some(admitted_project_id.to_string()));
+            .map(str::to_string);
+        if let Some(ref project_id) = admitted_project_id {
+            self.bind_project_id(Some(project_id.clone()));
         }
 
         let (cwd, model, harness) = {
@@ -952,7 +862,26 @@ impl AcpRuntime {
                 .retain(|choice| !is_third_party_agy_model_id(&choice.id));
         }
 
-        let handoff_block = build_continuity_handoff_block(&handoff_meta);
+        let bound_project_id = self.bound_project_id();
+        handoff_meta.decisions = self
+            .admission_authority()
+            .read_lifecycle_decisions_with_timeout(&session_token, k5_timeout)
+            .ok()
+            .and_then(|val| {
+                if admitted_project_id.is_none() {
+                    if let Some(ref bound) = bound_project_id {
+                        let pid = val.get("projectId").and_then(Value::as_str);
+                        let pslug = val.get("projectSlug").and_then(Value::as_str);
+                        if pid != Some(bound.as_str()) && pslug != Some(bound.as_str()) {
+                            return None;
+                        }
+                    }
+                }
+                parse_lifecycle_decisions_json(&val, admitted_project_id.as_deref())
+            });
+
+        let built_capsule = build_handoff_capsule(&handoff_meta);
+        let handoff_summary = built_capsule.summary;
         let uses_modes = created.get("modes").and_then(Value::as_object).is_some();
         let initial_config_options = outcome.config_options.clone();
         let active_source = {
@@ -969,7 +898,7 @@ impl AcpRuntime {
             rt.threads.push(Thread {
                 execution_id: execution_id.clone(),
                 prior_execution_id: Some(prior_id.to_string()),
-                pending_continuity_handoff: Some(handoff_block),
+                pending_continuity_handoff: Some(built_capsule.block),
                 acp_session_id,
                 harness: harness.clone(),
                 title: "New thread".into(),
@@ -1003,6 +932,11 @@ impl AcpRuntime {
             let source = rt.active_source;
             rt.thread_active_sources
                 .insert(execution_id.clone(), source);
+            rt.thread_handoff_summaries
+                .insert(execution_id.clone(), handoff_summary.clone());
+            if let Some(tid) = admitted_task_id {
+                rt.thread_task_ids.insert(execution_id.clone(), tid);
+            }
             source
         };
         {
@@ -1052,6 +986,7 @@ impl AcpRuntime {
             "toHarness": harness,
             "activeSource": active_source.as_str(),
             "status": "waiting",
+            "handoff": handoff_summary,
         }));
         self.emit(json!({
             "executionId": execution_id,

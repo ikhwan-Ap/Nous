@@ -125,6 +125,11 @@ mod tests {
             "/api/lifecycle/workspace-projections",
             "/api/lifecycle/workspace-projection/",
             "/api/lifecycle/workspace",
+            // Decisions are read directly by the Rust host for handoff capsules,
+            // not exposed to the renderer webview proxy until a UI surface uses it.
+            "/api/lifecycle/decisions",
+            "/api/lifecycle/decisions/",
+            "/api/lifecycle/decision",
         ] {
             assert!(!is_desktop_read_path(path), "{path}");
         }

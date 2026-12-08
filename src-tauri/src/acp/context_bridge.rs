@@ -10,6 +10,7 @@
 //! fails closed (`k5_attached = false`, no block prepended) without stalling
 //! the operator's turn or mutating `thread.messages`.
 
+use super::handoff_capsule::HandoffContextSummaryDto;
 use crate::bridge::START_CONTEXT_DEADLINE;
 use crate::endpoint::LocalAdmissionAuthority;
 use serde::Serialize;
@@ -32,6 +33,8 @@ pub struct ContextStatusDto {
     pub k5_attached: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capsule_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<HandoffContextSummaryDto>,
 }
 
 impl ContextStatusDto {
@@ -40,7 +43,13 @@ impl ContextStatusDto {
             execution_id: execution_id.into(),
             k5_attached: false,
             capsule_id: None,
+            handoff: None,
         }
+    }
+
+    pub fn with_handoff(mut self, handoff: Option<HandoffContextSummaryDto>) -> Self {
+        self.handoff = handoff;
+        self
     }
 
     pub fn emit_payload(&self) -> Value {
@@ -49,8 +58,13 @@ impl ContextStatusDto {
             "kind": "context_status",
             "k5Attached": self.k5_attached,
         });
-        if let (Some(capsule_id), Some(map)) = (&self.capsule_id, obj.as_object_mut()) {
-            map.insert("capsuleId".into(), json!(capsule_id));
+        if let Some(map) = obj.as_object_mut() {
+            if let Some(capsule_id) = &self.capsule_id {
+                map.insert("capsuleId".into(), json!(capsule_id));
+            }
+            if let Some(handoff) = &self.handoff {
+                map.insert("handoff".into(), json!(handoff));
+            }
         }
         obj
     }
@@ -81,6 +95,7 @@ impl K5PromptAttachment {
             } else {
                 None
             },
+            handoff: None,
         }
     }
 }

@@ -1,13 +1,16 @@
 /**
- * Read-only lifecycle routes (overview & recent-work).
+ * Read-only lifecycle routes (overview, workspace-projection, recent-work, decisions).
  * GET /api/lifecycle/overview?projectSlug=<slug>
  * GET /api/lifecycle/recent-work?projectSlug=<slug>&limit=<limit>
+ * GET /api/lifecycle/decisions?projectSlug=<slug>
  * Bounded output, stable unavailable reasons, no raw payloads.
  */
 import type { IncomingMessage, ServerResponse } from 'http';
 import { corsHeaders } from '../lib/http/cors.js';
+import type { LifecycleDecisionsResult } from '../lib/lifecycle/decision-ledger-read.js';
 import type { LifecycleOverviewResult } from '../lib/lifecycle/overview.js';
 import type { RecentWorkResult } from '../lib/lifecycle/recent-work.js';
+import type { ResolvedSessionProject } from '../lib/server/session-project-binding.js';
 import {
   readLifecycleWorkspaceProjection,
   type LifecycleWorkspaceProjectionResult,
@@ -18,10 +21,13 @@ const SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/;
 export interface LifecycleRouteContext {
   allowedOrigins: string[];
   activeProjectSlug: string;
+  requestSession?: ResolvedSessionProject;
+  nativeAuthorized?: boolean;
   isKnownProject: (slug: string) => boolean;
   readOverview: (input: { projectSlug: string }) => Promise<LifecycleOverviewResult>;
   readRecentWork?: (input: { projectSlug: string; limit?: number }) => Promise<RecentWorkResult>;
   readWorkspaceProjection?: (input: { projectSlug: string }) => Promise<LifecycleWorkspaceProjectionResult>;
+  readDecisions?: (input: { projectSlug: string }) => Promise<LifecycleDecisionsResult>;
 }
 
 function json(req: IncomingMessage, res: ServerResponse, ctx: LifecycleRouteContext, status: number, payload: unknown) {
@@ -107,6 +113,54 @@ export async function routeLifecycle(req: IncomingMessage, res: ServerResponse, 
       json(req, res, ctx, 200, await ctx.readRecentWork({ projectSlug: slug, limit }));
     } catch {
       json(req, res, ctx, 503, { state: 'unavailable', reason: 'recent_work_read_failed', entries: [] });
+    }
+    return true;
+  }
+
+  if (path === '/api/lifecycle/decisions' || path.startsWith('/api/lifecycle/decisions?')) {
+    // Session-scope fail-closed parity with `/api/host-control/start-context`:
+    // if the caller supplied a stale/unbound `X-Nous-Session` token (which fell
+    // back to `server_default`) or used native endpoint auth without a bound
+    // session, refuse instead of leaking the default project's decisions.
+    const staleOrUnboundToken =
+      ctx.requestSession !== undefined
+      && ctx.requestSession.sessionToken !== null
+      && ctx.requestSession.boundSessionToken === null;
+    const nativeWithoutBoundSession =
+      ctx.nativeAuthorized === true
+      && (ctx.requestSession?.boundSessionToken ?? null) === null;
+    if (staleOrUnboundToken || nativeWithoutBoundSession) {
+      json(req, res, ctx, 403, {
+        state: 'unavailable',
+        reason: 'unbound_session',
+        active: [],
+        superseded: [],
+      });
+      return true;
+    }
+
+    const url = new URL(path, 'http://localhost');
+    const slug = (url.searchParams.get('projectSlug') || ctx.activeProjectSlug || '').trim();
+    if (!SLUG_RE.test(slug)) {
+      json(req, res, ctx, 400, { state: 'unavailable', reason: 'invalid_project_slug', active: [], superseded: [] });
+      return true;
+    }
+    if (!ctx.isKnownProject(slug)) {
+      json(req, res, ctx, 200, { state: 'unavailable', reason: 'unknown_project', active: [], superseded: [] });
+      return true;
+    }
+    if (slug !== ctx.activeProjectSlug) {
+      json(req, res, ctx, 403, { state: 'unavailable', reason: 'active_project_mismatch', active: [], superseded: [] });
+      return true;
+    }
+    if (!ctx.readDecisions) {
+      json(req, res, ctx, 503, { state: 'unavailable', reason: 'decisions_unconfigured', active: [], superseded: [] });
+      return true;
+    }
+    try {
+      json(req, res, ctx, 200, await ctx.readDecisions({ projectSlug: ctx.activeProjectSlug }));
+    } catch {
+      json(req, res, ctx, 503, { state: 'unavailable', reason: 'decisions_read_failed', active: [], superseded: [] });
     }
     return true;
   }

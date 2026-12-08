@@ -32,6 +32,7 @@ import { createPostgresCompiledContextCache } from './lib/context/compiled-conte
 import { resolveRegisteredLifecycleProjectId } from './lib/lifecycle/project-identity.js';
 import { requestGraphifyRebuild, resolveRegisteredProjectIdOrThrow } from './lib/lifecycle/graphify-rebuild-request.js';
 import { readLifecycleOverview } from './lib/lifecycle/overview.js';
+import { readLifecycleDecisions } from './lib/lifecycle/decision-ledger-read.js';
 import { readRecentWork } from './lib/lifecycle/recent-work.js';
 import { appendNousEvent, ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger, withNousEventClient } from './lib/events/index.js';
 import { ensureBrowserSelectionsTable, cleanupOldSelections } from './lib/browser/index.js';
@@ -198,6 +199,7 @@ const server = createServer((req, res) => {
       res.end();
       return;
     }
+    let nativeAuthorized = false;
     if (requiresProtection(req.method, req.url)) {
       // The desktop holds the native handoff credential and nothing else: its
       // packaged origin has no Vite proxy, so it never sees NOUS_V2_API_TOKEN.
@@ -205,7 +207,7 @@ const server = createServer((req, res) => {
       // request does not, so an absent Origin is what distinguishes the trusted
       // local host from the webview it owns. The allow-list and method live in
       // the endpoint module, not here.
-      const nativeAuthorized = req.headers.origin === undefined
+      nativeAuthorized = req.headers.origin === undefined
         && nativeEndpoint.authorized(req.url, req.headers.authorization, req.method);
       const requestAuthorized = (isNativeAdmissionPath(req.url) || isNativeSessionPath(req.url)
         || isNativeSessionStartPath(req.url) || isNativeAcpActivityPath(req.url))
@@ -231,7 +233,7 @@ const server = createServer((req, res) => {
     // the requesting session, never to a value another session left behind.
     const requestSession = await requestSessionScope(req);
     const requestProject = requestSession.projectSlug;
-    const routeCtx: RouteDispatchContext = { requestSession, requestProject };
+    const routeCtx: RouteDispatchContext = { requestSession, requestProject, nativeAuthorized };
     for (const handle of routeHandlers) {
       if (await handle(req, res, routeCtx)) return;
     }
@@ -276,12 +278,15 @@ const routeHandlers: readonly RouteHandler[] = [
     allowedOrigins: ALLOWED_ORIGINS,
     activeProjectSlug: requestProject,
   }),
-  (req, res, { requestProject }) => routeLifecycle(req, res, {
+  (req, res, { requestSession, requestProject, nativeAuthorized }) => routeLifecycle(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     activeProjectSlug: requestProject,
+    requestSession,
+    nativeAuthorized,
     isKnownProject,
     readOverview: (input) => readLifecycleOverview(input, { databaseUrl: env.NOUS_DATABASE_URL }),
     readRecentWork: (input) => readRecentWork(input, { databaseUrl: env.NOUS_DATABASE_URL }),
+    readDecisions: (input) => readLifecycleDecisions(input, { databaseUrl: env.NOUS_DATABASE_URL }),
   }),
   (req, res, { requestSession, requestProject }) => routeHostControlDispatch(req, res, {
     env,

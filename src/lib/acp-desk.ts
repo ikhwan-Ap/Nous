@@ -21,6 +21,7 @@ import {
   type ActiveCredentialSource,
   type ContextStatusDto,
   type FallbackReplayPendingPayload,
+  type HandoffContextSummaryDto,
   type ResumableThreadRow,
 } from './settings-types';
 
@@ -201,6 +202,8 @@ export interface AgentThread {
   /** K5 task-capsule attachment state from `context_status` / `acp_context_status`. */
   k5Attached?: boolean;
   k5CapsuleId?: string | null;
+  /** Bounded summary of sections carried in a cross-harness handoff capsule. */
+  handoffContext?: HandoffContextSummaryDto | null;
   /** Bounded live Channel-2 observations observed for this execution. */
   recordedFacts?: readonly ThreadRecordedFact[];
   /** True when backed by a host-indexed `acp_list_resumable` row (H9). */
@@ -292,6 +295,26 @@ function upsertRecordedFact(
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function boundedCount(value: unknown): number {
+  const n = finiteNumber(value);
+  if (n === undefined || n < 0) return 0;
+  return Math.min(10_000, Math.trunc(n));
+}
+
+function parseHandoffContextSummary(value: unknown): HandoffContextSummaryDto | undefined {
+  if (!record(value)) return undefined;
+  const fromHarness = optionalId(value.fromHarness, 32) ?? '';
+  return {
+    fromHarness,
+    includesTask: value.includesTask === true,
+    turnCount: boundedCount(value.turnCount),
+    activeDecisionCount: boundedCount(value.activeDecisionCount),
+    supersededDecisionCount: boundedCount(value.supersededDecisionCount),
+    includesOpenItems: value.includesOpenItems === true,
+    touchedPathCount: boundedCount(value.touchedPathCount),
+  };
 }
 
 function optionalSha(value: unknown): string | undefined {
@@ -1093,16 +1116,19 @@ export function applyAcpUpdate(
   } else if (payload.kind === 'context_status') {
     const k5Attached = payload.k5Attached === true;
     const capsuleId = k5Attached ? (optionalId(payload.capsuleId) ?? null) : null;
+    const handoff = parseHandoffContextSummary(payload.handoff);
     next = {
       ...next,
       k5Attached,
       k5CapsuleId: capsuleId,
+      ...(handoff ? { handoffContext: handoff } : {}),
     };
   } else if (payload.kind === 'thread_continued') {
     const priorExecutionId = optionalId(payload.priorExecutionId) ?? next.priorExecutionId ?? null;
     const fromHarness = text(payload.fromHarness, 32);
     const toHarness = text(payload.toHarness, 32);
     const activeSource = parseActiveSource(payload.activeSource);
+    const handoff = parseHandoffContextSummary(payload.handoff);
     const nextRecordedFacts = upsertRecordedFact(next.recordedFacts, {
       id: `continued:${priorExecutionId ?? executionId}`,
       label: fromHarness && toHarness
@@ -1117,6 +1143,7 @@ export function applyAcpUpdate(
       ...(priorExecutionId ? { priorExecutionId } : {}),
       ...(toHarness ? { harness: toHarness } : {}),
       ...(activeSource ? { activeSource } : {}),
+      ...(handoff ? { handoffContext: handoff } : {}),
       recordedFacts: nextRecordedFacts,
     };
   } else if (payload.kind === 'fallback_replay_pending') {
@@ -1447,6 +1474,7 @@ export function replaceThreads(snapshots: unknown, previous: readonly AgentThrea
       ...(prior?.activeSource !== undefined ? { activeSource: prior.activeSource } : {}),
       ...(prior?.k5Attached !== undefined ? { k5Attached: prior.k5Attached } : {}),
       ...(prior?.k5CapsuleId !== undefined ? { k5CapsuleId: prior.k5CapsuleId } : {}),
+      ...(prior?.handoffContext !== undefined ? { handoffContext: prior.handoffContext } : {}),
       ...(prior?.recordedFacts !== undefined ? { recordedFacts: prior.recordedFacts } : {}),
       historical: false,
     }];
@@ -1461,9 +1489,15 @@ export function applyContextStatus(
   if (!dto || !dto.executionId) return [...threads];
   const k5Attached = dto.k5Attached === true;
   const capsuleId = k5Attached ? (optionalId(dto.capsuleId) ?? null) : null;
+  const handoff = parseHandoffContextSummary(dto.handoff);
   return threads.map((thread) =>
     thread.executionId === dto.executionId
-      ? { ...thread, k5Attached, k5CapsuleId: capsuleId }
+      ? {
+          ...thread,
+          k5Attached,
+          k5CapsuleId: capsuleId,
+          ...(handoff ? { handoffContext: handoff } : {}),
+        }
       : thread,
   );
 }

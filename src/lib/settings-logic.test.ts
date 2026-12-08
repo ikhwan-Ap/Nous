@@ -8,7 +8,11 @@ import test from 'node:test';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SettingsDrawer } from '../components/settings/SettingsDrawer';
-import { AgentRecordedPanel, TWO_CHANNEL_EXPLAINER } from '../components/workspace/AgentRecordedPanel';
+import {
+  AgentRecordedPanel,
+  TWO_CHANNEL_EXPLAINER,
+  describeContextCapsuleChip,
+} from '../components/workspace/AgentRecordedPanel';
 import { applyAcpUpdate, type AgentThread } from './acp-desk';
 import {
   DEFAULT_AUTO_FALLBACK_ENABLED,
@@ -758,7 +762,10 @@ test('AgentRecordedPanel renders K5 badge, activeSource only when present, links
     ),
   );
 
-  assert.match(html, /K5 Task Capsule Active · cap-abcdef123456/);
+  assert.match(html, /Task context attached/);
+  assert.match(html, /title="Task context capsule: cap-abcdef1234567890"/);
+  assert.doesNotMatch(html, /K5 Task Capsule Active/);
+  assert.doesNotMatch(html, /V1 Identity Only/);
   assert.match(html, /source: keychain/);
   assert.match(html, /1111111→2222222/);
   assert.match(html, /continued from prior99/);
@@ -771,7 +778,70 @@ test('AgentRecordedPanel renders K5 badge, activeSource only when present, links
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 
-  // Thread without activeSource or K5 renders V1 Identity Only and NEVER fabricates activeSource.
+  // Continued thread with host-emitted handoffContext renders plain summary and keeps capsule id in tooltip.
+  const continuedHtml = withReactGlobal(() =>
+    renderToStaticMarkup(
+      createElement(AgentRecordedPanel, {
+        thread: {
+          ...threadWithK5,
+          harness: 'agy',
+          handoffContext: {
+            fromHarness: 'cursor-agent',
+            includesTask: true,
+            turnCount: 3,
+            activeDecisionCount: 2,
+            supersededDecisionCount: 0,
+            includesOpenItems: false,
+            touchedPathCount: 0,
+          },
+        },
+        evidence: [],
+      }),
+    ),
+  );
+  assert.match(continuedHtml, /Context carried from Cursor \(task, 3 turns, 2 decisions\)/);
+  assert.match(continuedHtml, /title="Context carried from Cursor · Capsule: cap-abcdef1234567890"/);
+  assert.match(continuedHtml, /data-k5-status="carried"/);
+
+  // Stale/superseded decisions, open items, and files are reflected honestly in the chip wording.
+  const richChip = describeContextCapsuleChip({
+    k5Attached: true,
+    k5CapsuleId: 'cap-rich-999',
+    handoffContext: {
+      fromHarness: 'cursor-agent',
+      includesTask: true,
+      turnCount: 1,
+      activeDecisionCount: 1,
+      supersededDecisionCount: 1,
+      includesOpenItems: true,
+      touchedPathCount: 2,
+    },
+  });
+  assert.equal(
+    richChip.label,
+    'Context carried from Cursor (task, 1 turn, 1 decision, 1 stale, open items, 2 files)',
+  );
+  assert.equal(richChip.title, 'Context carried from Cursor · Capsule: cap-rich-999');
+  assert.equal(richChip.carried, true);
+
+  // Cold continuation with empty handoff sections honestly reports no prior turns carried.
+  const coldNoK5 = describeContextCapsuleChip({
+    k5Attached: false,
+    k5CapsuleId: null,
+    handoffContext: {
+      fromHarness: 'cursor-agent',
+      includesTask: false,
+      turnCount: 0,
+      activeDecisionCount: 0,
+      supersededDecisionCount: 0,
+      includesOpenItems: false,
+      touchedPathCount: 0,
+    },
+  });
+  assert.equal(coldNoK5.label, 'No prior context carried');
+  assert.equal(coldNoK5.carried, false);
+
+  // Thread without activeSource or K5 renders plain "No prior context carried" and NEVER fabricates activeSource.
   const bareThread: AgentThread = {
     executionId: 'desktop.exec.bare',
     title: 'Bare history',
@@ -788,7 +858,8 @@ test('AgentRecordedPanel renders K5 badge, activeSource only when present, links
   const bareHtml = withReactGlobal(() =>
     renderToStaticMarkup(createElement(AgentRecordedPanel, { thread: bareThread, evidence: [] })),
   );
-  assert.match(bareHtml, /V1 Identity Only/);
+  assert.match(bareHtml, /No prior context carried/);
+  assert.doesNotMatch(bareHtml, /V1 Identity Only/);
   assert.doesNotMatch(bareHtml, /data-recorded-active-source/);
   assert.doesNotMatch(bareHtml, /data-recorded-sha/);
 });
