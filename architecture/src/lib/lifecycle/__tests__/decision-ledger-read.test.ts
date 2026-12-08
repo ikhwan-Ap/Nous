@@ -125,6 +125,66 @@ test('projectRatifiedDecisionEvents handles multi-hop chains, idempotent duplica
   assert.deepEqual(overflow, { ok: false, reason: 'decision_ledger_scan_limit_exceeded' });
 });
 
+test('projectRatifiedDecisionEvents matches invalidation.ts quarantine rules and sorts superseded by supersession event id', () => {
+  // 1. unknown_predecessor, predecessor_already_superseded, self_supersession,
+  // and decision_id_conflict must all be quarantined (never admitted as active).
+  const canonical = projectRatifiedDecisionEvents([
+    { id: '1', payload: { decisionId: 'D-1', rationale: 'original v1', supersedesId: null, dependents: [] } },
+    // Conflicting duplicate decisionId with different event id must not overwrite D-1
+    { id: '2', payload: { decisionId: 'D-1', rationale: 'spoofed v1', supersedesId: null, dependents: [] } },
+    // Self-supersession must be quarantined
+    { id: '3', payload: { decisionId: 'D-SELF', rationale: 'loop', supersedesId: 'D-SELF', dependents: [] } },
+    // Unknown predecessor (e.g. typo in --supersedes) must NOT be admitted as active
+    { id: '4', payload: { decisionId: 'D-TYPO', rationale: 'typo target', supersedesId: 'D-DOES-NOT-EXIST', dependents: [] } },
+    // Valid supersession of D-1
+    { id: '5', payload: { decisionId: 'D-2', rationale: 'valid v2', supersedesId: 'D-1', dependents: [] } },
+    // Double supersession of already-superseded D-1 must NOT be admitted as active
+    { id: '6', payload: { decisionId: 'D-3-DUP', rationale: 'competing v2', supersedesId: 'D-1', dependents: [] } },
+  ]);
+
+  assert.equal(canonical.ok, true);
+  if (!canonical.ok) return;
+  assert.deepEqual(canonical.active.map((d) => [d.decisionId, d.rationale]), [['D-2', 'valid v2']]);
+  assert.deepEqual(
+    canonical.superseded.map((d) => [d.decisionId, d.supersededById, d.rationale]),
+    [['D-1', 'D-2', 'original v1']],
+  );
+
+  // 2. Superseded list sorts by superseding event id descending: newly superseding
+  // an early decision (eventId=1) after >20 older supersessions must place it first
+  // in `superseded`, never evicting it from the bounded top-20 list.
+  const manyEvents: Array<{ id: string; payload: Record<string, unknown> }> = [
+    { id: '1', payload: { decisionId: 'D-EARLY', rationale: 'early decision', supersedesId: null, dependents: [] } },
+  ];
+  let nextId = 2;
+  for (let i = 1; i <= 25; i++) {
+    const oldId = `D-OLD-${i}`;
+    const newId = `D-NEW-${i}`;
+    manyEvents.push({
+      id: String(nextId++),
+      payload: { decisionId: oldId, rationale: `old ${i}`, supersedesId: null, dependents: [] },
+    });
+    manyEvents.push({
+      id: String(nextId++),
+      payload: { decisionId: newId, rationale: `new ${i}`, supersedesId: oldId, dependents: [] },
+    });
+  }
+  // Supersede D-EARLY last (highest event id)
+  manyEvents.push({
+    id: String(nextId++),
+    payload: { decisionId: 'D-EARLY-REPLACEMENT', rationale: 'replaces early', supersedesId: 'D-EARLY', dependents: [] },
+  });
+
+  const ordered = projectRatifiedDecisionEvents(manyEvents);
+  assert.equal(ordered.ok, true);
+  if (!ordered.ok) return;
+  assert.equal(ordered.totalSuperseded, 26);
+  assert.equal(ordered.superseded.length, 20);
+  assert.equal(ordered.superseded[0]?.decisionId, 'D-EARLY');
+  assert.equal(ordered.superseded[0]?.supersededById, 'D-EARLY-REPLACEMENT');
+  assert.equal(ordered.active.some((d) => d.decisionId === 'D-EARLY'), false);
+});
+
 test('readLifecycleDecisions reads nous_events directly for the resolved project and fails closed on outage', async () => {
   const captured: Array<{ sql: string; params: unknown[] | undefined }> = [];
   const res = await readLifecycleDecisions(
@@ -164,7 +224,14 @@ test('readLifecycleDecisions reads nous_events directly for the resolved project
   }
   assert.equal(captured.length, 1);
   assert.match(captured[0]!.sql, /FROM nous_events/);
-  assert.deepEqual(captured[0]!.params, ['nous', 'lifecycle:decision:ratified', DECISION_LEDGER_SCAN_LIMIT + 1]);
+  assert.match(captured[0]!.sql, /event_class\s*=\s*\$2/);
+  assert.match(captured[0]!.sql, /trust_level\s*=\s*'canonical'/);
+  assert.deepEqual(captured[0]!.params, [
+    'nous',
+    'DECISION_EVENT',
+    'lifecycle:decision:ratified',
+    DECISION_LEDGER_SCAN_LIMIT + 1,
+  ]);
 
   const unmapped = await readLifecycleDecisions(
     { projectSlug: 'unknown' },
@@ -220,4 +287,66 @@ test('routeLifecycle serves GET /api/lifecycle/decisions with active-project iso
 
   const postRes = mockResponse();
   assert.equal(await routeLifecycle(mockRequest('POST', '/api/lifecycle/decisions'), postRes as never, ctx), false);
+
+  // Session-scope fail-closed parity with `/api/host-control/start-context`:
+  // a stale/unbound session token or native bearer auth without a bound session
+  // must return 403 `unbound_session` without calling `readDecisions`.
+  let calledOnUnbound = false;
+  const staleCtx: LifecycleRouteContext = {
+    ...ctx,
+    requestSession: {
+      projectSlug: 'nous',
+      source: 'server_default',
+      sessionToken: 'expired-session-tok',
+      boundSessionToken: null,
+    },
+    readDecisions: async () => {
+      calledOnUnbound = true;
+      throw new Error('should not be called');
+    },
+  };
+  const staleRes = mockResponse();
+  assert.equal(await routeLifecycle(mockRequest('GET', '/api/lifecycle/decisions'), staleRes as never, staleCtx), true);
+  assert.equal(staleRes.status, 403);
+  assert.deepEqual(staleRes.json, { state: 'unavailable', reason: 'unbound_session', active: [], superseded: [] });
+  assert.equal(calledOnUnbound, false);
+
+  const nativeUnboundRes = mockResponse();
+  assert.equal(
+    await routeLifecycle(mockRequest('GET', '/api/lifecycle/decisions'), nativeUnboundRes as never, {
+      ...ctx,
+      nativeAuthorized: true,
+      requestSession: {
+        projectSlug: 'nous',
+        source: 'server_default',
+        sessionToken: null,
+        boundSessionToken: null,
+      },
+      readDecisions: async () => {
+        calledOnUnbound = true;
+        throw new Error('should not be called');
+      },
+    }),
+    true,
+  );
+  assert.equal(nativeUnboundRes.status, 403);
+  assert.equal(nativeUnboundRes.json.reason, 'unbound_session');
+  assert.equal(calledOnUnbound, false);
+
+  const nativeBoundRes = mockResponse();
+  assert.equal(
+    await routeLifecycle(mockRequest('GET', '/api/lifecycle/decisions'), nativeBoundRes as never, {
+      ...ctx,
+      nativeAuthorized: true,
+      requestSession: {
+        projectSlug: 'nous',
+        source: 'session_durable',
+        sessionToken: 'bound-tok-1',
+        boundSessionToken: 'bound-tok-1',
+      },
+    }),
+    true,
+  );
+  assert.equal(nativeBoundRes.status, 200);
+  assert.equal(nativeBoundRes.json.state, 'ready');
 });

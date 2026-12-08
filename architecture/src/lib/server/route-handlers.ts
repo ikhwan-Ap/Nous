@@ -53,6 +53,7 @@ import { extractSessionToken, inferEventSource, type ResolvedSession } from './s
 export interface RouteDispatchContext {
   requestSession: ResolvedSessionProject;
   requestProject: string;
+  nativeAuthorized?: boolean;
 }
 
 export type RouteHandler = (

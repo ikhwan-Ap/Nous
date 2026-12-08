@@ -13,11 +13,14 @@
  * supersession cycle.
  */
 import { withNousEventClient } from '../events/store.js';
+import { DECISION_EVENT_CLASS } from './decision-invalidation-worker.js';
 import {
+  applySupersession,
   DECISION_RATIFIED_EVENT_TYPE,
   detectSupersessionCycle,
   parseRatifiedDecisionPayload,
   type DecisionAuthorityRef,
+  type StoredDecisionAuthority,
 } from './invalidation.js';
 import {
   resolveRegisteredLifecycleProjectId,
@@ -106,14 +109,10 @@ function compareEventIdAsc(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-type ProjectedDecisionRecord = {
-  decisionId: string;
-  eventId: string;
-  rationale: string;
-  supersedesId: string | null;
-  supersededById: string | null;
-  state: 'active' | 'superseded';
+type ProjectedDecisionRecord = StoredDecisionAuthority & {
   ratifiedAt: string | null;
+  /** Event id of the superseding ratification that marked this decision stale. */
+  supersededAtEventId: string | null;
 };
 
 export type ProjectedDecisionLedgerResult =
@@ -131,15 +130,22 @@ export type ProjectedDecisionLedgerResult =
 
 /**
  * Pure replay of `lifecycle:decision:ratified` events into active and
- * superseded decision lists.
+ * superseded decision lists, aligned with `invalidation.ts` /
+ * `planDecisionInvalidation` authority rules.
  *
  * Guarantees:
  * - Superseded decisions are NEVER returned in `active`.
  * - Multi-hop supersession chains (D1 <- D2 <- D3) keep only the latest leaf
  *   active and mark every predecessor superseded with its direct successor.
- * - Any supersession cycle fails closed (`decision_supersession_cycle`).
+ * - Unknown predecessors (`unknown_predecessor`), double-supersessions
+ *   (`predecessor_already_superseded`), self-supersessions, and conflicting
+ *   duplicate `decisionId` events (`decision_id_conflict`) are quarantined and
+ *   NEVER admitted as active or allowed to corrupt prior authorities.
+ * - Any multi-node supersession cycle fails closed (`decision_supersession_cycle`).
  * - Exceeding `DECISION_LEDGER_SCAN_LIMIT` fails closed so a later supersession
  *   beyond the scan window can never leave a stale predecessor looking active.
+ * - `superseded` is ordered by the superseding event's `id` descending so newly
+ *   superseded older decisions are never evicted from the bounded `[STALE]` list.
  */
 export function projectRatifiedDecisionEvents(
   events: readonly RawDecisionEventRow[],
@@ -149,73 +155,122 @@ export function projectRatifiedDecisionEvents(
   }
 
   const ordered = [...events].sort((left, right) => compareEventIdAsc(left.id, right.id));
+
+  // Pre-check the batch for multi-node supersession cycles (e.g. D-A <-> D-B)
+  // before sequential replay so mutual cycles fail closed instead of looking
+  // like two independent unknown_predecessor events.
+  const firstParsedIds = new Set<string>();
+  const cycleRefs: Array<Pick<DecisionAuthorityRef, 'decisionId' | 'supersedesDecisionId'>> = [];
+  for (const row of ordered) {
+    const parsed = parseRatifiedDecisionPayload(row.payload);
+    if (!parsed.ok) continue;
+    const { decisionId, supersedesId } = parsed.decision;
+    if (firstParsedIds.has(decisionId)) continue;
+    firstParsedIds.add(decisionId);
+    if (supersedesId !== null && supersedesId !== decisionId) {
+      cycleRefs.push({ decisionId, supersedesDecisionId: supersedesId });
+    }
+  }
+  if (detectSupersessionCycle(cycleRefs)) {
+    return { ok: false, reason: 'decision_supersession_cycle' };
+  }
+
   const byId = new Map<string, ProjectedDecisionRecord>();
-  const supersededByMap = new Map<string, string>();
-  const refs: Array<Pick<DecisionAuthorityRef, 'decisionId' | 'supersedesDecisionId'>> = [];
+  const authorities: StoredDecisionAuthority[] = [];
 
   for (const row of ordered) {
     const parsed = parseRatifiedDecisionPayload(row.payload);
     if (!parsed.ok) continue;
-    const { decisionId, rationale, supersedesId } = parsed.decision;
-    if (supersedesId !== null && supersedesId === decisionId) continue;
-    if (byId.has(decisionId)) continue;
+    const decision = parsed.decision;
 
-    refs.push({ decisionId, supersedesDecisionId: supersedesId });
-    const cycle = detectSupersessionCycle(refs);
-    if (cycle) {
-      return { ok: false, reason: 'decision_supersession_cycle' };
+    const existing = byId.get(decision.decisionId);
+    if (existing) {
+      // Same eventId = idempotent replay; different eventId = decision_id_conflict
+      // (quarantined: original ratified authority stays untouched).
+      continue;
     }
 
-    const alreadySupersededBy = supersededByMap.get(decisionId) ?? null;
-    byId.set(decisionId, {
-      decisionId,
+    if (decision.supersedesId === null) {
+      const rec: ProjectedDecisionRecord = {
+        decisionId: decision.decisionId,
+        eventId: row.id,
+        supersedesDecisionId: null,
+        supersededByDecisionId: null,
+        state: 'active',
+        rationale: decision.rationale,
+        ratifiedAt: toIso(row.occurredAt),
+        supersededAtEventId: null,
+      };
+      byId.set(rec.decisionId, rec);
+      authorities.push(rec);
+      continue;
+    }
+
+    const applied = applySupersession({
+      decisions: authorities,
+      edges: [],
+      replacement: decision,
       eventId: row.id,
-      rationale,
-      supersedesId,
-      supersededById: alreadySupersededBy,
-      state: alreadySupersededBy ? 'superseded' : 'active',
-      ratifiedAt: toIso(row.occurredAt),
     });
+    if (!applied.ok) {
+      if (applied.error.startsWith('decision_cycle:')) {
+        return { ok: false, reason: 'decision_supersession_cycle' };
+      }
+      // Deterministic quarantine parity with `planDecisionInvalidation`:
+      // unknown_predecessor, predecessor_already_superseded, self_supersession
+      // are ignored rather than admitted as active.
+      continue;
+    }
 
-    if (supersedesId !== null) {
-      if (!supersededByMap.has(supersedesId)) {
-        supersededByMap.set(supersedesId, decisionId);
-      }
-      const predecessor = byId.get(supersedesId);
-      if (predecessor && predecessor.state === 'active') {
-        predecessor.state = 'superseded';
-        predecessor.supersededById = decisionId;
-      }
+    const predecessor = byId.get(applied.predecessor.decisionId);
+    if (predecessor) {
+      predecessor.state = 'superseded';
+      predecessor.supersededByDecisionId = applied.replacement.decisionId;
+      predecessor.supersededAtEventId = row.id;
+    }
+
+    const rec: ProjectedDecisionRecord = {
+      ...applied.replacement,
+      ratifiedAt: toIso(row.occurredAt),
+      supersededAtEventId: null,
+    };
+    byId.set(rec.decisionId, rec);
+    authorities.push(rec);
+  }
+
+  const activeRecords: ProjectedDecisionRecord[] = [];
+  const supersededRecords: ProjectedDecisionRecord[] = [];
+  for (const item of byId.values()) {
+    if (item.state === 'active' && item.supersededByDecisionId === null) {
+      activeRecords.push(item);
+    } else if (item.supersededByDecisionId !== null) {
+      supersededRecords.push(item);
     }
   }
 
-  const allNewestFirst = [...byId.values()].sort((left, right) =>
-    compareEventIdAsc(right.eventId, left.eventId),
-  );
+  activeRecords.sort((left, right) => compareEventIdAsc(right.eventId, left.eventId));
+  supersededRecords.sort((left, right) => {
+    const bySupersedeTime = compareEventIdAsc(
+      right.supersededAtEventId ?? right.eventId,
+      left.supersededAtEventId ?? left.eventId,
+    );
+    if (bySupersedeTime !== 0) return bySupersedeTime;
+    return compareEventIdAsc(right.eventId, left.eventId);
+  });
 
-  const activeAll: DirectActiveDecision[] = [];
-  const supersededAll: DirectSupersededDecision[] = [];
+  const activeAll: DirectActiveDecision[] = activeRecords.map((item) => ({
+    decisionId: item.decisionId,
+    rationale: clipText(item.rationale, DECISION_LEDGER_MAX_ACTIVE_RATIONALE_CHARS),
+    supersedesId: item.supersedesDecisionId,
+    ratifiedAt: item.ratifiedAt,
+  }));
 
-  for (const item of allNewestFirst) {
-    if (item.state === 'active' && item.supersededById === null && !supersededByMap.has(item.decisionId)) {
-      activeAll.push({
-        decisionId: item.decisionId,
-        rationale: clipText(item.rationale, DECISION_LEDGER_MAX_ACTIVE_RATIONALE_CHARS),
-        supersedesId: item.supersedesId,
-        ratifiedAt: item.ratifiedAt,
-      });
-    } else {
-      const supersededById = item.supersededById ?? supersededByMap.get(item.decisionId);
-      if (supersededById) {
-        supersededAll.push({
-          decisionId: item.decisionId,
-          rationale: clipText(item.rationale, DECISION_LEDGER_MAX_SUPERSEDED_RATIONALE_CHARS),
-          supersededById,
-          ratifiedAt: item.ratifiedAt,
-        });
-      }
-    }
-  }
+  const supersededAll: DirectSupersededDecision[] = supersededRecords.map((item) => ({
+    decisionId: item.decisionId,
+    rationale: clipText(item.rationale, DECISION_LEDGER_MAX_SUPERSEDED_RATIONALE_CHARS),
+    supersededById: item.supersededByDecisionId as string,
+    ratifiedAt: item.ratifiedAt,
+  }));
 
   return {
     ok: true,
@@ -249,10 +304,12 @@ export async function readLifecycleDecisions(
       `SELECT id::text AS id, payload, occurred_at
        FROM nous_events
        WHERE project_id = $1
-         AND event_type = $2
+         AND event_class = $2
+         AND event_type = $3
+         AND trust_level = 'canonical'
        ORDER BY id ASC
-       LIMIT $3`,
-      [projectId, DECISION_RATIFIED_EVENT_TYPE, DECISION_LEDGER_SCAN_LIMIT + 1],
+       LIMIT $4`,
+      [projectId, DECISION_EVENT_CLASS, DECISION_RATIFIED_EVENT_TYPE, DECISION_LEDGER_SCAN_LIMIT + 1],
     );
 
     const rows: RawDecisionEventRow[] = (queryResult.rows || []).map((row) => ({

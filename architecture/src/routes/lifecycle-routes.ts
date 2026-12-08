@@ -10,6 +10,7 @@ import { corsHeaders } from '../lib/http/cors.js';
 import type { LifecycleDecisionsResult } from '../lib/lifecycle/decision-ledger-read.js';
 import type { LifecycleOverviewResult } from '../lib/lifecycle/overview.js';
 import type { RecentWorkResult } from '../lib/lifecycle/recent-work.js';
+import type { ResolvedSessionProject } from '../lib/server/session-project-binding.js';
 import {
   readLifecycleWorkspaceProjection,
   type LifecycleWorkspaceProjectionResult,
@@ -20,6 +21,8 @@ const SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/;
 export interface LifecycleRouteContext {
   allowedOrigins: string[];
   activeProjectSlug: string;
+  requestSession?: ResolvedSessionProject;
+  nativeAuthorized?: boolean;
   isKnownProject: (slug: string) => boolean;
   readOverview: (input: { projectSlug: string }) => Promise<LifecycleOverviewResult>;
   readRecentWork?: (input: { projectSlug: string; limit?: number }) => Promise<RecentWorkResult>;
@@ -115,6 +118,27 @@ export async function routeLifecycle(req: IncomingMessage, res: ServerResponse, 
   }
 
   if (path === '/api/lifecycle/decisions' || path.startsWith('/api/lifecycle/decisions?')) {
+    // Session-scope fail-closed parity with `/api/host-control/start-context`:
+    // if the caller supplied a stale/unbound `X-Nous-Session` token (which fell
+    // back to `server_default`) or used native endpoint auth without a bound
+    // session, refuse instead of leaking the default project's decisions.
+    const staleOrUnboundToken =
+      ctx.requestSession !== undefined
+      && ctx.requestSession.sessionToken !== null
+      && ctx.requestSession.boundSessionToken === null;
+    const nativeWithoutBoundSession =
+      ctx.nativeAuthorized === true
+      && (ctx.requestSession?.boundSessionToken ?? null) === null;
+    if (staleOrUnboundToken || nativeWithoutBoundSession) {
+      json(req, res, ctx, 403, {
+        state: 'unavailable',
+        reason: 'unbound_session',
+        active: [],
+        superseded: [],
+      });
+      return true;
+    }
+
     const url = new URL(path, 'http://localhost');
     const slug = (url.searchParams.get('projectSlug') || ctx.activeProjectSlug || '').trim();
     if (!SLUG_RE.test(slug)) {

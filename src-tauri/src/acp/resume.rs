@@ -31,6 +31,23 @@ pub fn is_continuity_handoff_echo(text: &str) -> bool {
     text.trim_start().starts_with(CONTINUITY_HANDOFF_HEADER)
 }
 
+/// Fold Unicode bracket and slash confusables to ASCII `[`, `]`, `/` so
+/// hostile homoglyph delimiters (e.g. `［/Nous Continuity Handoff］`,
+/// `[⁄Nous Continuity Handoff]`, `⟦/Nous Continuity Handoff⟧`,
+/// `【/Nous Continuity Handoff】`) are detected and neutralized alongside ASCII.
+pub(in crate::acp) fn fold_delimiter_confusable(ch: char) -> char {
+    match ch {
+        '\u{FF3B}' | '\u{27E6}' | '\u{3010}' | '\u{3014}' | '\u{3016}' | '\u{2772}'
+        | '\u{2985}' | '\u{298B}' | '\u{298D}' | '\u{298F}' | '\u{2997}' | '\u{FE5D}'
+        | '\u{FF62}' | '\u{300C}' | '\u{300E}' => '[',
+        '\u{FF3D}' | '\u{27E7}' | '\u{3011}' | '\u{3015}' | '\u{3017}' | '\u{2773}'
+        | '\u{2986}' | '\u{298C}' | '\u{298E}' | '\u{2990}' | '\u{2998}' | '\u{FE5E}'
+        | '\u{FF63}' | '\u{300D}' | '\u{300F}' => ']',
+        '\u{2044}' | '\u{2215}' | '\u{2571}' | '\u{29F8}' | '\u{FF0F}' | '\u{2AFD}' => '/',
+        other => other,
+    }
+}
+
 /// Returns true when `text` contains any reserved host-injected context marker
 /// (`[Nous Continuity Handoff v1]`, `[/Nous Continuity Handoff]`,
 /// `[Nous K5 Task Context v1]`, `[/Nous K5 Task Context]`).
@@ -38,9 +55,10 @@ pub fn is_continuity_handoff_echo(text: &str) -> bool {
 /// Normalizes before matching: collapses Unicode whitespace (including `\t`,
 /// `\r`, `\n`, `\u{00A0}`, `\u{2028}`, `\u{2029}`) to single ASCII spaces,
 /// strips non-whitespace control/`Cf` format/zero-width/bidi characters, folds
-/// case with full Unicode `.to_lowercase()` (so e.g. `U+212A` folds to `k`),
-/// strips `\` escapes preceding `[`, `/`, or `]`, and removes spaces
-/// immediately following `[` or `/`.
+/// Unicode bracket/slash confusables to ASCII `[`/`]`/`/`, folds case with
+/// full Unicode `.to_lowercase()` (so e.g. `U+212A` folds to `k`), strips `\`
+/// escapes preceding `[`, `/`, or `]`, and removes spaces immediately
+/// following `[` or `/` or immediately preceding `]`.
 pub fn contains_reserved_host_context_delimiter(text: &str) -> bool {
     let mut folded = String::with_capacity(text.len());
     let mut prev_space = false;
@@ -55,6 +73,7 @@ pub fn contains_reserved_host_context_delimiter(text: &str) -> bool {
         if is_forbidden_control_or_format_char(ch) {
             continue;
         }
+        let ch = fold_delimiter_confusable(ch);
         for lower in ch.to_lowercase() {
             if lower.is_whitespace() {
                 if !prev_space {
@@ -86,6 +105,9 @@ pub fn contains_reserved_host_context_delimiter(text: &str) -> bool {
         if ch == ' ' && matches!(normalized.chars().last(), Some('[' | '/')) {
             i += 1;
             continue;
+        }
+        if ch == ']' && normalized.ends_with(' ') {
+            normalized.pop();
         }
         normalized.push(ch);
         i += 1;
@@ -633,10 +655,14 @@ impl AcpRuntime {
     ///
     /// Because ACP `sessionId`s are harness-private, this opens a fresh admitted
     /// execution on `target_harness` linked to `prior_execution_id`, queues a
-    /// metadata-only `[Nous Continuity Handoff v1]` block (`<= 2 KiB`) for the
-    /// first prompt alongside K5 start-context, and records `host:session:started`
-    /// plus continuity lineage into `nous_events`. Zero raw prompts or transcripts
-    /// are ever fetched from Postgres.
+    /// bounded `[Nous Continuity Handoff v1]` capsule (`<= 12 KiB`,
+    /// `MAX_CONTINUITY_HANDOFF_BYTES`) carrying task context, prior-turn excerpts
+    /// (user prompts + final assistant replies), active/STALE decisions, open
+    /// items, touched paths, and recent tools for the first prompt alongside K5
+    /// start-context, and records `host:session:started` plus continuity lineage
+    /// into `nous_events`. Semantic prior-turn/task/open-item prose stays
+    /// Channel-1 RAM-only; `nous_events` and `acp-thread-index.json` remain
+    /// metadata-only (zero raw prompts or transcripts persisted).
     pub fn continue_thread(
         self: &Arc<Self>,
         prior_execution_id: &str,
@@ -756,14 +782,15 @@ impl AcpRuntime {
         if handoff_meta.task_id.is_none() {
             handoff_meta.task_id = admitted_task_id.clone();
         }
-        if let Some(admitted_project_id) = parsed
+        let admitted_project_id: Option<String> = parsed
             .get("projectId")
             .or_else(|| parsed.pointer("/identity/projectId"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|id| is_valid_project_id(id))
-        {
-            self.bind_project_id(Some(admitted_project_id.to_string()));
+            .map(str::to_string);
+        if let Some(ref project_id) = admitted_project_id {
+            self.bind_project_id(Some(project_id.clone()));
         }
 
         let (cwd, model, harness) = {
@@ -835,11 +862,23 @@ impl AcpRuntime {
                 .retain(|choice| !is_third_party_agy_model_id(&choice.id));
         }
 
+        let bound_project_id = self.bound_project_id();
         handoff_meta.decisions = self
             .admission_authority()
             .read_lifecycle_decisions_with_timeout(&session_token, k5_timeout)
             .ok()
-            .and_then(|val| parse_lifecycle_decisions_json(&val));
+            .and_then(|val| {
+                if admitted_project_id.is_none() {
+                    if let Some(ref bound) = bound_project_id {
+                        let pid = val.get("projectId").and_then(Value::as_str);
+                        let pslug = val.get("projectSlug").and_then(Value::as_str);
+                        if pid != Some(bound.as_str()) && pslug != Some(bound.as_str()) {
+                            return None;
+                        }
+                    }
+                }
+                parse_lifecycle_decisions_json(&val, admitted_project_id.as_deref())
+            });
 
         let built_capsule = build_handoff_capsule(&handoff_meta);
         let handoff_summary = built_capsule.summary;

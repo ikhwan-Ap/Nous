@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ikhwan Aditya Putra
 
-#[cfg(test)]
+#![cfg(unix)]
+
 use super::fixtures::write_mock_acp_harness_script;
 use super::super::handoff_capsule::HandoffContextSummaryDto;
 use super::super::*;
@@ -66,7 +67,7 @@ fn spawn_mock_handoff_server(dir: &Path, decisions_body: Option<String>) -> Mock
                 (
                     200,
                     format!(
-                        r#"{{"status":"started","executionId":"us27.exec.{seq:02}","taskId":"us27.task.{seq:02}"}}"#
+                        r#"{{"status":"started","projectId":"nous","executionId":"us27.exec.{seq:02}","taskId":"us27.task.{seq:02}"}}"#
                     ),
                 )
             } else if first_line.starts_with("POST /api/host-control/acp-activity ") {
@@ -107,7 +108,6 @@ fn spawn_mock_handoff_server(dir: &Path, decisions_body: Option<String>) -> Mock
     }
 }
 
-#[cfg(unix)]
 fn write_rich_prior_mock_script(dir: &Path, name: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
@@ -212,7 +212,6 @@ rl.on('line', (line) => {
     script_path
 }
 
-#[cfg(unix)]
 #[test]
 fn continue_in_flow_carries_real_handoff_capsule_with_task_turns_decisions_and_open_items() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -403,7 +402,6 @@ fn continue_in_flow_carries_real_handoff_capsule_with_task_turns_decisions_and_o
     assert!(rt.shutdown(Duration::from_secs(2)));
 }
 
-#[cfg(unix)]
 #[test]
 fn continue_in_from_cold_index_without_decisions_reports_not_recorded_and_omits_unverified_decisions() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -489,5 +487,102 @@ fn continue_in_from_cold_index_without_decisions_reports_not_recorded_and_omits_
     assert!(handoff.contains("[Task]\nnot recorded"));
     assert!(handoff.contains("[Open Items]\nnot recorded"));
     assert!(!handoff.contains("[Decisions]"));
+    assert!(rt.shutdown(Duration::from_secs(2)));
+}
+
+#[test]
+fn continue_in_omits_decisions_when_response_project_id_mismatches_admitted_project() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    // Server admits `projectId: "nous"` on session/start, but `/api/lifecycle/decisions`
+    // returns decisions for `"wrong-project"`: Rust must fail closed and omit `[Decisions]`.
+    let mismatched_decisions = json!({
+        "state": "ready",
+        "projectSlug": "wrong-project",
+        "projectId": "wrong-project",
+        "source": "nous_events_direct",
+        "active": [
+            {
+                "decisionId": "D-FOREIGN-001",
+                "rationale": "Foreign project decision must never leak",
+                "supersedesId": null,
+                "ratifiedAt": "2026-12-08T09:15:00.000Z"
+            }
+        ],
+        "superseded": [],
+        "totalActive": 1,
+        "totalSuperseded": 0
+    })
+    .to_string();
+
+    let server = spawn_mock_handoff_server(dir.path(), Some(mismatched_decisions));
+    let mock_agy = write_mock_acp_harness_script(dir.path(), "mock-agy-mismatch", "agy_ok");
+
+    let store = SettingsStore::new(dir.path().join("settings.json"));
+    let mut settings = GlobalSettings::default();
+    settings.providers.get_mut("agy").unwrap().binary_path =
+        mock_agy.to_string_lossy().into_owned();
+    store.save(&settings).unwrap();
+
+    let index_path = dir.path().join("acp-thread-index.json");
+    let index = ThreadIndexStore::new(index_path.clone());
+    index
+        .upsert(ResumableThreadRow {
+            execution_id: "us27.mismatch.prior".into(),
+            harness: "cursor-agent".into(),
+            acp_session_id: "cursor-mismatch-sess".into(),
+            cwd_digest: compute_cwd_digest(&ws),
+            title: safe_persisted_thread_title("cursor-agent"),
+            status: "waiting".into(),
+            base_sha: None,
+            head_sha: None,
+            active_source: ActiveSource::CliLogin,
+            updated_at: now_iso8601_utc(),
+        })
+        .unwrap();
+
+    let rt = AcpRuntime::with_stores(
+        store,
+        ThreadIndexStore::new(index_path),
+        Arc::new(InMemoryKeychain::new()),
+    );
+    {
+        let mut guard = rt.shared.runtime.lock().unwrap();
+        guard.meta.harness = "agy".into();
+        guard.meta.cwd = ws;
+    }
+    *rt.shared.admission_endpoint_for_test.lock().unwrap() = Some(server.endpoint_file.clone());
+
+    let continued = rt.continue_thread("us27.mismatch.prior", "agy", Some("sess.us27.mismatch"));
+    assert!(continued.ok, "{continued:?}");
+    let agy_exec = continued.execution_id.unwrap();
+
+    let status = rt.context_status(Some(&agy_exec));
+    assert_eq!(status.handoff.as_ref().unwrap().active_decision_count, 0);
+    assert_eq!(status.handoff.as_ref().unwrap().superseded_decision_count, 0);
+
+    let turn = rt.prompt(&agy_exec, "Continue safely.");
+    assert!(turn.ok, "{turn:?}");
+    let agy_log = std::fs::read_to_string(dir.path().join("mock-agy-mismatch.methods.log")).unwrap();
+    let prompt_line = agy_log
+        .lines()
+        .find_map(|line| line.strip_prefix("session/prompt:"))
+        .expect("session/prompt");
+    let params: Value = serde_json::from_str(prompt_line).unwrap();
+    let handoff = params["prompt"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|b| {
+            b["text"]
+                .as_str()
+                .filter(|t| t.starts_with(CONTINUITY_HANDOFF_HEADER))
+        })
+        .expect("handoff block");
+
+    assert!(!handoff.contains("[Decisions]"), "{handoff}");
+    assert!(!handoff.contains("D-FOREIGN-001"), "{handoff}");
     assert!(rt.shutdown(Duration::from_secs(2)));
 }
