@@ -4,8 +4,12 @@
 import React from 'react';
 import { ChevronDown, ChevronRight, Database, GitCommitHorizontal, Shield } from 'lucide-react';
 import type { AgentThread, RecordedActivity, ThreadRecordedFactCategory } from '@/lib/acp-desk';
-import { harnessDisplayLabel } from '@/lib/settings-logic';
-import { shortExecutionId } from '@/components/workspace/AgentThreadSidebar';
+import {
+  describeContinuedFromBadge,
+  formatContinueFromLabel,
+  formatCredentialSourceLabel,
+  harnessDisplayLabel,
+} from '@/lib/settings-logic';
 
 export interface ContextCapsuleChipDescriptor {
   readonly label: string;
@@ -117,9 +121,32 @@ const CATEGORY_CLASS: Readonly<Record<ThreadRecordedFactCategory, string>> = Obj
   other: 'border-border bg-muted text-muted-foreground',
 });
 
+/**
+ * True once Turn 1 has completed or Turn 2+ has started, so the recorded-facts
+ * drawer collapses by default to keep the live timeline uncluttered.
+ */
+export function shouldCollapseRecordedPanel(
+  thread: Pick<AgentThread, 'messages' | 'status'>,
+): boolean {
+  let userCount = 0;
+  let agentCount = 0;
+  let maxTurn = 0;
+  for (const msg of thread.messages) {
+    if (msg.role === 'user') userCount += 1;
+    else if (msg.role === 'agent' && msg.text.trim().length > 0) agentCount += 1;
+    if (typeof msg.turnIndex === 'number' && msg.turnIndex > maxTurn) {
+      maxTurn = msg.turnIndex;
+    }
+  }
+  if (userCount >= 2 || maxTurn >= 2) return true;
+  if (userCount >= 1 && agentCount >= 1 && thread.status !== 'running') return true;
+  return false;
+}
+
 export interface AgentRecordedPanelProps {
   readonly thread: AgentThread;
   readonly evidence: readonly RecordedActivity[];
+  readonly priorHarness?: string | null;
   readonly defaultExpanded?: boolean;
 }
 
@@ -134,16 +161,36 @@ export interface AgentRecordedPanelProps {
 export function AgentRecordedPanel({
   thread,
   evidence,
-  defaultExpanded = true,
+  priorHarness = null,
+  defaultExpanded,
 }: AgentRecordedPanelProps) {
-  const [expanded, setExpanded] = React.useState(defaultExpanded);
+  const autoCollapsed = shouldCollapseRecordedPanel(thread);
+  const initialExpanded = defaultExpanded ?? !autoCollapsed;
+  const [expanded, setExpanded] = React.useState(initialExpanded);
+  const manualOverrideRef = React.useRef<{ executionId: string; expanded: boolean } | null>(null);
+  const lastExecutionRef = React.useRef(thread.executionId);
   const bodyId = React.useId();
+
+  React.useEffect(() => {
+    if (lastExecutionRef.current !== thread.executionId) {
+      lastExecutionRef.current = thread.executionId;
+      manualOverrideRef.current = null;
+      setExpanded(defaultExpanded ?? !autoCollapsed);
+      return;
+    }
+    if (defaultExpanded !== undefined) return;
+    if (manualOverrideRef.current?.executionId === thread.executionId) return;
+    if (autoCollapsed) {
+      setExpanded(false);
+    }
+  }, [thread.executionId, autoCollapsed, defaultExpanded]);
 
   const capsuleChip = describeContextCapsuleChip(thread);
   const activeHeadSha = thread.gitSnapshot?.headSha ?? thread.headSha ?? null;
   const activeBaseSha = thread.gitSnapshot?.baseSha ?? thread.baseSha ?? null;
   const liveFacts = thread.recordedFacts ?? [];
   const totalCount = liveFacts.length + evidence.length;
+  const resolvedPriorHarness = thread.handoffContext?.fromHarness ?? priorHarness;
 
   return (
     <section
@@ -157,7 +204,13 @@ export function AgentRecordedPanel({
             type="button"
             aria-expanded={expanded}
             aria-controls={bodyId}
-            onClick={() => setExpanded((prev) => !prev)}
+            onClick={() => {
+              setExpanded((prev) => {
+                const next = !prev;
+                manualOverrideRef.current = { executionId: thread.executionId, expanded: next };
+                return next;
+              });
+            }}
             className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {expanded ? (
@@ -189,10 +242,11 @@ export function AgentRecordedPanel({
           {thread.activeSource ? (
             <span
               data-recorded-active-source={thread.activeSource}
+              title={formatCredentialSourceLabel(thread.activeSource)}
               className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2 py-px font-mono text-[10px] text-foreground"
             >
               <Shield aria-hidden="true" className="h-2.5 w-2.5 text-muted-foreground" />
-              source: {thread.activeSource}
+              {formatCredentialSourceLabel(thread.activeSource)}
             </span>
           ) : null}
 
@@ -215,7 +269,7 @@ export function AgentRecordedPanel({
               title={thread.priorExecutionId}
               className="rounded-full border border-primary/40 bg-primary/10 px-2 py-px font-mono text-[10px] text-primary"
             >
-              continued from {shortExecutionId(thread.priorExecutionId)}
+              {describeContinuedFromBadge(resolvedPriorHarness)}
             </span>
           ) : null}
         </div>
@@ -267,8 +321,11 @@ export function AgentRecordedPanel({
                   </span>
                 ) : null}
                 {fact.activeSource ? (
-                  <span className="rounded border border-border px-1.5 py-px font-mono text-[10px] text-muted-foreground">
-                    {fact.activeSource}
+                  <span
+                    data-active-source={fact.activeSource}
+                    className="rounded border border-border px-1.5 py-px font-mono text-[10px] text-muted-foreground"
+                  >
+                    {formatCredentialSourceLabel(fact.activeSource)}
                   </span>
                 ) : null}
                 {fact.status ? (
@@ -288,7 +345,9 @@ export function AgentRecordedPanel({
                 <span className="rounded-full border border-border bg-muted px-1.5 py-px font-mono text-[9px] uppercase text-muted-foreground">
                   ledger
                 </span>
-                <span className="min-w-0 flex-1 truncate text-foreground">{entry.label}</span>
+                <span className="min-w-0 flex-1 truncate text-foreground">
+                  {formatContinueFromLabel(entry.label, resolvedPriorHarness)}
+                </span>
                 {entry.status ? (
                   <span className="font-mono text-[10px] uppercase text-muted-foreground">
                     {entry.status}

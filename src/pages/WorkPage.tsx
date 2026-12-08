@@ -161,26 +161,41 @@ export function WorkPage(): React.JSX.Element {
     <div className="flex h-full min-w-0">
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         {surface.primarySurface !== 'acp_desk' && (
-          <div
-            className="flex flex-none items-center gap-2 border-b border-border px-8"
-            style={{ height: SHELL_STAGE_HEADER_HEIGHT }}
-          >
-            <div aria-label="Work identity" className="flex min-w-0 flex-1 items-center gap-1.5">
-              {workspaceLabel && (
-                <span id="stage-crumb" className="flex-none text-[13px] text-muted-foreground">
-                  {workspaceLabel} /
+          <>
+            <div
+              className="flex flex-none items-center gap-2 border-b border-border px-8"
+              style={{ height: SHELL_STAGE_HEADER_HEIGHT }}
+            >
+              <div aria-label="Work identity" className="flex min-w-0 flex-1 items-center gap-1.5">
+                {workspaceLabel && (
+                  <span id="stage-crumb" className="flex-none text-[13px] text-muted-foreground">
+                    {workspaceLabel} /
+                  </span>
+                )}
+                <span id="stage-identity" className="min-w-0 truncate text-[13px] font-semibold text-foreground">
+                  {detail?.title ?? 'Work'}
                 </span>
-              )}
-              <span id="stage-identity" className="min-w-0 truncate text-[13px] font-semibold text-foreground">
-                {detail?.title ?? 'Work'}
-              </span>
-              {status?.line && (
-                <span id="stage-detail" className="min-w-0 truncate font-mono text-[11.5px] text-muted-foreground">
-                  {status.line}
-                </span>
-              )}
+                {status?.line && (
+                  <span id="stage-detail" className="min-w-0 truncate font-mono text-[11.5px] text-muted-foreground">
+                    {status.line}
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
+            <div
+              role="status"
+              data-web-preview-banner="true"
+              className="flex flex-none items-center gap-2 border-b border-border bg-muted/40 px-8 py-2 text-[12px] text-muted-foreground"
+            >
+              <span>
+                Web preview (read-only). Run{' '}
+                <code className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                  npm run desktop
+                </code>{' '}
+                to open the local Agent desk.
+              </span>
+            </div>
+          </>
         )}
 
         {surface.hideLegacyComposer ? null : (

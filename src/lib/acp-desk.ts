@@ -21,6 +21,7 @@ import {
   type HandoffContextSummaryDto,
   type ResumableThreadRow,
 } from './settings-types';
+import { getHarnessIntegration } from '../integrations/index';
 import {
   isThirdPartyAgyChoice,
   isThirdPartyAgyModelId,
@@ -497,20 +498,33 @@ export function applyAcpUpdate(
   } else if (payload.kind === 'permission') {
     const title = text(payload.title, 80) || 'Permission';
     const decision = text(payload.decision, 20) || 'allowed';
+    const permStatus = text(payload.status, 20);
+    const explicitReason = optionalId(payload.reasonCode, 48);
     const reqId = optionalId(payload.requestId, 120);
 
     let pendingPermissions = next.pendingPermissions ?? [];
+    const wasPending = Boolean(reqId && pendingPermissions.some((item) => item.requestId === reqId));
     if (decision !== 'pending' && reqId && pendingPermissions.length > 0) {
       pendingPermissions = pendingPermissions.filter((item) => item.requestId !== reqId);
     }
+    const reasonCode = explicitReason
+      ?? (wasPending && decision === 'denied' && permStatus === 'cancelled'
+        ? 'permission_timeout'
+        : undefined);
     const settled = next.permissions.filter((item) => item.decision !== 'pending');
     const pendingRows: AgentPermission[] = pendingPermissions.map((item) => ({
       title: item.title,
       decision: 'pending',
     }));
+    const settledRow: AgentPermission = {
+      title,
+      decision,
+      ...(permStatus ? { status: permStatus } : {}),
+      ...(reasonCode ? { reasonCode } : {}),
+    };
     const permissions = decision === 'pending'
       ? [...settled, ...pendingRows, { title, decision: 'pending' }].slice(-12)
-      : [...settled, { title, decision }, ...pendingRows].slice(-12);
+      : [...settled, settledRow, ...pendingRows].slice(-12);
     const nextRecordedFacts = decision !== 'pending'
       ? upsertRecordedFact(next.recordedFacts, {
           id: `perm:${reqId ?? `${title}:${next.permissions.length}`}`,
@@ -632,11 +646,15 @@ export function applyAcpUpdate(
     const toHarness = text(payload.toHarness, 32);
     const activeSource = parseActiveSource(payload.activeSource);
     const handoff = parseHandoffContextSummary(payload.handoff);
+    const fromLabel = getHarnessIntegration(fromHarness)?.label ?? fromHarness;
+    const toLabel = getHarnessIntegration(toHarness)?.label ?? toHarness;
     const nextRecordedFacts = upsertRecordedFact(next.recordedFacts, {
       id: `continued:${priorExecutionId ?? executionId}`,
-      label: fromHarness && toHarness
-        ? `Continued from ${fromHarness} to ${toHarness}`
-        : 'Thread continued',
+      label: fromLabel && toLabel
+        ? `Continue from ${fromLabel} to ${toLabel}`
+        : fromLabel
+          ? `Continue from ${fromLabel}`
+          : 'Thread continued',
       category: 'session',
       status: 'continued',
       ...(activeSource ? { activeSource } : {}),

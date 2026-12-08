@@ -165,6 +165,9 @@ test('the rendered Tauri work stage mounts one h1, Agent desk, no dangling aria-
     const html = renderWorkPage();
     assert.deepEqual(headingTexts(html, 'h1'), ['Agent']);
     assert.match(html, /aria-label="Agent desk"/);
+    assert.match(html, /data-workspace-folder-chip="true"/);
+    assert.doesNotMatch(html, /data-web-preview-banner/);
+    assert.doesNotMatch(html, /aria-label="Work identity"/);
     assert.doesNotMatch(html, /aria-label="Work composer"/);
     assert.doesNotMatch(html, /Host PTY Diagnostics/);
     assert.doesNotMatch(html, /id="host-pty-diagnostics"/);
@@ -181,6 +184,8 @@ test('the web preview keeps the work composer, renders one h1, and does not moun
     assert.deepEqual(headingTexts(html, 'h1'), ['No work yet']);
     assert.deepEqual(danglingAriaControls(html), []);
     assert.match(html, /aria-label="Work composer"/);
+    assert.match(html, /data-web-preview-banner="true"/);
+    assert.match(html, /npm run desktop/);
     assert.match(html, /No work yet/);
     assert.doesNotMatch(html, /aria-label="Browser"/);
     assert.doesNotMatch(html, /aria-label="Agent desk"/);

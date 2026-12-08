@@ -7,10 +7,12 @@ import { Settings, X } from 'lucide-react';
 import { Separator } from '@/components/ui/separator';
 import { ProviderSettingsSection } from '@/components/settings/ProviderSettingsSection';
 import { PolicyAndDiagnosticsSection } from '@/components/settings/PolicyAndDiagnosticsSection';
+import { WorkspaceFolderChip } from '@/components/workspace/WorkspaceFolderChip';
 import {
   buildSettingsUpdatePatch,
   createDefaultGlobalSettings,
   describeSettingsRefusal,
+  parseWorkspaceCwdDto,
 } from '@/lib/settings-logic';
 import {
   DEFAULT_DESK_FALLBACK_ORDER,
@@ -22,6 +24,7 @@ import {
   type ProviderStatusDto,
   type SettingsUpdateInputDto,
   type SettingsViewDto,
+  type WorkspaceCwdDto,
 } from '@/lib/settings-types';
 
 function fallbackSettingsView(projectId: string | null): SettingsViewDto {
@@ -48,6 +51,9 @@ export interface SettingsDrawerProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly projectId?: string | null;
+  readonly isDesktop?: boolean;
+  readonly workspaceCwd?: WorkspaceCwdDto | null;
+  readonly onWorkspaceCwdChanged?: (next: WorkspaceCwdDto) => void;
   readonly advertisedModelsByHarness?: Readonly<
     Partial<Record<string, readonly { readonly id: string; readonly label: string }[]>>
   >;
@@ -69,6 +75,9 @@ export function SettingsDrawer({
   open,
   onClose,
   projectId = null,
+  isDesktop,
+  workspaceCwd = null,
+  onWorkspaceCwdChanged,
   advertisedModelsByHarness,
   onSettingsUpdated,
   initialView,
@@ -85,10 +94,17 @@ export function SettingsDrawer({
   const [diagnostics, setDiagnostics] = React.useState<DiagnosticsSnapshotDto | null>(
     () => initialDiagnostics ?? null,
   );
+  const [localWorkspaceCwd, setLocalWorkspaceCwd] = React.useState<WorkspaceCwdDto | null>(
+    () => workspaceCwd,
+  );
   const [loading, setLoading] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [refreshingDiag, setRefreshingDiag] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (workspaceCwd) setLocalWorkspaceCwd(workspaceCwd);
+  }, [workspaceCwd]);
 
   const effectiveProjectId = view.projectId ?? projectId ?? null;
 
@@ -97,10 +113,11 @@ export function SettingsDrawer({
     setError(null);
     const args = projectId ? { projectId } : {};
     try {
-      const [nextView, nextStatuses, nextDiag] = await Promise.all([
+      const [nextView, nextStatuses, nextDiag, nextCwd] = await Promise.all([
         invoke<SettingsViewDto>('acp_settings_get', args),
         invoke<ProviderStatusDto[]>('acp_provider_status', args),
         invoke<DiagnosticsSnapshotDto>('acp_diagnostics_snapshot', args),
+        invoke<unknown>('acp_get_workspace_cwd', args).catch(() => null),
       ]);
       if (nextView && typeof nextView === 'object' && 'effective' in nextView) {
         setView(nextView);
@@ -110,6 +127,10 @@ export function SettingsDrawer({
       }
       if (nextDiag && typeof nextDiag === 'object' && 'providers' in nextDiag) {
         setDiagnostics(nextDiag);
+      }
+      const parsedCwd = parseWorkspaceCwdDto(nextCwd);
+      if (parsedCwd) {
+        setLocalWorkspaceCwd(parsedCwd);
       }
     } catch (err) {
       setError(describeSettingsRefusal(err, 'Could not load settings from the desktop host.'));
@@ -249,6 +270,7 @@ export function SettingsDrawer({
         <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-border bg-card/50 px-4 py-2 text-[11px]">
           <div className="flex items-center gap-1" role="group" aria-label="Settings sections">
             {[
+              { id: 'settings-section-workspace', label: 'Workspace' },
               { id: 'settings-section-providers', label: 'Providers' },
               { id: 'settings-section-permissions', label: 'Permissions' },
               { id: 'settings-section-fallback', label: 'Fallback' },
@@ -318,6 +340,29 @@ export function SettingsDrawer({
         ) : null}
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 scrollbar-thin">
+          <WorkspaceFolderChip
+            variant="settings"
+            cwd={localWorkspaceCwd?.cwd ?? view.effective.workspaceCwd ?? null}
+            source={
+              localWorkspaceCwd?.source
+              ?? (view.effective.envOverrides.workspaceCwd
+                ? 'env'
+                : view.effective.workspaceCwd
+                  ? 'settings'
+                  : null)
+            }
+            isDesktop={isDesktop}
+            projectId={scope === 'project' ? effectiveProjectId : null}
+            disabled={saving}
+            onWorkspaceChanged={(next) => {
+              setLocalWorkspaceCwd(next);
+              onWorkspaceCwdChanged?.(next);
+              void loadAll();
+            }}
+          />
+
+          <Separator />
+
           <ProviderSettingsSection
             scope={scope}
             effective={view.effective}

@@ -41,6 +41,7 @@ import {
   SENSITIVE_FILE_POLICY,
   SENSITIVE_FILE_TIMEOUT_SECONDS,
   THIRD_PARTY_AGY_BADGE,
+  WORKSPACE_CWD_SOURCES,
   type ActiveCredentialSource,
   type AuthMode,
   type FallbackReplayPendingPayload,
@@ -55,6 +56,8 @@ import {
   type ResumableThreadRow,
   type SettingProvenanceLayer,
   type SettingsUpdateInputDto,
+  type WorkspaceCwdDto,
+  type WorkspaceCwdSource,
 } from './settings-types';
 
 export const DEFAULT_AUTO_FALLBACK_ENABLED = true as const;
@@ -202,9 +205,224 @@ export interface CredentialSourcePresentation {
 const SOURCE_LABELS: Readonly<Record<ActiveCredentialSource, string>> = Object.freeze({
   env: 'Environment',
   keychain: 'OS Keychain',
-  cli_login: 'CLI login',
+  cli_login: 'CLI sign-in',
   none: 'Not configured',
 });
+
+const CONTINUE_FROM_EXEC_ID_RE = /^Continue(?:d)? from\s+desktop\.exec\.[A-Za-z0-9._-]+$/i;
+const WORKSPACE_CWD_SOURCE_SET = new Set<string>(WORKSPACE_CWD_SOURCES);
+
+/**
+ * Display-only credential source label (Jargon #6: maps wire `'cli_login'`
+ * to `'CLI sign-in'` while keeping DB/wire tokens unchanged).
+ */
+export function formatCredentialSourceLabel(source: ActiveCredentialSource | string | undefined): string {
+  if (!source) return '';
+  if (ACTIVE_SOURCE_SET.has(source)) {
+    return SOURCE_LABELS[source as ActiveCredentialSource];
+  }
+  return source;
+}
+
+/**
+ * Display-only mapping for thread/activity labels that start with
+ * `"Continue from desktop.exec.<id>"` (Jargon #6).
+ */
+export function formatContinueFromLabel(rawLabel: string, fromHarness?: string | null): string {
+  const trimmed = rawLabel.trim();
+  if (!trimmed) return '';
+  if (CONTINUE_FROM_EXEC_ID_RE.test(trimmed)) {
+    const cleanHarness = fromHarness?.trim();
+    return cleanHarness
+      ? `Continue from ${harnessDisplayLabel(cleanHarness)}`
+      : 'Continue from prior session';
+  }
+  return trimmed;
+}
+
+/** Display-only label for a continued-thread badge (keeps wire `priorExecutionId` in tooltip/data-attr). */
+export function describeContinuedFromBadge(fromHarness?: string | null): string {
+  const cleanHarness = fromHarness?.trim();
+  return cleanHarness
+    ? `Continue from ${harnessDisplayLabel(cleanHarness)}`
+    : 'Continue from prior session';
+}
+
+/** Extract the final path segment (basename) from a POSIX or Windows path. */
+export function extractWorkspaceBasename(path: string | null | undefined): string {
+  if (typeof path !== 'string') return 'Workspace';
+  const trimmed = path.trim();
+  if (!trimmed) return 'Workspace';
+  const withoutTrailing = trimmed.replace(/[\\/]+$/, '');
+  if (!withoutTrailing) return trimmed;
+  const parts = withoutTrailing.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? withoutTrailing;
+}
+
+/** Validate a `WorkspaceCwdDto` returned by `acp_get_workspace_cwd` / `acp_set_workspace_cwd`. */
+export function parseWorkspaceCwdDto(raw: unknown): WorkspaceCwdDto | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.cwd !== 'string') return null;
+  const cwd = obj.cwd.trim();
+  if (!cwd || cwd.length > 4096 || CONTROL_CHAR_RE.test(cwd)) return null;
+  if (typeof obj.source !== 'string' || !WORKSPACE_CWD_SOURCE_SET.has(obj.source)) return null;
+  return {
+    cwd,
+    source: obj.source as WorkspaceCwdSource,
+  };
+}
+
+/** Plain-English explanation for every Rust `WorkspaceCwdError` / `Refusal` code. */
+export function describeWorkspaceCwdError(err: unknown): string {
+  const raw = typeof err === 'string'
+    ? err
+    : err && typeof err === 'object'
+      ? typeof (err as { reason?: unknown }).reason === 'string'
+        ? (err as { reason: string }).reason
+        : typeof (err as { message?: unknown }).message === 'string'
+          ? (err as { message: string }).message
+          : ''
+      : '';
+  const lower = raw.trim().toLowerCase();
+  if (lower.includes('thread_running') || lower.includes('threadrunning') || lower.includes('request_conflict')) {
+    return 'Stop the running turn before changing the workspace folder.';
+  }
+  if (lower.includes('unauthorized_window') || lower.includes('unauthorizedwindow')) {
+    return 'Workspace folder changes are only permitted from the authorized operator window.';
+  }
+  if (lower.includes('host_unavailable') || lower.includes('hostunavailable')) {
+    return 'Desktop host is currently unavailable.';
+  }
+  if (lower.includes('relative_path') || lower.includes('relativepath')) {
+    return 'Enter an absolute folder path (relative or ~ paths are not accepted).';
+  }
+  if (lower.includes('not_found') || lower.includes('notfound')) {
+    return 'That folder does not exist on disk.';
+  }
+  if (lower.includes('not_a_directory') || lower.includes('notadirectory')) {
+    return 'That path is not a directory.';
+  }
+  if (lower.includes('filesystem_root') || lower.includes('filesystemroot')) {
+    return 'The filesystem root cannot be selected as a workspace folder.';
+  }
+  if (lower.includes('home_directory') || lower.includes('homedirectory')) {
+    return 'Your home directory itself cannot be selected; choose a project subfolder.';
+  }
+  if (lower.includes('sensitive_directory') || lower.includes('sensitivedirectory')) {
+    return 'System, credential, or .git directories cannot be selected as a workspace folder.';
+  }
+  if (lower.includes('invalid_project_id') || lower.includes('invalidprojectid')) {
+    return 'Invalid project identifier.';
+  }
+  if (lower.includes('settings_io_failed') || lower.includes('settingsiofailed')) {
+    return 'Could not save the workspace folder to settings.';
+  }
+  if (lower.includes('invalid_path') || lower.includes('invalidpath')) {
+    return 'That path is invalid (empty, too long, UNC, or contains disallowed characters).';
+  }
+  return 'Could not change the workspace folder.';
+}
+
+export interface BrowseDirsResponse {
+  readonly current: string;
+  readonly parent: string | null;
+  readonly entries: readonly string[];
+}
+
+export function parseBrowseDirsResponse(raw: unknown): BrowseDirsResponse | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.current !== 'string' || !Array.isArray(obj.entries)) return null;
+  const current = obj.current.trim();
+  if (!current || CONTROL_CHAR_RE.test(current)) return null;
+  const parent = typeof obj.parent === 'string' && !CONTROL_CHAR_RE.test(obj.parent)
+    ? obj.parent.trim()
+    : null;
+  const entries = obj.entries
+    .slice(0, 200)
+    .flatMap((entry) => {
+      if (typeof entry !== 'string') return [];
+      const clean = entry.trim();
+      if (!clean || CONTROL_CHAR_RE.test(clean) || clean.includes('/') || clean.includes('\\') || clean === '..' || clean === '.') {
+        return [];
+      }
+      return [clean];
+    });
+  return { current, parent, entries };
+}
+
+function isWindowsStylePath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path);
+}
+
+function isAbsolutePathString(path: string): boolean {
+  return path.startsWith('/') || isWindowsStylePath(path);
+}
+
+function joinPlatformPath(base: string, relativePath: string): string {
+  const win = isWindowsStylePath(base);
+  const sep = win ? '\\' : '/';
+  const cleanBase = base.replace(/[\\/]+$/, '');
+  const segments = relativePath
+    .split(/[\\/]/)
+    .filter((seg) => seg.length > 0 && seg !== '.');
+  if (segments.length === 0) return cleanBase || sep;
+  return `${cleanBase}${sep}${segments.join(sep)}`;
+}
+
+/**
+ * Infer the absolute root directory backing `/api/browse-dirs` by matching one
+ * of the root directory entries against an ancestor segment of `currentCwd`.
+ */
+export function inferBrowseRoot(
+  currentCwd: string | null | undefined,
+  rootEntries: readonly string[],
+): string | null {
+  if (!currentCwd || !isAbsolutePathString(currentCwd) || rootEntries.length === 0) return null;
+  const win = isWindowsStylePath(currentCwd);
+  const entrySet = new Set(win ? rootEntries.map((e) => e.toLowerCase()) : rootEntries);
+  const trimmed = currentCwd.replace(/[\\/]+$/, '');
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  if (win) {
+    // parts[0] is e.g. 'C:'
+    for (let i = parts.length - 1; i >= 1; i -= 1) {
+      const seg = parts[i] ?? '';
+      if (entrySet.has(seg.toLowerCase())) {
+        return i === 1 ? `${parts[0]}\\` : `${parts[0]}\\${parts.slice(1, i).join('\\')}`;
+      }
+    }
+    return null;
+  }
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const seg = parts[i] ?? '';
+    if (entrySet.has(seg)) {
+      return i === 0 ? '/' : `/${parts.slice(0, i).join('/')}`;
+    }
+  }
+  return null;
+}
+
+/** Join a `/api/browse-dirs` relative `current` + optional `entryName` onto `browseRoot`. */
+export function resolveBrowseTargetPath(input: {
+  readonly browseRoot: string | null;
+  readonly browseCurrent: string;
+  readonly entryName?: string;
+}): string | null {
+  const relParts: string[] = [];
+  if (input.browseCurrent && input.browseCurrent !== '.') {
+    relParts.push(input.browseCurrent);
+  }
+  if (input.entryName) {
+    relParts.push(input.entryName);
+  }
+  const combined = relParts.join('/');
+  if (isAbsolutePathString(input.browseCurrent)) {
+    return input.entryName ? joinPlatformPath(input.browseCurrent, input.entryName) : input.browseCurrent;
+  }
+  if (!input.browseRoot) return null;
+  return joinPlatformPath(input.browseRoot, combined);
+}
 
 /**
  * Describe a provider's credential state strictly using metadata (`activeSource`,

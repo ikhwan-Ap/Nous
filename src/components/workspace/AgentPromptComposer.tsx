@@ -5,6 +5,15 @@ import * as React from 'react';
 import { Square } from 'lucide-react';
 import type { AgentComposerState } from '@/lib/acp-desk-actions';
 
+export const COMPOSER_MIN_ROWS = 2;
+export const COMPOSER_MAX_ROWS = 10;
+
+export function computeComposerRows(draft: string): number {
+  if (!draft) return COMPOSER_MIN_ROWS;
+  const lineCount = draft.split('\n').length;
+  return Math.min(COMPOSER_MAX_ROWS, Math.max(COMPOSER_MIN_ROWS, lineCount));
+}
+
 export interface AgentPromptComposerProps {
   readonly draft: string;
   readonly composer: AgentComposerState;
@@ -22,6 +31,25 @@ export function AgentPromptComposer({
   onSubmit,
   onInterrupt,
 }: AgentPromptComposerProps): React.ReactElement {
+  const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const rows = computeComposerRows(draft);
+
+  React.useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || typeof window === 'undefined') return;
+    el.style.height = 'auto';
+    const computed = window.getComputedStyle(el);
+    const lineHeight = Number.parseFloat(computed.lineHeight) || 20;
+    const paddingTop = Number.parseFloat(computed.paddingTop) || 0;
+    const paddingBottom = Number.parseFloat(computed.paddingBottom) || 0;
+    const maxHeight = Math.ceil(lineHeight * COMPOSER_MAX_ROWS + paddingTop + paddingBottom);
+    const nextHeight = Math.min(el.scrollHeight, maxHeight);
+    if (nextHeight > 0) {
+      el.style.height = `${nextHeight}px`;
+    }
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden';
+  }, [draft]);
+
   return (
     <form
       className="flex flex-none items-end gap-2 border-t border-border px-4 py-3"
@@ -32,8 +60,9 @@ export function AgentPromptComposer({
     >
       <label htmlFor="agent-prompt" className="sr-only">Prompt</label>
       <textarea
+        ref={textareaRef}
         id="agent-prompt"
-        rows={2}
+        rows={rows}
         value={draft}
         disabled={composer.disabled}
         onChange={(event) => onDraftChange(event.target.value)}
@@ -47,7 +76,7 @@ export function AgentPromptComposer({
           if (composer.canSubmit) onSubmit();
         }}
         placeholder={composer.placeholder}
-        className="min-w-0 flex-1 resize-none bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
+        className="min-w-0 flex-1 resize-none bg-transparent text-[13px] leading-5 text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
       />
       {composer.mode === 'stop' ? (
         <button

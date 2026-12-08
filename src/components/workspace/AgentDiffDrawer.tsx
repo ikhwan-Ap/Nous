@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Ikhwan Aditya Putra
 
 import React from 'react';
-import { Check, Copy, GitBranch, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Check, Copy, GitBranch, RefreshCw, X } from 'lucide-react';
 import type { GitFileDiff, GitSnapshot } from '@/lib/acp-desk';
 
 export const DIFF_DRAWER_CHANNEL_BANNER =
@@ -99,7 +99,9 @@ export function AgentDiffDrawer({
   const diffLines = activeText ? activeText.split('\n') : [];
   const headSha = snapshot?.headSha ?? null;
   const baseSha = snapshot?.baseSha ?? null;
+  const aheadCommits = snapshot?.aheadCommits ?? [];
   const changedFiles = snapshot?.changedFiles ?? [];
+  const sensitiveFiles = snapshot?.sensitiveChangedFiles ?? [];
 
   const copyHeadSha = () => {
     const sha = headSha || baseSha;
@@ -126,6 +128,7 @@ export function AgentDiffDrawer({
             {headSha ? (
               <button
                 type="button"
+                data-diff-sha-range="true"
                 onClick={copyHeadSha}
                 title={`Copy full SHA ${headSha}`}
                 className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-px font-mono text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -133,6 +136,7 @@ export function AgentDiffDrawer({
                 {baseSha && baseSha !== headSha
                   ? `${baseSha.slice(0, 7)} → ${headSha.slice(0, 7)}`
                   : headSha.slice(0, 7)}
+                {aheadCommits.length > 0 ? ` (+${aheadCommits.length})` : ''}
                 {copiedSha ? (
                   <Check aria-hidden="true" className="h-2.5 w-2.5 text-emerald-500" />
                 ) : (
@@ -182,6 +186,43 @@ export function AgentDiffDrawer({
       <p className="flex-none border-b border-border bg-muted/50 px-3 py-1.5 text-[11px] text-muted-foreground">
         {DIFF_DRAWER_CHANNEL_BANNER}
       </p>
+
+      {sensitiveFiles.length > 0 ? (
+        <div
+          role="alert"
+          data-diff-sensitive-files="true"
+          className="flex-none border-b border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-foreground"
+        >
+          <p className="flex items-center gap-1.5 font-medium text-amber-800 dark:text-amber-200">
+            <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+            Sensitive {sensitiveFiles.length === 1 ? 'file' : 'files'} modified ({sensitiveFiles.length}) — contents hidden
+          </p>
+          <p className="mt-1 font-mono text-[10px] text-foreground">{sensitiveFiles.join(', ')}</p>
+        </div>
+      ) : null}
+
+      {aheadCommits.length > 0 ? (
+        <div
+          role="region"
+          aria-label="Ahead commits"
+          data-diff-ahead-commits="true"
+          className="flex-none border-b border-border px-3 py-2"
+        >
+          <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+            Commits since base (+{aheadCommits.length})
+          </p>
+          <ul className="max-h-24 space-y-1 overflow-y-auto text-[11px]">
+            {aheadCommits.map((commit) => (
+              <li key={commit.sha} className="flex items-baseline gap-1.5">
+                <span className="shrink-0 font-mono text-[10px] text-primary">
+                  {commit.shortSha}
+                </span>
+                <span className="truncate text-foreground">{commit.subject || '(no subject)'}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       {changedFiles.length > 0 ? (
         <div className="flex-none border-b border-border px-3 py-2">

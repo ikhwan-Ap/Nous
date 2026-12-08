@@ -103,11 +103,20 @@ function serveDist(): Promise<TestServer> {
         res.on('close', () => held.delete(res));
         return;
       }
+      const parsedUrl = new URL(req.url ?? '/', 'http://localhost');
       const body = path === '/api/project'
         ? { activeProject: 'nous', known: [{ slug: 'nous', label: 'nous' }] }
         : path === '/api/session'
           ? { projectSlug: 'nous', sessionToken: 'browser-desk-session' }
-          : path === '/api/lifecycle/recent-work'
+          : path === '/api/browse-dirs'
+            ? (() => {
+                const sub = parsedUrl.searchParams.get('path') || '';
+                if (sub === 'nous-live') {
+                  return { current: 'nous-live', parent: '.', entries: ['us19r', 'us20'] };
+                }
+                return { current: '.', parent: null, entries: ['nous-live', 'other-repo'] };
+              })()
+            : path === '/api/lifecycle/recent-work'
             ? {
                 state: 'ready',
                 projectSlug: 'nous',
@@ -201,6 +210,8 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
   }
 
   let activeHarness = cfg.initialHarness || 'cursor-agent';
+  let workspaceCwd = cfg.initialWorkspaceCwd || '/workspace/nous-live/us19r';
+  let workspaceCwdSource = cfg.initialWorkspaceCwdSource || 'settings';
   let hideThirdPartyAgyModels = false;
   let autoFallbackEnabled = true;
   let cursorConfigured = false;
@@ -298,7 +309,11 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
       ],
     },
   ];
-  const liveThreads = cfg.emptyInitialState ? [] : defaultLiveThreads;
+  const liveThreads = cfg.emptyInitialState
+    ? []
+    : Array.isArray(cfg.liveThreadsOverride)
+      ? cfg.liveThreadsOverride
+      : defaultLiveThreads;
 
   const defaultResumableRows = [
     {
@@ -662,6 +677,9 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
         return { executionId: execId, k5Attached: false };
       }
       if (command === 'acp_git_snapshot') {
+        if (cfg.gitSnapshotOverride) {
+          return cfg.gitSnapshotOverride;
+        }
         return {
           branch: 'gemini/us-08-settings-resume',
           baseSha: '1111111111111111111111111111111111111111',
@@ -672,7 +690,31 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
           changedFiles: [
             { path: 'src/components/workspace/AgentDesk.tsx', status: 'modified', additions: 42, deletions: 4 },
           ],
+          sensitiveChangedFiles: [],
         };
+      }
+      if (command === 'acp_get_workspace_cwd') {
+        return { cwd: workspaceCwd, source: workspaceCwdSource };
+      }
+      if (command === 'acp_set_workspace_cwd') {
+        const nextPath = args && typeof args.path === 'string' ? args.path.trim() : '';
+        if (cfg.refuseWorkspaceCwdNext) {
+          const code = cfg.refuseWorkspaceCwdNext;
+          cfg.refuseWorkspaceCwdNext = null;
+          throw code;
+        }
+        if (liveThreads.some((t) => t.status === 'running')) {
+          throw 'thread_running';
+        }
+        if (nextPath === '/etc' || nextPath.startsWith('/etc/')) {
+          throw 'sensitive_directory';
+        }
+        if (!nextPath || !nextPath.startsWith('/')) {
+          throw 'relative_path';
+        }
+        workspaceCwd = nextPath;
+        workspaceCwdSource = 'settings';
+        return { cwd: workspaceCwd, source: workspaceCwdSource };
       }
       if (command === 'acp_file_diff') {
         return {
@@ -987,9 +1029,9 @@ describe('ACP desk US-08 dark & light browser matrix', () => {
     test(`${theme}: AgentDesk, SettingsDrawer (keychain redaction, OQ-1/OQ-2/OQ-4, jev K2), OQ-4 replay confirm, H9 Resume & Continue, and AgentRecordedPanel`, async () => {
       const { context, page, consoleErrors, pageErrors } = await openDeskPage(theme);
       try {
-        // 1. Single h1, zero horizontal overflow, timeline cards, and AgentRecordedPanel (K5 + activeSource + deep links).
+        // 1. Single h1 (unified desk header showing Folder / Thread title), zero horizontal overflow, timeline cards, and AgentRecordedPanel (K5 + activeSource + deep links).
         const h1Texts = await page.locator('h1').allTextContents();
-        assert.deepEqual(h1Texts, ['Agent']);
+        assert.deepEqual(h1Texts, ['Inspect adapter <img src=x onerror=window.__xssTriggered=1>']);
         const overflow = await page.evaluate(
           () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
         );
@@ -1004,7 +1046,9 @@ describe('ACP desk US-08 dark & light browser matrix', () => {
         await contextChip.waitFor({ state: 'visible' });
         assert.equal((await contextChip.innerText()).trim(), 'Task context attached');
         assert.equal(await contextChip.getAttribute('title'), 'Task context capsule: cap-us08-abcdef1234');
-        await recordedPanel.getByText('source: cli_login').waitFor({ state: 'visible' });
+        const sourcePill = recordedPanel.locator('[data-recorded-active-source="cli_login"]');
+        await sourcePill.waitFor({ state: 'visible' });
+        assert.equal((await sourcePill.innerText()).trim(), 'CLI sign-in');
         assert.equal(await recordedPanel.locator('a[href="/evidence"]').count(), 0);
         assert.equal(await recordedPanel.locator('a[href="/checks"]').count(), 0);
 
@@ -1359,9 +1403,9 @@ describe('ACP desk US-08 dark & light browser matrix', () => {
         assert.equal(await harnessGroup.locator('button[data-harness-kind="grok-build"]').count(), 0);
         assert.equal(await harnessGroup.locator('button[data-harness-kind="claude-code"]').count(), 0);
 
-        // Agy with signedIn: null renders "unverified" (never "installed" or masked by version).
+        // Agy with signedIn: null renders "sign-in not checked" (never "installed" or masked by version).
         const agyBadge = harnessGroup.locator('button[data-harness-kind="agy"] [data-harness-status]');
-        assert.equal((await agyBadge.innerText()).trim().toLowerCase(), 'unverified');
+        assert.equal((await agyBadge.innerText()).trim().toLowerCase(), 'sign-in not checked');
         assert.equal(await agyBadge.getAttribute('data-harness-status'), 'unverified');
 
         // Cursor is signed in -> loginHint stays hidden even with 0 threads.
@@ -1412,6 +1456,215 @@ describe('ACP desk US-08 dark & light browser matrix', () => {
           { command: 'acp_open', args: { session: 'browser-desk-session' } },
           { command: 'acp_prompt', args: { executionId: 'desktop.exec.draft1', text: 'Start a new Antigravity task' } },
         ]);
+
+        assert.deepEqual(consoleErrors, [], `${theme} console errors: ${JSON.stringify(consoleErrors)}`);
+        assert.deepEqual(pageErrors, [], `${theme} page errors: ${JSON.stringify(pageErrors)}`);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`${theme}: US-19 WorkspaceFolderChip, safe AgentMarkdown, per-turn tools, sensitive banner, timeout label, live branch chip & auto-grow composer`, async () => {
+      const { context, page, consoleErrors, pageErrors } = await openDeskPage(theme, {
+        mockClipboard: true,
+        refuseWorkspaceCwdNext: 'thread_running',
+        gitSnapshotOverride: {
+          branch: 'gemini/us-19-recut',
+          baseSha: '1111111111111111111111111111111111111111',
+          headSha: '2222222222222222222222222222222222222222',
+          aheadCommits: [
+            { sha: '2222222222222222222222222222222222222222', shortSha: '2222222', subject: 'US-19 timeline polish' },
+          ],
+          changedFiles: [
+            { path: 'src/components/workspace/AgentMarkdown.tsx', status: 'added', additions: 140, deletions: 0 },
+          ],
+          sensitiveChangedFiles: ['.env', '.git/hooks/pre-commit'],
+        },
+        liveThreadsOverride: [
+          {
+            executionId: 'desktop.exec.live1',
+            priorExecutionId: 'desktop.exec.resumable2',
+            title: 'Continue from desktop.exec.resumable2',
+            status: 'waiting',
+            harness: 'cursor-agent',
+            messages: [
+              { role: 'user', text: 'Turn 1: **literal user text**', turnIndex: 1 },
+              {
+                role: 'agent',
+                text: [
+                  'Turn 1 reply with **bold**, `inlineFn()`, [Safe Docs](https://example.com/docs), and [Bad JS](javascript:alert(1)).',
+                  '',
+                  '<script>window.__xssTriggered=1</script> <img src=x onerror=window.__xssTriggered=1>',
+                  '',
+                  '```ts',
+                  'export const ok = true;',
+                  '```',
+                ].join('\n'),
+                turnIndex: 1,
+              },
+              { role: 'user', text: 'Turn 2: follow up prompt', turnIndex: 2 },
+              { role: 'agent', text: 'Turn 2 reply complete.', turnIndex: 2 },
+            ],
+            tools: [
+              {
+                id: 'tool-turn-1',
+                name: 'edit',
+                category: 'write',
+                title: 'Edit alpha.ts',
+                status: 'completed',
+                target: 'src/alpha.ts',
+                diff: '',
+                sha: '',
+                turnIndex: 1,
+              },
+              {
+                id: 'tool-turn-2',
+                name: 'edit',
+                category: 'write',
+                title: 'Edit beta.ts',
+                status: 'completed',
+                target: 'src/beta.ts',
+                diff: '',
+                sha: '',
+                turnIndex: 2,
+              },
+            ],
+            plan: [],
+            files: [],
+            openedFiles: [],
+            editedFiles: [],
+            usage: '',
+            baseSha: '1111111111111111111111111111111111111111',
+            headSha: '2222222222222222222222222222222222222222',
+            thinkingActive: false,
+            thinkingMs: 0,
+            configOptions: [],
+          },
+        ],
+      });
+      try {
+        // 1. Unified header: WorkspaceFolderChip basename + "/" + Jargon #6 mapped thread title (never desktop.exec.*).
+        assert.equal(await page.locator('[aria-label="Work identity"]').count(), 0);
+        const h1Texts = await page.locator('h1').allTextContents();
+        assert.deepEqual(h1Texts, ['Continue from Agy']);
+        const folderChip = page.locator('button[data-workspace-folder-chip="true"]');
+        await folderChip.waitFor({ state: 'visible' });
+        assert.equal((await folderChip.innerText()).trim(), 'us19r');
+        assert.equal(await folderChip.getAttribute('title'), '/workspace/nous-live/us19r');
+
+        // 2. Folder picker opens, lists /api/browse-dirs entries, respects Rust thread_running refusal, then switches folder.
+        await folderChip.click();
+        const pickerDialog = page.locator('div[role="dialog"][aria-label="Choose workspace folder"]');
+        await pickerDialog.waitFor({ state: 'visible' });
+        await pickerDialog.getByRole('button', { name: 'Use other-repo' }).waitFor({ state: 'visible' });
+
+        // First apply hits mocked Rust `thread_running` refusal and shows visible alert without changing cwd.
+        await pickerDialog.getByRole('button', { name: 'Use other-repo' }).click();
+        await pickerDialog.locator('[data-workspace-error="true"]').getByText(/Stop the running turn/).waitFor({ state: 'visible' });
+        assert.equal((await folderChip.innerText()).trim(), 'us19r');
+
+        // Second apply succeeds and updates chip basename to other-repo.
+        await pickerDialog.getByRole('button', { name: 'Use other-repo' }).click();
+        await pickerDialog.waitFor({ state: 'hidden' });
+        await page.waitForFunction(
+          () => document.querySelector('button[data-workspace-folder-chip="true"]')?.textContent?.trim() === 'other-repo',
+        );
+
+        // Same control reachable from SettingsDrawer and switches back cleanly.
+        await page.getByRole('button', { name: 'Open settings' }).click();
+        const settingsDrawer = page.locator('aside[role="dialog"][aria-label="Settings"]');
+        await settingsDrawer.waitFor({ state: 'visible' });
+        const wsSection = settingsDrawer.locator('[data-workspace-folder-section="true"]');
+        await wsSection.waitFor({ state: 'visible' });
+        const wsInput = wsSection.locator('input[aria-label="Workspace folder path"]');
+        await wsInput.fill('/workspace/nous-live/us19r');
+        await wsSection.getByRole('button', { name: 'Apply' }).click();
+        await page.waitForFunction(
+          () => document.querySelector('button[data-workspace-folder-chip="true"]')?.textContent?.trim() === 'us19r',
+        );
+        await settingsDrawer.getByRole('button', { name: 'Close settings' }).click();
+        await settingsDrawer.waitFor({ state: 'hidden' });
+
+        // 3. Exactly one "Recorded in Nous" panel (duplicate inline timeline block removed), collapsed by default after Turn 1.
+        assert.equal(await page.locator('h2', { hasText: 'Recorded in Nous' }).count(), 1);
+        const recordedToggle = page.locator('[data-recorded-panel="true"] button[aria-expanded]');
+        assert.equal(await recordedToggle.getAttribute('aria-expanded'), 'false');
+        await recordedToggle.click();
+        assert.equal(await recordedToggle.getAttribute('aria-expanded'), 'true');
+
+        // 4. Safe AgentMarkdown (fenced code block + Copy, safe https link, hostile script/js link neutralized).
+        const codeCopyBtn = page.locator('[data-markdown-code-block="true"] button[aria-label="Copy ts code"]');
+        await codeCopyBtn.waitFor({ state: 'visible' });
+        await codeCopyBtn.click();
+        await page.locator('[data-markdown-code-block="true"]').getByText('Copied').waitFor({ state: 'visible' });
+        const copied = await page.evaluate(() => (window as unknown as { __copiedTexts: string[] }).__copiedTexts);
+        assert.ok(copied.includes('export const ok = true;'));
+        assert.equal(await page.locator('a[href^="javascript:"]').count(), 0);
+        const safeLink = page.locator('a[href="https://example.com/docs"]');
+        assert.equal(await safeLink.getAttribute('rel'), 'noopener noreferrer');
+
+        // 5. Per-turn tool grouping: Turn 1 tool stays inside Turn 1 above Turn 2 prompt.
+        const turn1Block = page.locator('[data-timeline-turn="1"]');
+        const turn2Block = page.locator('[data-timeline-turn="2"]');
+        await turn1Block.getByText('Edit alpha.ts').waitFor({ state: 'visible' });
+        assert.equal(await turn1Block.getByText('Edit beta.ts').count(), 0);
+        await turn2Block.getByText('Edit beta.ts').waitFor({ state: 'visible' });
+        assert.equal(await turn2Block.getByText('Edit alpha.ts').count(), 0);
+
+        // 6. Sensitive changed files banner shows count + names (never contents).
+        const sensitiveBanner = page.locator('[data-sensitive-files-banner="true"]');
+        await sensitiveBanner.waitFor({ state: 'visible' });
+        const bannerText = await sensitiveBanner.innerText();
+        assert.match(bannerText, /Sensitive files modified \(2\)/);
+        assert.match(bannerText, /\.env/);
+        assert.match(bannerText, /\.git\/hooks\/pre-commit/);
+
+        // 7. Timed-out permission row renders "Permission timed out (60s) — cancelled".
+        await page.evaluate(() => {
+          const emit = (window as unknown as { __emitNousAcp: (p: unknown) => void }).__emitNousAcp;
+          emit({
+            executionId: 'desktop.exec.live1',
+            kind: 'permission_pending',
+            requestId: 'perm-timeout-browser',
+            title: 'Write .env',
+            category: 'write',
+            target: '.env',
+            allowThreadOption: false,
+            options: [{ optionId: 'allow_once', label: 'Allow', kind: 'allow_once' }],
+          });
+          emit({
+            executionId: 'desktop.exec.live1',
+            kind: 'permission',
+            requestId: 'perm-timeout-browser',
+            title: 'Write .env',
+            decision: 'denied',
+            status: 'cancelled',
+          });
+        });
+        await page.locator('[data-permission-timeout="true"]').getByText('Permission timed out (60s) — cancelled').waitFor({ state: 'visible' });
+
+        // 8. Live branch chip shows branch @ short headSha; baseSha -> headSha (+1) lives in Diff Drawer.
+        const branchChip = page.locator('button[data-branch-chip="true"]');
+        const branchText = (await branchChip.innerText()).replace(/\s+/g, ' ').trim();
+        assert.match(branchText, /gemini\/us-19-recut @ 2222222/);
+        assert.doesNotMatch(branchText, /1111111/);
+        await page.getByRole('button', { name: /Changes \(1\)/ }).click();
+        const diffDrawer = page.locator('aside[role="dialog"][aria-label="Workspace diff drawer"]');
+        await diffDrawer.waitFor({ state: 'visible' });
+        assert.match(await diffDrawer.locator('[data-diff-sha-range="true"]').innerText(), /1111111 → 2222222 \(\+1\)/);
+        await diffDrawer.locator('[data-diff-ahead-commits="true"]').getByText('US-19 timeline polish').waitFor({ state: 'visible' });
+        await diffDrawer.locator('[data-diff-sensitive-files="true"]').waitFor({ state: 'visible' });
+        await diffDrawer.getByRole('button', { name: 'Close diff drawer' }).click();
+
+        // 9. Composer auto-grows up to 10 rows.
+        const composerInput = page.locator('#agent-prompt');
+        await composerInput.fill('line1\nline2\nline3\nline4\nline5\nline6');
+        assert.equal(await composerInput.getAttribute('rows'), '6');
+        await composerInput.fill('x\n'.repeat(15));
+        assert.equal(await composerInput.getAttribute('rows'), '10');
+
+        const xssCount = await page.evaluate(() => (window as unknown as { __xssTriggered: number }).__xssTriggered);
+        assert.equal(xssCount, 0, 'XSS payload in markdown or title must never execute');
 
         assert.deepEqual(consoleErrors, [], `${theme} console errors: ${JSON.stringify(consoleErrors)}`);
         assert.deepEqual(pageErrors, [], `${theme} page errors: ${JSON.stringify(pageErrors)}`);

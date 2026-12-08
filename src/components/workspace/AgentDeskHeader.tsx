@@ -3,9 +3,11 @@
 
 import * as React from 'react';
 import { Check, Copy, Settings } from 'lucide-react';
+import { WorkspaceFolderChip } from '@/components/workspace/WorkspaceFolderChip';
 import { ClaudeLoginNotice } from '@/integrations/claude/ClaudeLoginNotice';
 import type { HarnessCard } from '@/lib/acp-desk-actions';
 import { describeHarnessReadinessBadge } from '@/lib/acp-desk-options';
+import type { WorkspaceCwdDto } from '@/lib/settings-types';
 
 export interface AgentDeskHeaderProps {
   readonly harness: string;
@@ -14,6 +16,9 @@ export interface AgentDeskHeaderProps {
   readonly topBarHarnesses: readonly HarnessCard[];
   readonly catalogLoaded: boolean;
   readonly selectedHarnessCard: HarnessCard | null;
+  readonly threadTitle?: string | null;
+  readonly workspaceCwd?: WorkspaceCwdDto | null;
+  readonly isDesktop?: boolean;
   readonly controlBusy: boolean;
   readonly notice: string | null;
   readonly refusalReason: string | null;
@@ -23,15 +28,18 @@ export interface AgentDeskHeaderProps {
   readonly onSelectHarness: (kind: string) => void;
   readonly onOpenSettings: () => void;
   readonly onCopyLoginHint: () => void;
+  readonly onWorkspaceCwdChanged?: (next: WorkspaceCwdDto) => void;
 }
 
 export function AgentDeskHeader({
   harness,
   activeHarness,
-  harnesses,
   topBarHarnesses,
   catalogLoaded,
   selectedHarnessCard,
+  threadTitle = null,
+  workspaceCwd = null,
+  isDesktop,
   controlBusy,
   notice,
   refusalReason,
@@ -41,15 +49,23 @@ export function AgentDeskHeader({
   onSelectHarness,
   onOpenSettings,
   onCopyLoginHint,
+  onWorkspaceCwdChanged,
 }: AgentDeskHeaderProps): React.ReactElement {
   return (
     <>
       <div className="flex flex-none items-center justify-between gap-3 border-b border-border px-4 py-2">
-        <div className="min-w-0">
-          <h1 className="text-[13px] font-medium text-foreground">Agent</h1>
-          <p className="truncate text-[11px] text-muted-foreground">
-            {(harnesses.find((card) => card.kind === harness)?.label ?? 'Checking the harness')} over ACP. Turns are recorded in Nous as evidence, not as a chat log.
-          </p>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <WorkspaceFolderChip
+            cwd={workspaceCwd?.cwd ?? null}
+            source={workspaceCwd?.source ?? null}
+            isDesktop={isDesktop}
+            disabled={controlBusy}
+            onWorkspaceChanged={onWorkspaceCwdChanged}
+          />
+          <span aria-hidden="true" className="flex-none text-[13px] text-muted-foreground">/</span>
+          <h1 className="min-w-0 truncate text-[13px] font-medium text-foreground">
+            {threadTitle || 'Agent'}
+          </h1>
         </div>
         <div className="flex items-center gap-1" role="group" aria-label="Harness">
           {topBarHarnesses.map((card) => {
@@ -66,7 +82,7 @@ export function AgentDeskHeader({
                 aria-pressed={harness === card.kind}
                 disabled={controlBusy}
                 data-harness-kind={card.kind}
-                title={[card.installed ? 'installed' : 'not installed', card.signedIn === true ? 'signed in' : card.signedIn === false ? 'signed out' : 'unverified (sign-in not checked)', card.version].filter(Boolean).join(', ')}
+                title={[card.installed ? 'installed' : 'not installed', card.signedIn === true ? 'signed in' : card.signedIn === false ? 'signed out' : 'sign-in not checked', card.version].filter(Boolean).join(', ')}
                 onClick={() => {
                   onSelectHarness(card.kind);
                 }}
@@ -110,7 +126,7 @@ export function AgentDeskHeader({
                 : selectedHarnessCard?.signedIn === false
                   ? `${selectedHarnessCard.label} is signed out.`
                   : selectedHarnessCard?.signedIn === null
-                    ? `${selectedHarnessCard.label} sign-in is unverified.`
+                    ? `${selectedHarnessCard.label} sign-in not checked.`
                     : 'No thread yet.'}
           </p>
           <div className="mt-1 flex items-center gap-2">

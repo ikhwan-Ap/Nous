@@ -5,6 +5,7 @@ import * as React from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import type { ThreadFallbackNotice } from '@/lib/acp-desk-types';
 import {
+  formatCredentialSourceLabel,
   harnessDisplayLabel,
   type FallbackReplayPromptModel,
 } from '@/lib/settings-logic';
@@ -32,7 +33,7 @@ export function AgentFallbackNoticeBanner({
     >
       <span>
         {notice.kind === 'confirmed'
-          ? `Fallback confirmed & switched ${harnessDisplayLabel(notice.fromHarness)} → ${harnessDisplayLabel(notice.toHarness)} (${notice.reasonCode}, source: ${notice.activeSource}). Recorded in Nous.`
+          ? `Fallback confirmed & switched ${harnessDisplayLabel(notice.fromHarness)} → ${harnessDisplayLabel(notice.toHarness)} (${notice.reasonCode}, ${formatCredentialSourceLabel(notice.activeSource)}). Recorded in Nous.`
           : `Replay declined or expired — zero bytes sent to ${harnessDisplayLabel(notice.toHarness)}.`}
       </span>
       <button

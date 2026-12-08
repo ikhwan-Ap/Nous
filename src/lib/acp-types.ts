@@ -207,6 +207,7 @@ export type AcpUpdatePayload =
       readonly title: string;
       readonly decision: string;
       readonly status: string;
+      readonly reasonCode?: string;
     }
   | AcpPermissionPendingPayload
   | {

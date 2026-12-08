@@ -3,7 +3,7 @@
 
 import React from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { SettingsDrawer } from '@/components/settings/SettingsDrawer';
 import {
@@ -22,7 +22,7 @@ import {
 } from '@/components/workspace/AgentPermissionBar';
 import { AgentPromptComposer } from '@/components/workspace/AgentPromptComposer';
 import { AgentRecordedPanel } from '@/components/workspace/AgentRecordedPanel';
-import { AgentThreadSidebar } from '@/components/workspace/AgentThreadSidebar';
+import { AgentThreadSidebar, visibleThreadTitle } from '@/components/workspace/AgentThreadSidebar';
 import { AgentThreadToolbar } from '@/components/workspace/AgentThreadToolbar';
 import { AgentTimeline } from '@/components/workspace/AgentTimeline';
 import { bootstrapDesktopSession, desktopSessionToken } from '@/lib/desktop-api-transport';
@@ -74,12 +74,14 @@ import {
   harnessDisplayLabel,
   listContinueTargets,
   parseResumableThreads,
+  parseWorkspaceCwdDto,
   respondFallbackReplayViaHost,
   resumeThreadViaHost,
 } from '@/lib/settings-logic';
 import type {
   ContextStatusDto,
   ResumableThreadRow,
+  WorkspaceCwdDto,
 } from '@/lib/settings-types';
 import { ClaudeLoginNotice } from '@/integrations/claude/ClaudeLoginNotice';
 
@@ -133,13 +135,13 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
   const [diffError, setDiffError] = React.useState<string | null>(null);
   const [copiedSha, setCopiedSha] = React.useState(false);
   const [copiedLoginHint, setCopiedLoginHint] = React.useState(false);
-  const [commitsOpen, setCommitsOpen] = React.useState(false);
   const [recordingSha, setRecordingSha] = React.useState(false);
   const [shaRecorded, setShaRecorded] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [resumableRows, setResumableRows] = React.useState<ResumableThreadRow[]>([]);
   const [respondingReplayId, setRespondingReplayId] = React.useState<string | null>(null);
   const [continuingHarness, setContinuingHarness] = React.useState<string | null>(null);
+  const [workspaceCwd, setWorkspaceCwd] = React.useState<WorkspaceCwdDto | null>(null);
 
   const composingRef = React.useRef(false);
   const sendingTargetsRef = React.useRef<Set<string>>(new Set());
@@ -248,6 +250,13 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
       } catch {
         // Default hideThirdPartyAgyModels stays false per OQ-2.
       }
+      try {
+        const rawCwd = await invoke('acp_get_workspace_cwd');
+        const parsedCwd = parseWorkspaceCwdDto(rawCwd);
+        if (parsedCwd) setWorkspaceCwd(parsedCwd);
+      } catch {
+        // Optional in preview environments without Tauri workspace IPC.
+      }
       await refreshPendingPermissions();
     } catch {
       setNotice('This window cannot reach the desktop host.');
@@ -307,6 +316,27 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
 
   const visibleThreads = mergeResumableThreads(threads, resumableRows, recorded);
   const selected = visibleThreads.find((thread) => thread.executionId === selectedId) ?? null;
+  const priorHarnessByExecutionId = React.useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const item of visibleThreads) {
+      if (item.harness) map[item.executionId] = item.harness;
+    }
+    return map;
+  }, [visibleThreads]);
+  const selectedPriorHarness = selected?.priorExecutionId
+    ? (selected.handoffContext?.fromHarness ?? priorHarnessByExecutionId[selected.priorExecutionId] ?? null)
+    : null;
+  const desktopRuntime = isTauri();
+  const handleWorkspaceCwdChanged = React.useCallback((next: WorkspaceCwdDto) => {
+    setWorkspaceCwd(next);
+    setNotice(null);
+    setRefusalReason(null);
+    if (next.source !== 'env') {
+      setDiffDrawerOpen(false);
+      setSelectedId(null);
+    }
+    void refresh();
+  }, [refresh]);
 
   React.useEffect(() => {
     if (!selected || selected.historical) return;
@@ -831,6 +861,9 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
         topBarHarnesses={topBarHarnesses}
         catalogLoaded={catalog.length > 0}
         selectedHarnessCard={selectedHarnessCard}
+        threadTitle={selected ? visibleThreadTitle(selected, selectedPriorHarness) : null}
+        workspaceCwd={workspaceCwd}
+        isDesktop={desktopRuntime}
         controlBusy={controlBusy}
         notice={notice}
         refusalReason={refusalReason}
@@ -840,20 +873,20 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
         onSelectHarness={(kind) => { void selectHarness(kind); }}
         onOpenSettings={() => setSettingsOpen(true)}
         onCopyLoginHint={copyLoginHint}
+        onWorkspaceCwdChanged={handleWorkspaceCwdChanged}
       />
       <div className="flex min-h-0 flex-1">
         <AgentThreadSidebar
           threads={visibleThreads}
           selectedId={selectedId}
+          priorHarnessByExecutionId={priorHarnessByExecutionId}
           onSelect={(id) => {
             setSelectedId(id);
-            setCommitsOpen(false);
           }}
           onCreate={() => { void openThread(); }}
           onOpenHistory={(executionId) => { void openHistory(executionId); }}
           onSelectResumable={(executionId) => {
             setSelectedId(executionId);
-            setCommitsOpen(false);
           }}
           creating={controlBusy}
         />
@@ -864,9 +897,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
             usageSummary={usageSummary}
             gitSnapshot={gitSnapshot}
             activeHeadSha={activeHeadSha}
-            activeBaseSha={activeBaseSha}
             copiedSha={copiedSha}
-            commitsOpen={commitsOpen}
             changedCount={changedCount}
             threadConfigOptions={threadConfigOptions}
             hideThirdPartyAgyModels={hideThirdPartyAgyModels}
@@ -879,7 +910,6 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
             continueTargets={continueTargets}
             continuingHarness={continuingHarness}
             onCopyActiveSha={copyActiveSha}
-            onToggleCommits={() => setCommitsOpen((prev) => !prev)}
             onOpenDiff={() => handleOpenDiff()}
             onSelectConfigOption={(configId, value) => {
               void handleSelectConfigOption(configId, value);
@@ -921,7 +951,11 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
           )}
 
           {selected ? (
-            <AgentRecordedPanel thread={selected} evidence={evidence} />
+            <AgentRecordedPanel
+              thread={selected}
+              evidence={evidence}
+              priorHarness={selectedPriorHarness}
+            />
           ) : null}
 
           <AgentFallbackReplayBar
@@ -980,6 +1014,9 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
       <SettingsDrawer
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        isDesktop={desktopRuntime}
+        workspaceCwd={workspaceCwd}
+        onWorkspaceCwdChanged={handleWorkspaceCwdChanged}
         advertisedModelsByHarness={advertisedModelsByHarness}
         onSettingsUpdated={(updatedView) => {
           setEffectiveSettings(updatedView.effective);
