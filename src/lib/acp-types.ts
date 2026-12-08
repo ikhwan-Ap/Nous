@@ -12,6 +12,8 @@ export type AcpHarnessKind = (typeof ACP_HARNESS_KINDS)[number];
 export const CONTINUITY_HANDOFF_HEADER = '[Nous Continuity Handoff v1]' as const;
 export const CONTINUITY_HANDOFF_FOOTER = '[/Nous Continuity Handoff]' as const;
 export const MAX_CONTINUITY_HANDOFF_BYTES = 12_288 as const;
+export const ACP_PROMPT_LIMIT_BYTES = 65_536 as const;
+export const ACP_TEXT_LIMIT = 64_000 as const;
 
 export type AcpRunStatus = 'idle' | 'running' | 'waiting' | 'done' | 'interrupted';
 
@@ -55,6 +57,7 @@ export interface AcpMessageDto {
   readonly role: AcpMessageRole;
   readonly text: string;
   readonly messageId?: string;
+  readonly turnIndex?: number;
 }
 
 export interface AcpToolRowDto {
@@ -66,6 +69,7 @@ export interface AcpToolRowDto {
   readonly target: string;
   readonly diff: string;
   readonly sha: string;
+  readonly turnIndex?: number;
 }
 
 export interface AcpPlanRowDto {
@@ -165,6 +169,7 @@ export type AcpUpdatePayload =
       readonly text: string;
       readonly status: AcpRunStatus | string;
       readonly messageId?: string;
+      readonly turnIndex?: number;
     }
   | {
       readonly executionId: string;
@@ -179,6 +184,7 @@ export type AcpUpdatePayload =
       readonly opened: boolean;
       readonly diff: string;
       readonly sha: string;
+      readonly turnIndex?: number;
     }
   | {
       readonly executionId: string;

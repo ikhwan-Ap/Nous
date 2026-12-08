@@ -11,18 +11,20 @@ use super::handoff_capsule::{
 pub use super::handoff_capsule::{
     CONTINUITY_HANDOFF_FOOTER, CONTINUITY_HANDOFF_HEADER, MAX_CONTINUITY_HANDOFF_BYTES,
 };
+use super::harnesses::claude::is_forbidden_claude_mode;
 use super::harnesses::driver_named;
 use super::protocol::{clip, is_forbidden_control_or_format_char, normalize_workspace_path};
 use super::provider_env::is_third_party_agy_model_id;
 use super::thread_index::ResumableThreadRow;
 use super::{
-    agy_missing_non_claude_default, initial_model_for_harness, parse_session_config_options,
-    usable_id, AcpReply, AcpRuntime, BoundedToolFact, ContinuityHandoffMetadata, Thread,
+    agy_missing_non_claude_default, config_option_value_ok, initial_model_for_harness,
+    parse_config_option_dto, parse_session_config_options, usable_id, AcpReply, AcpRuntime,
+    BoundedToolFact, ConfigOptionChoiceDto, ConfigOptionDto, ContinuityHandoffMetadata, Thread,
     ThreadFallbackState, TranscriptHold, HOST_STATE_POISONED,
 };
 use crate::settings_store::{is_valid_project_id, looks_like_raw_secret_token};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -280,7 +282,183 @@ impl AcpRuntime {
         thread.agent_bytes = prior.agent_bytes;
         thread.consumed_prompt_message_id = prior.consumed_prompt_message_id;
         thread.unconsumed_user_prompt = prior.unconsumed_user_prompt;
+        thread.turn_index = prior.turn_index;
         Ok(())
+    }
+
+    fn merge_set_option_response_into(
+        parsed_opts: &mut Vec<ConfigOptionDto>,
+        rpc_value: &Value,
+        config_id: &str,
+        value: &str,
+    ) {
+        if let Some(arr) = rpc_value.get("configOptions").and_then(Value::as_array) {
+            let parsed: Vec<ConfigOptionDto> = arr
+                .iter()
+                .take(16)
+                .filter_map(parse_config_option_dto)
+                .collect();
+            if !parsed.is_empty() {
+                *parsed_opts = parsed;
+            }
+        }
+        if let Some(opt) = parsed_opts.iter_mut().find(|opt| opt.id == config_id) {
+            opt.current_value = Some(value.to_string());
+        } else {
+            parsed_opts.push(ConfigOptionDto {
+                id: config_id.to_string(),
+                label: match config_id {
+                    "model" => "Model".into(),
+                    "mode" => "Mode".into(),
+                    other => clip(other, 80),
+                },
+                category: clip(config_id, 40),
+                kind: "select".into(),
+                current_value: Some(value.to_string()),
+                options: vec![ConfigOptionChoiceDto {
+                    id: value.to_string(),
+                    label: clip(value, 80),
+                    description: None,
+                }],
+            });
+        }
+    }
+
+    /// Re-apply locally persisted `selected_model` and `selected_options` after
+    /// `session/load` via `session/set_config_option` (or `session/set_mode`
+    /// when `config_id == "mode"` and the session uses ACP `modes`).
+    ///
+    /// Respects driver model validation, OQ-2 `agy` third-party model hiding,
+    /// and US-25 `claude-code` forbidden mode guards. Best-effort on RPC
+    /// rejection (never aborts a successful `session/load` unless host state is
+    /// poisoned).
+    pub(in crate::acp) fn reapply_persisted_thread_options(
+        self: &Arc<Self>,
+        acp_session_id: &str,
+        thread_harness: &str,
+        uses_modes: bool,
+        stored_model: Option<&str>,
+        stored_options: &BTreeMap<String, String>,
+        parsed_opts: &mut Vec<ConfigOptionDto>,
+    ) -> Result<Option<String>, &'static str> {
+        let mut applied_model: Option<String> = None;
+
+        let desired_model = stored_model
+            .or_else(|| stored_options.get("model").map(String::as_str))
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && config_option_value_ok(m));
+
+        if let Some(model_val) = desired_model {
+            let driver_ok = self
+                .with_driver(thread_harness, |driver| driver.accept_model(model_val))
+                .unwrap_or(false);
+            let hidden_third_party = thread_harness == "agy"
+                && is_third_party_agy_model_id(model_val)
+                && self.harness_policy_for("agy").hide_third_party_agy_models;
+            let listed_ok = parsed_opts
+                .iter()
+                .find(|opt| opt.id == "model" || opt.category == "model")
+                .is_none_or(|opt| {
+                    opt.options.is_empty() || opt.options.iter().any(|c| c.id == model_val)
+                });
+            if driver_ok && !hidden_third_party && listed_ok {
+                let already_current = parsed_opts
+                    .iter()
+                    .find(|opt| opt.id == "model" || opt.category == "model")
+                    .and_then(|opt| opt.current_value.as_deref())
+                    == Some(model_val);
+                if already_current {
+                    applied_model = Some(model_val.to_string());
+                } else {
+                    match self.request(
+                        "session/set_config_option",
+                        json!({
+                            "sessionId": acp_session_id,
+                            "configId": "model",
+                            "value": model_val,
+                        }),
+                        Duration::from_secs(15),
+                    ) {
+                        Ok(resp) => {
+                            Self::merge_set_option_response_into(
+                                parsed_opts,
+                                &resp,
+                                "model",
+                                model_val,
+                            );
+                            applied_model = Some(model_val.to_string());
+                        }
+                        Err(reason) if reason == HOST_STATE_POISONED => {
+                            return Err(HOST_STATE_POISONED);
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+
+        for (config_id, value) in stored_options {
+            if config_id == "model" {
+                continue;
+            }
+            if !usable_id(config_id) || !config_option_value_ok(value) {
+                continue;
+            }
+            if thread_harness == "claude-code"
+                && config_id == "mode"
+                && is_forbidden_claude_mode(value)
+            {
+                continue;
+            }
+            let listed_ok = parsed_opts
+                .iter()
+                .find(|opt| opt.id == *config_id)
+                .is_none_or(|opt| {
+                    opt.options.is_empty() || opt.options.iter().any(|c| c.id == *value)
+                });
+            if !listed_ok {
+                continue;
+            }
+            let already_current = parsed_opts
+                .iter()
+                .find(|opt| opt.id == *config_id)
+                .and_then(|opt| opt.current_value.as_deref())
+                == Some(value.as_str());
+            if already_current {
+                continue;
+            }
+            let rpc_result = if config_id == "mode" && uses_modes {
+                self.request(
+                    "session/set_mode",
+                    json!({
+                        "sessionId": acp_session_id,
+                        "modeId": value,
+                    }),
+                    Duration::from_secs(15),
+                )
+            } else {
+                self.request(
+                    "session/set_config_option",
+                    json!({
+                        "sessionId": acp_session_id,
+                        "configId": config_id,
+                        "value": value,
+                    }),
+                    Duration::from_secs(15),
+                )
+            };
+            match rpc_result {
+                Ok(resp) => {
+                    Self::merge_set_option_response_into(parsed_opts, &resp, config_id, value);
+                }
+                Err(reason) if reason == HOST_STATE_POISONED => {
+                    return Err(HOST_STATE_POISONED);
+                }
+                Err(_) => {}
+            }
+        }
+
+        Ok(applied_model)
     }
 
     pub fn resume(self: &Arc<Self>, execution_id: &str) -> AcpReply {
@@ -373,6 +551,9 @@ impl AcpRuntime {
                     thinking_ms: 0,
                     thinking_started_at: None,
                     config_options: Vec::new(),
+                    selected_model: indexed.selected_model.clone(),
+                    selected_options: indexed.selected_options.clone(),
+                    turn_index: 0,
                     uses_modes: false,
                     first_prompt_dispatched: true,
                     k5_attached: false,
@@ -406,7 +587,7 @@ impl AcpRuntime {
             return AcpReply::failure(&reason);
         }
 
-        let (acp_session_id, thread_harness, prior, cwd) = {
+        let (acp_session_id, thread_harness, prior, cwd, stored_model, stored_options, prior_uses_modes) = {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
             };
@@ -427,12 +608,16 @@ impl AcpRuntime {
                 agent_bytes: std::mem::replace(&mut thread.agent_bytes, 0),
                 consumed_prompt_message_id: thread.consumed_prompt_message_id.take(),
                 unconsumed_user_prompt: thread.unconsumed_user_prompt.take(),
+                turn_index: std::mem::replace(&mut thread.turn_index, 0),
             };
             (
                 thread.acp_session_id.clone(),
                 thread.harness.clone(),
                 prior,
                 cwd,
+                thread.selected_model.clone(),
+                thread.selected_options.clone(),
+                thread.uses_modes,
             )
         };
         self.disarm_grok_watchdog(execution_id);
@@ -471,6 +656,7 @@ impl AcpRuntime {
             }
             return AcpReply::failure("resume_unavailable");
         }
+        let mut emitted_options: Vec<ConfigOptionDto> = Vec::new();
         if let Ok(ref loaded_val) = loaded {
             let mut parsed_opts = parse_session_config_options(loaded_val);
             let _ = self.with_driver(&thread_harness, |driver| {
@@ -481,19 +667,36 @@ impl AcpRuntime {
                     &mut |method, params, timeout| self.request(method, params, timeout),
                 );
             });
-            let uses_modes = loaded_val.get("modes").and_then(Value::as_object).is_some();
-            if !parsed_opts.is_empty() || uses_modes {
+            let uses_modes = loaded_val.get("modes").and_then(Value::as_object).is_some()
+                || prior_uses_modes;
+            let applied_model = match self.reapply_persisted_thread_options(
+                &acp_session_id,
+                &thread_harness,
+                uses_modes,
+                stored_model.as_deref(),
+                &stored_options,
+                &mut parsed_opts,
+            ) {
+                Ok(model) => model,
+                Err(reason) => return AcpReply::failure(reason),
+            };
+            if !parsed_opts.is_empty() || uses_modes || applied_model.is_some() {
                 let normalized = self.normalize_options_for_harness(&thread_harness, &parsed_opts);
                 let Ok(mut rt) = self.shared.lock_runtime() else {
                     return AcpReply::failure(HOST_STATE_POISONED);
                 };
+                if let Some(ref model_val) = applied_model
+                    && rt.meta.harness == thread_harness {
+                        rt.meta.model = model_val.clone();
+                    }
                 if let Some(thread) = rt
                     .threads
                     .iter_mut()
                     .find(|t| t.execution_id == execution_id)
                 {
                     if !normalized.is_empty() {
-                        thread.config_options = normalized;
+                        thread.config_options = normalized.clone();
+                        emitted_options = normalized;
                     }
                     thread.uses_modes = uses_modes;
                 }
@@ -502,14 +705,19 @@ impl AcpRuntime {
         if self.session_token().is_empty() {
             let _ = self.bootstrap_session("");
         }
-        let active_source = {
+        let (active_source, restored_title) = {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
             };
             let source = rt.active_source;
             rt.thread_active_sources
                 .insert(execution_id.to_string(), source);
-            source
+            let title = rt
+                .threads
+                .iter()
+                .find(|t| t.execution_id == execution_id)
+                .map(|t| t.title.clone());
+            (source, title)
         };
         self.clear_session_recovery_flag(execution_id);
         self.persist_thread_index_row(execution_id);
@@ -523,6 +731,17 @@ impl AcpRuntime {
                 "activeSource": active_source.as_str(),
             }),
         );
+        if inserted_from_index
+            && let Some(title) = restored_title {
+                self.emit(json!({
+                    "executionId": execution_id,
+                    "kind": "title",
+                    "title": title,
+                }));
+            }
+        if !emitted_options.is_empty() {
+            self.emit_config_options(execution_id, &emitted_options, "waiting");
+        }
         self.emit(json!({
             "executionId": execution_id,
             "kind": "status",
@@ -895,6 +1114,11 @@ impl AcpRuntime {
             if outcome.clear_selected_model {
                 rt.meta.model.clear();
             }
+            let initial_selected_model = if !model.is_empty() && !outcome.clear_selected_model {
+                Some(model.clone())
+            } else {
+                None
+            };
             rt.threads.push(Thread {
                 execution_id: execution_id.clone(),
                 prior_execution_id: Some(prior_id.to_string()),
@@ -915,6 +1139,9 @@ impl AcpRuntime {
                 thinking_ms: 0,
                 thinking_started_at: None,
                 config_options: outcome.config_options,
+                selected_model: initial_selected_model,
+                selected_options: BTreeMap::new(),
+                turn_index: 0,
                 uses_modes,
                 first_prompt_dispatched: false,
                 k5_attached: false,

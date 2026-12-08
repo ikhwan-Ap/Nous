@@ -35,7 +35,7 @@ use super::{
     AcpReply, AcpRuntime, RuntimeState, Thread, ToolRow, HOST_STATE_POISONED,
 };
 use serde_json::{json, Value};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -357,12 +357,14 @@ pub(in crate::acp) struct MergedToolRow {
     pub(in crate::acp) target: String,
     pub(in crate::acp) diff: String,
     pub(in crate::acp) sha: String,
+    pub(in crate::acp) turn_index: u32,
 }
 
 pub(in crate::acp) fn merge_tool_call_update(
     tools: &mut Vec<ToolRow>,
     update: &Value,
     cwd: &Path,
+    turn_index: u32,
 ) -> MergedToolRow {
     let normalized_id =
         normalize_explicit_tool_id(update.get("toolCallId").and_then(Value::as_str))
@@ -416,6 +418,7 @@ pub(in crate::acp) fn merge_tool_call_update(
             target: existing.target.clone(),
             diff: existing.diff.clone(),
             sha: existing.sha.clone(),
+            turn_index: existing.turn_index,
         }
     } else {
         let name = raw_kind.or(raw_title).unwrap_or("tool");
@@ -431,6 +434,7 @@ pub(in crate::acp) fn merge_tool_call_update(
             target,
             diff,
             sha,
+            turn_index,
         };
         let merged = MergedToolRow {
             id: row.id.clone(),
@@ -441,6 +445,7 @@ pub(in crate::acp) fn merge_tool_call_update(
             target: row.target.clone(),
             diff: row.diff.clone(),
             sha: row.sha.clone(),
+            turn_index: row.turn_index,
         };
         tools.push(row);
         merged
@@ -491,6 +496,7 @@ pub(in crate::acp) fn settle_open_tools(thread: &mut Thread, succeeded: bool) ->
                 "opened": tool.category == "read",
                 "diff": tool.diff,
                 "sha": tool.sha,
+                "turnIndex": tool.turn_index,
             }));
         }
     }
@@ -789,12 +795,30 @@ impl AcpRuntime {
             rt.meta.reason = None;
         }
         self.ensure()?;
-        let (cwd, desired_model) = {
+        let (cwd, fallback_meta_model, stored_model, stored_options, prior_uses_modes) = {
             let mut rt = self.shared.lock_runtime().map_err(str::to_string)?;
             if let Some(ts) = rt.turn_states.get_mut(execution_id) {
                 ts.suppress_recovery_updates = true;
             }
-            (rt.meta.cwd.clone(), rt.meta.model.clone())
+            let (stored_model, stored_options, prior_uses_modes) = rt
+                .threads
+                .iter()
+                .find(|t| t.execution_id == execution_id)
+                .map(|t| {
+                    (
+                        t.selected_model.clone(),
+                        t.selected_options.clone(),
+                        t.uses_modes,
+                    )
+                })
+                .unwrap_or_else(|| (None, BTreeMap::new(), false));
+            (
+                rt.meta.cwd.clone(),
+                rt.meta.model.clone(),
+                stored_model,
+                stored_options,
+                prior_uses_modes,
+            )
         };
 
         let load_res = self.request(
@@ -831,7 +855,18 @@ impl AcpRuntime {
                         &mut |method, params, timeout| self.request(method, params, timeout),
                     );
                 });
-                let uses_modes = loaded_val.get("modes").and_then(Value::as_object).is_some();
+                let uses_modes = loaded_val.get("modes").and_then(Value::as_object).is_some()
+                    || prior_uses_modes;
+                let applied_model = self
+                    .reapply_persisted_thread_options(
+                        &loaded_sid,
+                        thread_harness,
+                        uses_modes,
+                        stored_model.as_deref(),
+                        &stored_options,
+                        &mut parsed_opts,
+                    )
+                    .map_err(str::to_string)?;
                 let normalized = if !parsed_opts.is_empty() {
                     self.normalize_options_for_harness(thread_harness, &parsed_opts)
                 } else {
@@ -839,6 +874,11 @@ impl AcpRuntime {
                 };
                 {
                     let mut rt = self.shared.lock_runtime().map_err(str::to_string)?;
+                    if let Some(ref model_val) = applied_model
+                        && rt.meta.harness == thread_harness
+                    {
+                        rt.meta.model = model_val.clone();
+                    }
                     if let Some(thread) = rt
                         .threads
                         .iter_mut()
@@ -846,7 +886,7 @@ impl AcpRuntime {
                     {
                         thread.acp_session_id = loaded_sid.clone();
                         if !normalized.is_empty() {
-                            thread.config_options = normalized;
+                            thread.config_options = normalized.clone();
                         }
                         if uses_modes {
                             thread.uses_modes = true;
@@ -855,6 +895,9 @@ impl AcpRuntime {
                     if let Some(ts) = rt.turn_states.get_mut(execution_id) {
                         ts.needs_session_recovery = false;
                     }
+                }
+                if !normalized.is_empty() {
+                    self.emit_config_options(execution_id, &normalized, "running");
                 }
                 self.persist_thread_index_row(execution_id);
                 return Ok(loaded_sid);
@@ -884,12 +927,24 @@ impl AcpRuntime {
         if new_sid.is_empty() || new_sid.len() > 200 {
             return Err("harness_refused".to_string());
         }
+        let raw_desired_model = stored_model
+            .as_deref()
+            .unwrap_or(&fallback_meta_model)
+            .trim();
+        let desired_model = if thread_harness == "agy"
+            && is_third_party_agy_model_id(raw_desired_model)
+            && self.harness_policy_for("agy").hide_third_party_agy_models
+        {
+            ""
+        } else {
+            raw_desired_model
+        };
         let mut outcome = self
             .with_driver(thread_harness, |driver| {
                 driver.post_create_session(
                     &new_sid,
                     &created,
-                    &desired_model,
+                    desired_model,
                     &mut |method, params, timeout| self.request(method, params, timeout),
                 )
             })
@@ -897,7 +952,7 @@ impl AcpRuntime {
         if outcome.config_options.is_empty() {
             outcome.config_options = parse_session_config_options(&created);
         }
-        if agy_missing_non_claude_default(thread_harness, &desired_model, &created, &outcome) {
+        if agy_missing_non_claude_default(thread_harness, desired_model, &created, &outcome) {
             self.stop_child(Duration::from_secs(1));
             if let Ok(mut rt) = self.shared.lock_runtime() {
                 rt.meta.ready = false;
@@ -907,11 +962,44 @@ impl AcpRuntime {
             }
             return Err("no_default_model".to_string());
         }
+        let uses_modes = created.get("modes").and_then(Value::as_object).is_some();
+        let non_model_options: BTreeMap<String, String> = stored_options
+            .iter()
+            .filter(|(k, _)| k.as_str() != "model")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if !non_model_options.is_empty() {
+            let _ = self
+                .reapply_persisted_thread_options(
+                    &new_sid,
+                    thread_harness,
+                    uses_modes,
+                    None,
+                    &non_model_options,
+                    &mut outcome.config_options,
+                )
+                .map_err(str::to_string)?;
+        }
         outcome.config_options =
             self.normalize_options_for_harness(thread_harness, &outcome.config_options);
-        let uses_modes = created.get("modes").and_then(Value::as_object).is_some();
+        let applied_new_model = if !desired_model.is_empty()
+            && desired_model != "default"
+            && !outcome.clear_selected_model
+        {
+            Some(desired_model.to_string())
+        } else {
+            None
+        };
+        let emitted_opts = outcome.config_options.clone();
         {
             let mut rt = self.shared.lock_runtime().map_err(str::to_string)?;
+            if rt.meta.harness == thread_harness {
+                if let Some(ref model_val) = applied_new_model {
+                    rt.meta.model = model_val.clone();
+                } else if outcome.clear_selected_model {
+                    rt.meta.model.clear();
+                }
+            }
             if let Some(thread) = rt
                 .threads
                 .iter_mut()
@@ -930,6 +1018,9 @@ impl AcpRuntime {
                 ts.closed_tool_ids.clear();
                 ts.closed_message_ids.clear();
             }
+        }
+        if !emitted_opts.is_empty() {
+            self.emit_config_options(execution_id, &emitted_opts, "running");
         }
         self.persist_thread_index_row(execution_id);
         Ok(new_sid)

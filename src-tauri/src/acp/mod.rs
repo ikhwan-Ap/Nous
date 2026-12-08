@@ -88,8 +88,10 @@ use permissions::{
     PendingPermissionEntry, PermissionEvaluation, PermissionPolicy, PermissionResolution,
     ThreadGrantMap, PERMISSION_PROMPT_TIMEOUT,
 };
+#[cfg(test)]
+use protocol::push_message;
 use protocol::{
-    clip, extract_message_id, push_message, push_message_with_id, relative_location, TEXT_LIMIT,
+    clip, extract_message_id, push_message_with_id, relative_location, TEXT_LIMIT,
 };
 use provider_env::{
     build_harness_spawn_spec, is_third_party_agy_model_id, resolve_provider_credential,
@@ -107,13 +109,15 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 use stderr_ring::{pump_stderr, StderrRing};
 use tauri::{AppHandle, Emitter};
+#[cfg(test)]
+use thread_index::safe_persisted_thread_title;
 use thread_index::{
-    compute_cwd_digest, now_iso8601_utc, safe_persisted_thread_title, ResumableThreadRow,
+    compute_cwd_digest, now_iso8601_utc, sanitize_persisted_thread_title, ResumableThreadRow,
     ThreadIndexStore,
 };
 
 const OPERATOR: &str = crate::ipc::OPERATOR_WINDOW_LABEL;
-const PROMPT_LIMIT: usize = 4_000;
+pub(in crate::acp) const PROMPT_LIMIT: usize = 65_536;
 /// Hard cap on a single newline-delimited ACP JSON-RPC stdout frame (2 MiB).
 pub const MAX_ACP_STDOUT_LINE_BYTES: usize = 2 * 1024 * 1024;
 pub const GROK_PERMISSION_WATCHDOG_SECS: u64 = 20;
@@ -1014,10 +1018,12 @@ impl AcpRuntime {
                     harness: t.harness.clone(),
                     acp_session_id: t.acp_session_id.clone(),
                     cwd_digest: compute_cwd_digest(cwd),
-                    title: safe_persisted_thread_title(&t.harness),
+                    title: sanitize_persisted_thread_title(&t.title, &t.harness),
                     status: t.status.clone(),
                     base_sha: t.base_sha.clone(),
                     head_sha: t.head_sha.clone(),
+                    selected_model: t.selected_model.clone(),
+                    selected_options: t.selected_options.clone(),
                     active_source,
                     updated_at: now_iso8601_utc(),
                 })
@@ -1419,6 +1425,11 @@ impl AcpRuntime {
             if outcome.clear_selected_model || cleared_hidden_claude {
                 rt.meta.model.clear();
             }
+            let initial_selected_model = if !model.is_empty() && !outcome.clear_selected_model {
+                Some(model.clone())
+            } else {
+                None
+            };
             rt.threads.push(Thread {
                 execution_id: execution_id.clone(),
                 prior_execution_id: None,
@@ -1439,6 +1450,9 @@ impl AcpRuntime {
                 thinking_ms: 0,
                 thinking_started_at: None,
                 config_options: outcome.config_options,
+                selected_model: initial_selected_model,
+                selected_options: BTreeMap::new(),
+                turn_index: 0,
                 uses_modes,
                 first_prompt_dispatched: false,
                 k5_attached: false,
@@ -1516,6 +1530,8 @@ impl AcpRuntime {
             session_token,
             k5_timeout,
             needs_recovery,
+            turn_index,
+            title_updated,
         ) = {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
@@ -1551,11 +1567,15 @@ impl AcpRuntime {
             thread.watchdog_tripped = false;
             thread.unconsumed_user_prompt = Some(user_text.to_string());
             thread.consumed_prompt_message_id = None;
-            let title = user_text.chars().take(48).collect::<String>();
-            if thread.title == "New thread" {
-                thread.title = title;
-            }
-            push_message(&mut thread.messages, "user", user_text);
+            thread.turn_index = thread.turn_index.saturating_add(1);
+            let turn_index = thread.turn_index;
+            let title_updated = if thread.title == "New thread" {
+                thread.title = sanitize_persisted_thread_title(user_text, &thread.harness);
+                true
+            } else {
+                false
+            };
+            push_message_with_id(&mut thread.messages, "user", user_text, None, turn_index);
             let sid = thread.acp_session_id.clone();
             let harness = thread.harness.clone();
             let needs_recovery = begin_prompt_turn_in_rt(&mut rt, execution_id);
@@ -1567,8 +1587,13 @@ impl AcpRuntime {
                 session_token,
                 k5_timeout,
                 needs_recovery,
+                turn_index,
+                title_updated,
             )
         };
+        if title_updated {
+            self.persist_thread_index_row(execution_id);
+        }
         let mut turn_guard = ActiveTurnGuard::new(self, execution_id);
         self.emit(json!({
             "executionId": execution_id,
@@ -1576,6 +1601,7 @@ impl AcpRuntime {
             "role": "user",
             "text": user_text,
             "status": "running",
+            "turnIndex": turn_index,
         }));
         let mut recovery_error: Option<String> = None;
         if needs_recovery && !self.has_pre_write_user_cancel(execution_id) {
@@ -2269,7 +2295,7 @@ impl AcpRuntime {
         } else {
             model.to_string()
         };
-        let (target_harness, session_id, thread_model_ids, advertised) = {
+        let (target_harness, last_execution_id, session_id, thread_model_ids, advertised) = {
             let Ok(rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
             };
@@ -2285,10 +2311,17 @@ impl AcpRuntime {
                 } else {
                     Some(last.acp_session_id.clone())
                 };
-                (last.harness.clone(), sid, listed, rt.meta.models.clone())
+                (
+                    last.harness.clone(),
+                    Some(last.execution_id.clone()),
+                    sid,
+                    listed,
+                    rt.meta.models.clone(),
+                )
             } else {
                 (
                     rt.meta.harness.clone(),
+                    None,
                     None,
                     Vec::new(),
                     rt.meta.models.clone(),
@@ -2336,7 +2369,25 @@ impl AcpRuntime {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
             };
+            if let Some(ref exec_id) = last_execution_id
+                && let Some(thread) = rt.threads.iter_mut().find(|t| t.execution_id == *exec_id) {
+                    if chosen.is_empty() {
+                        thread.selected_model = None;
+                        thread.selected_options.remove("model");
+                    } else {
+                        thread.selected_model = Some(chosen.clone());
+                        thread.selected_options.remove("model");
+                        for opt in &mut thread.config_options {
+                            if opt.id == "model" || opt.category == "model" {
+                                opt.current_value = Some(chosen.clone());
+                            }
+                        }
+                    }
+                }
             rt.meta.model = chosen;
+        }
+        if let Some(ref exec_id) = last_execution_id {
+            self.persist_thread_index_row(exec_id);
         }
         AcpReply::success(None, &target_harness, "model")
     }
@@ -2463,6 +2514,14 @@ impl AcpRuntime {
                         opt.current_value = Some(value.to_string());
                     }
                 }
+                if config_id == "model" {
+                    thread.selected_model = Some(value.to_string());
+                    thread.selected_options.remove("model");
+                } else {
+                    thread
+                        .selected_options
+                        .insert(config_id.to_string(), value.to_string());
+                }
                 Some(thread.config_options.clone())
             } else {
                 None
@@ -2487,6 +2546,7 @@ impl AcpRuntime {
             (Vec::new(), "waiting".to_string())
         };
         self.emit_config_options(execution_id, &updated_options, &thread_status);
+        self.persist_thread_index_row(execution_id);
         AcpReply::success(Some(execution_id.to_string()), &thread_harness, &thread_status)
     }
 
@@ -3441,13 +3501,37 @@ impl AcpRuntime {
                     }
                     return;
                 }
-                push_message_with_id(&mut thread.messages, "user", text, msg_id.as_deref());
+                let coalesces_existing = if let Some(ref mid) = msg_id {
+                    thread
+                        .messages
+                        .iter()
+                        .rev()
+                        .any(|m| m.role == "user" && m.message_id.as_deref() == Some(mid.as_str()))
+                } else {
+                    thread.messages.last().is_some_and(|last| {
+                        last.role == "user"
+                            && last.message_id.is_none()
+                            && last.turn_index == thread.turn_index
+                            && last.text.chars().count() < TEXT_LIMIT
+                    })
+                };
+                if !coalesces_existing {
+                    thread.turn_index = thread.turn_index.saturating_add(1);
+                }
+                let msg_turn = push_message_with_id(
+                    &mut thread.messages,
+                    "user",
+                    text,
+                    msg_id.as_deref(),
+                    thread.turn_index,
+                );
                 let mut payload = json!({
                     "executionId": execution_id,
                     "kind": "message",
                     "role": "user",
                     "text": text.chars().take(TEXT_LIMIT).collect::<String>(),
                     "status": thread.status,
+                    "turnIndex": msg_turn,
                 });
                 if let (Some(mid), Some(obj)) = (msg_id, payload.as_object_mut()) {
                     obj.insert("messageId".into(), json!(mid));
@@ -3514,7 +3598,13 @@ impl AcpRuntime {
                     }
                     "agent"
                 };
-                push_message_with_id(&mut thread.messages, role, text, msg_id.as_deref());
+                let msg_turn = push_message_with_id(
+                    &mut thread.messages,
+                    role,
+                    text,
+                    msg_id.as_deref(),
+                    thread.turn_index,
+                );
                 if role == "agent" {
                     thread.agent_bytes = thread.agent_bytes.saturating_add(text.len());
                 }
@@ -3524,6 +3614,7 @@ impl AcpRuntime {
                     "role": role,
                     "text": text.chars().take(TEXT_LIMIT).collect::<String>(),
                     "status": thread.status,
+                    "turnIndex": msg_turn,
                 });
                 if let (Some(mid), Some(obj)) = (msg_id, payload.as_object_mut()) {
                     obj.insert("messageId".into(), json!(mid));
@@ -3541,7 +3632,8 @@ impl AcpRuntime {
                     }
                     thread.thinking_active = false;
                 }
-                let merged = merge_tool_call_update(&mut thread.tools, update, &cwd);
+                let merged =
+                    merge_tool_call_update(&mut thread.tools, update, &cwd, thread.turn_index);
                 let opened = merged.category == "read";
                 let path = relative_location(update, &cwd);
                 let file_status = if opened { "opened" } else { merged.status.as_str() };
@@ -3613,6 +3705,7 @@ impl AcpRuntime {
                     "opened": opened,
                     "diff": merged.diff,
                     "sha": merged.sha,
+                    "turnIndex": merged.turn_index,
                 });
                 drop(rt);
                 if thread_harness == "grok-build" && !watchdog_tripped {
@@ -3791,6 +3884,9 @@ impl AcpRuntime {
                     });
                     drop(rt);
                     self.emit(payload);
+                    if !skip_durable_record {
+                        self.persist_thread_index_row(&execution_id);
+                    }
                 }
             }
             "usage_update" => {

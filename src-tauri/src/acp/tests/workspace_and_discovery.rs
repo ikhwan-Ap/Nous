@@ -104,6 +104,9 @@ fn make_idle_thread(execution_id: &str, status: &str, loading_session: bool) -> 
         thinking_ms: 0,
         thinking_started_at: None,
         config_options: Vec::new(),
+        selected_model: None,
+        selected_options: Default::default(),
+        turn_index: 0,
         uses_modes: false,
         first_prompt_dispatched: false,
         k5_attached: false,
@@ -437,6 +440,8 @@ fn acp_set_workspace_cwd_persists_stops_idle_child_refreshes_resumable_and_refus
             head_sha: None,
             active_source: ActiveSource::CliLogin,
             updated_at: now_iso8601_utc(),
+            selected_model: None,
+            selected_options: Default::default(),
         })
         .unwrap();
     index
@@ -451,6 +456,8 @@ fn acp_set_workspace_cwd_persists_stops_idle_child_refreshes_resumable_and_refus
             head_sha: None,
             active_source: ActiveSource::CliLogin,
             updated_at: now_iso8601_utc(),
+            selected_model: None,
+            selected_options: Default::default(),
         })
         .unwrap();
 

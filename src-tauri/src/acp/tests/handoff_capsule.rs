@@ -430,6 +430,8 @@ fn continue_in_from_cold_index_without_decisions_reports_not_recorded_and_omits_
             status: "waiting".into(),
             base_sha: Some("1".repeat(40)),
             head_sha: Some("2".repeat(40)),
+            selected_model: None,
+            selected_options: BTreeMap::new(),
             active_source: ActiveSource::CliLogin,
             updated_at: now_iso8601_utc(),
         })
@@ -538,6 +540,8 @@ fn continue_in_omits_decisions_when_response_project_id_mismatches_admitted_proj
             status: "waiting".into(),
             base_sha: None,
             head_sha: None,
+            selected_model: None,
+            selected_options: BTreeMap::new(),
             active_source: ActiveSource::CliLogin,
             updated_at: now_iso8601_utc(),
         })

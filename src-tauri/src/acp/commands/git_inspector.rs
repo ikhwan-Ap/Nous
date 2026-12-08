@@ -55,6 +55,7 @@ const MAX_STATUS_BYTES: usize = 256 * 1024;
 const MAX_CONFIG_ENUM_BYTES: usize = 256 * 1024;
 const MAX_STDERR_BYTES: usize = 8 * 1024;
 const MAX_CHANGED_FILES: usize = 200;
+const MAX_SENSITIVE_CHANGED_FILES: usize = 64;
 const MAX_AHEAD_COMMITS: usize = 10;
 const MAX_PATH_LEN: usize = 240;
 const MAX_RECORDED_FILES_COUNT: usize = 10_000;
@@ -112,6 +113,8 @@ pub struct GitSnapshotDto {
     pub head_sha: Option<String>,
     pub ahead_commits: Vec<GitCommitSummaryDto>,
     pub changed_files: Vec<GitChangedFileDto>,
+    #[serde(default)]
+    pub sensitive_changed_files: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -475,6 +478,125 @@ fn has_windows_drive_prefix(s: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
+/// Returns true when a workspace-relative path matches high-signal sensitive
+/// credential/hook file patterns (`.env*`, `.git/hooks/*`, `*.pem`, `*.key`,
+/// `.npmrc`, `.pypirc`, `.netrc`, SSH private keys, and keystores) that should
+/// be flagged in `GitSnapshotDto::sensitive_changed_files` (`OQ-3`).
+pub(in crate::acp) fn is_flagged_sensitive_changed_path(relative: &str) -> bool {
+    let norm = relative.trim().replace('\\', "/");
+    if norm.is_empty() {
+        return false;
+    }
+    let lower_full = norm.to_ascii_lowercase();
+    if lower_full.starts_with(".git/hooks/") || lower_full.contains("/.git/hooks/") {
+        return true;
+    }
+    norm.split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .any(|seg| {
+            let lower = seg.trim().to_ascii_lowercase();
+            matches!(lower.as_str(), ".npmrc" | ".pypirc" | ".netrc")
+                || lower.starts_with(".env")
+                || lower.starts_with("id_rsa")
+                || lower.starts_with("id_ed25519")
+                || lower.starts_with("id_ecdsa")
+                || lower.ends_with(".pem")
+                || lower.ends_with(".key")
+                || lower.ends_with(".p12")
+                || lower.ends_with(".pfx")
+                || lower.ends_with(".jks")
+                || lower.ends_with(".keystore")
+        })
+}
+
+fn validate_flagged_sensitive_relative_path(cwd: &Path, raw_path: &str) -> Option<String> {
+    if raw_path.is_empty()
+        || raw_path.len() > MAX_PATH_LEN
+        || raw_path.contains('\0')
+        || raw_path.chars().any(is_forbidden_control_or_format_char)
+    {
+        return None;
+    }
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.ends_with('/')
+        || trimmed.ends_with('\\')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || has_windows_drive_prefix(trimmed)
+    {
+        return None;
+    }
+    let normalized_sep = trimmed.replace('\\', "/");
+    if normalized_sep.split('/').any(|seg| seg == "..") {
+        return None;
+    }
+    match classify_workspace_path(trimmed, cwd) {
+        WorkspacePathCheck::Inside { relative, .. } => {
+            if relative.is_empty()
+                || relative.len() > MAX_PATH_LEN
+                || relative.starts_with('-')
+                || relative.chars().any(is_forbidden_control_or_format_char)
+            {
+                return None;
+            }
+            is_flagged_sensitive_changed_path(&relative).then_some(relative)
+        }
+        WorkspacePathCheck::OutsideWorkspace | WorkspacePathCheck::PathEscape => None,
+    }
+}
+
+/// Detect active (non-`.sample`) hook files inside `<canon_cwd>/.git/hooks/`
+/// because `git status --porcelain` never reports mutations inside `.git/`.
+/// Never follows a symlinked `.git` or `.git/hooks` directory.
+fn scan_active_git_hooks(canon_cwd: &Path, out: &mut BTreeSet<String>) {
+    let dot_git = canon_cwd.join(".git");
+    let Ok(dot_git_meta) = std::fs::symlink_metadata(&dot_git) else {
+        return;
+    };
+    if dot_git_meta.file_type().is_symlink() || !dot_git_meta.is_dir() {
+        return;
+    }
+    let hooks_dir = dot_git.join("hooks");
+    let Ok(hooks_meta) = std::fs::symlink_metadata(&hooks_dir) else {
+        return;
+    };
+    if hooks_meta.file_type().is_symlink() || !hooks_meta.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&hooks_dir) else {
+        return;
+    };
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for entry in entries.flatten().take(MAX_SENSITIVE_CHANGED_FILES * 4) {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty()
+            || name.len() > 120
+            || name.starts_with('.')
+            || name.contains('/')
+            || name.contains('\\')
+            || name.chars().any(is_forbidden_control_or_format_char)
+            || name.to_ascii_lowercase().ends_with(".sample")
+        {
+            continue;
+        }
+        names.insert(name);
+    }
+    for name in names {
+        if out.len() >= MAX_SENSITIVE_CHANGED_FILES {
+            break;
+        }
+        out.insert(format!(".git/hooks/{name}"));
+    }
+}
+
 /// Validate a workspace-relative file path for `acp_file_diff` and snapshot filtering.
 ///
 /// Refuses leading `-` BEFORE path resolution (`leading_dash_refused`), rejects
@@ -820,28 +942,44 @@ pub fn inspect_git_snapshot(
     }
 
     let mut changed_files = Vec::new();
+    let mut sensitive_set: BTreeSet<String> = BTreeSet::new();
     for line in status_out.stdout.lines() {
-        if changed_files.len() >= MAX_CHANGED_FILES {
-            break;
-        }
         let Some((raw_path, status)) = parse_porcelain_entry(line) else {
             continue;
         };
-        let Ok(safe_path) = validate_diff_relative_path(&canon_cwd, &raw_path) else {
-            continue;
-        };
-        let (additions, deletions) = numstat
-            .get(&safe_path)
-            .or_else(|| numstat.get(&raw_path))
-            .copied()
-            .unwrap_or((0, 0));
-        changed_files.push(GitChangedFileDto {
-            path: safe_path,
-            status: status.to_string(),
-            additions,
-            deletions,
-        });
+        match validate_diff_relative_path(&canon_cwd, &raw_path) {
+            Ok(safe_path) => {
+                if changed_files.len() >= MAX_CHANGED_FILES {
+                    continue;
+                }
+                let (additions, deletions) = numstat
+                    .get(&safe_path)
+                    .or_else(|| numstat.get(&raw_path))
+                    .copied()
+                    .unwrap_or((0, 0));
+                changed_files.push(GitChangedFileDto {
+                    path: safe_path,
+                    status: status.to_string(),
+                    additions,
+                    deletions,
+                });
+            }
+            Err("sensitive_file_refused") => {
+                if sensitive_set.len() < MAX_SENSITIVE_CHANGED_FILES
+                    && let Some(flagged) =
+                        validate_flagged_sensitive_relative_path(&canon_cwd, &raw_path)
+                    {
+                        sensitive_set.insert(flagged);
+                    }
+            }
+            Err(_) => continue,
+        }
     }
+    scan_active_git_hooks(&canon_cwd, &mut sensitive_set);
+    let sensitive_changed_files: Vec<String> = sensitive_set
+        .into_iter()
+        .take(MAX_SENSITIVE_CHANGED_FILES)
+        .collect();
 
     let base_sha = existing_base_sha
         .and_then(valid_sha40)
@@ -897,6 +1035,7 @@ pub fn inspect_git_snapshot(
         head_sha,
         ahead_commits,
         changed_files,
+        sensitive_changed_files,
     })
 }
 
@@ -1273,6 +1412,9 @@ mod tests {
             thinking_ms: 0,
             thinking_started_at: None,
             config_options: Vec::new(),
+            selected_model: None,
+            selected_options: std::collections::BTreeMap::new(),
+            turn_index: 0,
             uses_modes: false,
             first_prompt_dispatched: false,
             k5_attached: false,
@@ -1839,5 +1981,78 @@ mod tests {
             existing, rendered,
             "git-sha-activity.json drifted from Rust build_record_body output"
         );
+    }
+
+    #[test]
+    fn snapshot_flags_sensitive_changed_files_including_env_hooks_pem_key_and_npmrc() {
+        let repo = init_temp_repo();
+
+        // Clean repo with only default git `.sample` hooks has zero flagged sensitive files.
+        let clean = inspect_git_snapshot(repo.path(), None).expect("clean snapshot");
+        assert!(
+            clean.sensitive_changed_files.is_empty(),
+            "clean repo with default .sample hooks must not flag sensitive files: {:?}",
+            clean.sensitive_changed_files
+        );
+
+        // Normal source files containing "secret" or "credentials" in filename do not
+        // produce false-positive OQ-3 alerts in `sensitiveChangedFiles`.
+        std::fs::write(repo.path().join("src/secret_helper.ts"), "export const x = 1;\n")
+            .expect("write normal file");
+        let benign = inspect_git_snapshot(repo.path(), None).expect("benign snapshot");
+        assert!(
+            benign.sensitive_changed_files.is_empty(),
+            "benign source file must not appear in sensitiveChangedFiles: {:?}",
+            benign.sensitive_changed_files
+        );
+
+        // Dirty sensitive files across all spec patterns (.env*, .git/hooks/*, *.pem, *.key, .npmrc).
+        std::fs::write(repo.path().join(".env"), "KEY=1\n").expect("write .env");
+        std::fs::write(repo.path().join(".env.local"), "KEY=2\n").expect("write .env.local");
+        std::fs::write(repo.path().join("certs.pem"), "pem-data\n").expect("write pem");
+        std::fs::write(repo.path().join("tls.key"), "key-data\n").expect("write key");
+        std::fs::write(repo.path().join(".npmrc"), "//registry/:_authToken=redacted\n")
+            .expect("write .npmrc");
+        let hooks_dir = repo.path().join(".git/hooks");
+        std::fs::create_dir_all(&hooks_dir).expect("ensure hooks dir");
+        std::fs::write(hooks_dir.join("pre-commit"), "#!/bin/sh\nexit 0\n")
+            .expect("write active hook");
+        std::fs::write(hooks_dir.join("post-commit.sample"), "#!/bin/sh\nexit 0\n")
+            .expect("write sample hook");
+
+        let dirty = inspect_git_snapshot(repo.path(), None).expect("dirty snapshot");
+        for expected in [
+            ".env",
+            ".env.local",
+            ".git/hooks/pre-commit",
+            ".npmrc",
+            "certs.pem",
+            "tls.key",
+        ] {
+            assert!(
+                dirty.sensitive_changed_files.iter().any(|p| p == expected),
+                "expected {expected} in sensitiveChangedFiles, got {:?}",
+                dirty.sensitive_changed_files
+            );
+            assert!(
+                !dirty.changed_files.iter().any(|f| f.path == expected),
+                "sensitive file {expected} must remain excluded from changedFiles"
+            );
+        }
+        assert!(
+            !dirty
+                .sensitive_changed_files
+                .iter()
+                .any(|p| p.ends_with(".sample")),
+            "inactive .sample git hooks must not be flagged: {:?}",
+            dirty.sensitive_changed_files
+        );
+
+        // Verify camelCase wire serialization key is `sensitiveChangedFiles`.
+        let serialized = serde_json::to_value(&dirty).expect("serialize GitSnapshotDto");
+        let wire_list = serialized["sensitiveChangedFiles"]
+            .as_array()
+            .expect("sensitiveChangedFiles array");
+        assert_eq!(wire_list.len(), dirty.sensitive_changed_files.len());
     }
 }

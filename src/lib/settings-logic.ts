@@ -690,6 +690,17 @@ export function parseResumableThreads(raw: unknown): ResumableThreadRow[] {
       : 'none';
     const rawBaseSha = safeShortString(obj.baseSha, 40);
     const rawHeadSha = safeShortString(obj.headSha, 40);
+    const selectedModel = safeShortString(obj.selectedModel, 120);
+    const selectedOptions: Record<string, string> = {};
+    if (obj.selectedOptions && typeof obj.selectedOptions === 'object' && !Array.isArray(obj.selectedOptions)) {
+      for (const [optKey, optVal] of Object.entries(obj.selectedOptions as Record<string, unknown>).slice(0, 16)) {
+        const cleanKey = safeShortString(optKey, 160);
+        const cleanVal = safeShortString(optVal, 120);
+        if (cleanKey && cleanVal) {
+          selectedOptions[cleanKey] = cleanVal;
+        }
+      }
+    }
     const title = safeShortString(obj.title, 80) || `${harnessDisplayLabel(harness)} session`;
     const status = safeShortString(obj.status, 24) || 'waiting';
     const updatedAt = safeShortString(obj.updatedAt, 40);
@@ -703,6 +714,8 @@ export function parseResumableThreads(raw: unknown): ResumableThreadRow[] {
       status,
       baseSha: HEX_40_RE.test(rawBaseSha) ? rawBaseSha.toLowerCase() : null,
       headSha: HEX_40_RE.test(rawHeadSha) ? rawHeadSha.toLowerCase() : null,
+      ...(selectedModel ? { selectedModel } : {}),
+      ...(Object.keys(selectedOptions).length > 0 ? { selectedOptions } : {}),
       activeSource,
       updatedAt,
     });

@@ -550,6 +550,8 @@ fn cold_restart_bootstrap_and_resume_bind_session_token_and_post_session_resumed
             status: "waiting".into(),
             base_sha: Some("1".repeat(40)),
             head_sha: Some("2".repeat(40)),
+            selected_model: None,
+            selected_options: std::collections::BTreeMap::new(),
             active_source: ActiveSource::CliLogin,
             updated_at: now_iso8601_utc(),
         })
@@ -894,6 +896,8 @@ fn continue_thread_cursor_to_agy_delivers_k5_and_bounded_handoff_and_never_defau
             status: "waiting".into(),
             base_sha: Some(base_sha.clone()),
             head_sha: Some(head_sha.clone()),
+            selected_model: None,
+            selected_options: std::collections::BTreeMap::new(),
             active_source: ActiveSource::CliLogin,
             updated_at: now_iso8601_utc(),
         })

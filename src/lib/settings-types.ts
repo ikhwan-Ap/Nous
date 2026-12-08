@@ -283,6 +283,8 @@ export interface ResumableThreadRow {
   readonly status: AcpRunStatus | string;
   readonly baseSha?: string | null;
   readonly headSha?: string | null;
+  readonly selectedModel?: string | null;
+  readonly selectedOptions?: Readonly<Record<string, string>>;
   readonly activeSource: ActiveCredentialSource;
   readonly updatedAt: string;
 }

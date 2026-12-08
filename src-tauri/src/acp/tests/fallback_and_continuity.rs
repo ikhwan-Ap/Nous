@@ -505,6 +505,8 @@ fn continued_thread_first_turn_fallback_replay_preserves_continuity_handoff() {
             status: "waiting".into(),
             base_sha: Some(base_sha.clone()),
             head_sha: Some(head_sha.clone()),
+            selected_model: None,
+            selected_options: BTreeMap::new(),
             active_source: ActiveSource::CliLogin,
             updated_at: now_iso8601_utc(),
         })

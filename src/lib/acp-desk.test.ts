@@ -4,8 +4,14 @@ import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AgentThreadSidebar } from '../components/workspace/AgentThreadSidebar';
 import {
+  ACP_PROMPT_LIMIT_BYTES,
+  ACP_TEXT_LIMIT,
+} from './acp-types';
+import {
   applyAcpUpdate,
   applyContextStatus,
+  clipCodepoints,
+  countCodepoints,
   describeAcpRefusal,
   describeHarnessLoginHint,
   describeHarnessReadinessBadge,
@@ -15,12 +21,14 @@ import {
   isHeldHarnessExplicitlyEnabled,
   mergeHistoricalThreads,
   mergeResumableThreads,
+  parseGitSnapshot,
   recordedForExecution,
   replaceThreads,
   restoreDraftIfEmpty,
   shouldShowHarnessLoginHint,
   type AgentThread,
 } from './acp-desk';
+import { parseResumableThreads } from './settings-logic';
 
 test('chunks from the agent append onto one message and a tool stays one row', () => {
   let threads = applyAcpUpdate([], {
@@ -745,4 +753,238 @@ test('applyAcpUpdate tracks context_status, thread_continued, provider_fallback 
 
   threads = dismissFallbackNotice(threads, 'desktop.exec.ctx1');
   assert.equal(threads[0]?.fallbackNotice, null);
+});
+
+test('US-18 parity: 64K limits, turnIndex preservation, sensitiveChangedFiles, and resumable model/options', () => {
+  assert.equal(ACP_PROMPT_LIMIT_BYTES, 65_536);
+  assert.equal(ACP_TEXT_LIMIT, 64_000);
+
+  // 40,000-char reply is preserved without 8,000-char clipping, and turnIndex tracks turns cleanly.
+  const longText = 'L'.repeat(40_000);
+  let threads = applyAcpUpdate([], {
+    executionId: 'desktop.exec.us18',
+    kind: 'message',
+    role: 'user',
+    text: 'Turn 1',
+    status: 'running',
+    turnIndex: 1,
+  });
+  threads = applyAcpUpdate(threads, {
+    executionId: 'desktop.exec.us18',
+    kind: 'tool',
+    toolId: 'read-calc-1',
+    toolName: 'read',
+    toolCategory: 'read',
+    title: 'Read calc.py',
+    status: 'running',
+    target: 'calc.py',
+    path: 'calc.py',
+    opened: true,
+    diff: '',
+    sha: '',
+    turnIndex: 1,
+  });
+  threads = applyAcpUpdate(threads, {
+    executionId: 'desktop.exec.us18',
+    kind: 'tool',
+    toolId: 'read-calc-1',
+    status: 'completed',
+    turnIndex: 1,
+  });
+  threads = applyAcpUpdate(threads, {
+    executionId: 'desktop.exec.us18',
+    kind: 'message',
+    role: 'agent',
+    text: longText,
+    status: 'waiting',
+    turnIndex: 1,
+  });
+  threads = applyAcpUpdate(threads, {
+    executionId: 'desktop.exec.us18',
+    kind: 'message',
+    role: 'user',
+    text: 'Turn 2',
+    status: 'running',
+    turnIndex: 2,
+  });
+
+  assert.equal(threads[0]?.messages.length, 3);
+  assert.equal(threads[0]?.messages[0]?.turnIndex, 1);
+  assert.equal(threads[0]?.messages[1]?.text.length, 40_000);
+  assert.equal(threads[0]?.messages[1]?.turnIndex, 1);
+  assert.equal(threads[0]?.messages[2]?.turnIndex, 2);
+  assert.equal(threads[0]?.tools[0]?.title, 'Read calc.py');
+  assert.equal(threads[0]?.tools[0]?.status, 'completed');
+  assert.equal(threads[0]?.tools[0]?.turnIndex, 1);
+
+  // Snapshot refresh preserves 40,000-char messages and turnIndex on messages and tools.
+  const refreshed = replaceThreads([{
+    executionId: 'desktop.exec.us18',
+    title: 'Calc check',
+    status: 'waiting',
+    harness: 'cursor-agent',
+    messages: [{ role: 'agent', text: longText, turnIndex: 1 }],
+    tools: [{
+      id: 'read-calc-1',
+      name: 'read',
+      category: 'read',
+      title: 'Read calc.py',
+      status: 'completed',
+      target: 'calc.py',
+      diff: '',
+      sha: '',
+      turnIndex: 1,
+    }],
+  }]);
+  assert.equal(refreshed[0]?.messages[0]?.text.length, 40_000);
+  assert.equal(refreshed[0]?.messages[0]?.turnIndex, 1);
+  assert.equal(refreshed[0]?.tools[0]?.turnIndex, 1);
+
+  // GitSnapshot keeps sensitive paths out of changedFiles while exposing sensitiveChangedFiles.
+  const snap = parseGitSnapshot({
+    branch: 'main',
+    baseSha: '1'.repeat(40),
+    headSha: '2'.repeat(40),
+    aheadCommits: [],
+    changedFiles: [
+      { path: 'src/app.ts', status: 'modified', additions: 2, deletions: 1 },
+      { path: '.env', status: 'untracked', additions: 1, deletions: 0 },
+    ],
+    sensitiveChangedFiles: ['.env', '.git/hooks/pre-commit', 'certs.pem', '../escape.key'],
+  });
+  assert.ok(snap);
+  assert.deepEqual(snap.changedFiles.map((f) => f.path), ['src/app.ts']);
+  assert.deepEqual(snap.sensitiveChangedFiles, ['.env', '.git/hooks/pre-commit', 'certs.pem']);
+
+  // parseResumableThreads preserves persisted selectedModel and selectedOptions.
+  const rows = parseResumableThreads([{
+    executionId: 'desktop.exec.us18',
+    harness: 'cursor-agent',
+    acpSessionId: 'sess-1',
+    cwdDigest: 'a'.repeat(64),
+    title: 'Refactor auth verifier',
+    status: 'waiting',
+    selectedModel: 'gpt-5-pro',
+    selectedOptions: { thought_level: 'high' },
+    activeSource: 'cli_login',
+    updatedAt: '2026-12-08T00:00:00.000Z',
+  }]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.selectedModel, 'gpt-5-pro');
+  assert.deepEqual(rows[0]?.selectedOptions, { thought_level: 'high' });
+
+  // Minor 2: mergeResumableThreads hydrates persisted selectedModel onto pre-resume cards and live threads missing model.
+  const merged = mergeResumableThreads([], rows, []);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0]?.model, 'gpt-5-pro');
+  const liveNoModel: AgentThread = {
+    executionId: 'desktop.exec.us18',
+    title: 'Refactor auth verifier',
+    status: 'waiting',
+    harness: 'cursor-agent',
+    messages: [],
+    tools: [],
+    plan: [],
+    files: [],
+    permissions: [],
+    step: '',
+  };
+  const enrichedLive = mergeResumableThreads([liveNoModel], rows, []);
+  assert.equal(enrichedLive[0]?.model, 'gpt-5-pro');
+});
+
+test('US-18 rework: codepoint-safe TEXT_LIMIT clamping (emoji straddling 64,000) and strict sameTurn coalescing', () => {
+  const isWellFormed = (value: string): boolean => {
+    const nativeFn = (value as unknown as { isWellFormed?: () => boolean }).isWellFormed;
+    assert.equal(typeof nativeFn, 'function');
+    return Boolean(nativeFn?.call(value));
+  };
+
+  // Single payload with non-BMP emoji straddling UTF-16 index 63,999..64,000 retains 64,000 codepoints cleanly.
+  const straddling = `${'a'.repeat(ACP_TEXT_LIMIT - 1)}🚀tail`;
+  const clipped = clipCodepoints(straddling, ACP_TEXT_LIMIT);
+  assert.equal(isWellFormed(clipped), true);
+  assert.equal(countCodepoints(clipped), ACP_TEXT_LIMIT);
+  assert.equal(clipped.endsWith('🚀'), true);
+
+  let threads = applyAcpUpdate([], {
+    executionId: 'desktop.exec.emoji',
+    kind: 'message',
+    role: 'agent',
+    text: straddling,
+    status: 'running',
+    turnIndex: 1,
+  });
+  const singleText = threads[0]?.messages[0]?.text ?? '';
+  assert.equal(isWellFormed(singleText), true);
+  assert.equal(countCodepoints(singleText), ACP_TEXT_LIMIT);
+  assert.equal(singleText.endsWith('🚀'), true);
+
+  // Streaming chunks across the 64,000-codepoint boundary stay well-formed without lone surrogates.
+  let streamed = applyAcpUpdate([], {
+    executionId: 'desktop.exec.emoji.stream',
+    kind: 'message',
+    role: 'agent',
+    text: 'b'.repeat(ACP_TEXT_LIMIT - 1),
+    status: 'running',
+    turnIndex: 1,
+  });
+  streamed = applyAcpUpdate(streamed, {
+    executionId: 'desktop.exec.emoji.stream',
+    kind: 'message',
+    role: 'agent',
+    text: '🚀overflow',
+    status: 'waiting',
+    turnIndex: 1,
+  });
+  const streamedText = streamed[0]?.messages[0]?.text ?? '';
+  assert.equal(isWellFormed(streamedText), true);
+  assert.equal(countCodepoints(streamedText), ACP_TEXT_LIMIT);
+  assert.equal(streamedText.endsWith('🚀'), true);
+
+  // Valid 64,000-codepoint message with multiple non-BMP emojis is NOT prematurely truncated by UTF-16 length.
+  const validRustMsg = `${'🚀'.repeat(10)}${'c'.repeat(ACP_TEXT_LIMIT - 10)}`;
+  assert.equal(validRustMsg.length, ACP_TEXT_LIMIT + 10);
+  const replaced = replaceThreads([{
+    executionId: 'desktop.exec.emoji.snap',
+    title: 'Emoji snap',
+    status: 'waiting',
+    harness: 'cursor-agent',
+    messages: [{ role: 'agent', text: validRustMsg, turnIndex: 1 }],
+  }]);
+  const snapText = replaced[0]?.messages[0]?.text ?? '';
+  assert.equal(isWellFormed(snapText), true);
+  assert.equal(countCodepoints(snapText), ACP_TEXT_LIMIT);
+  assert.equal(snapText, validRustMsg);
+
+  // Tagged turnIndex never coalesces onto an untagged legacy message (strict sameTurn).
+  let mixed = applyAcpUpdate([], {
+    executionId: 'desktop.exec.turns',
+    kind: 'message',
+    role: 'agent',
+    text: 'Legacy untagged ',
+    status: 'running',
+  });
+  mixed = applyAcpUpdate(mixed, {
+    executionId: 'desktop.exec.turns',
+    kind: 'message',
+    role: 'agent',
+    text: 'continuation',
+    status: 'running',
+  });
+  assert.equal(mixed[0]?.messages.length, 1);
+  assert.equal(mixed[0]?.messages[0]?.text, 'Legacy untagged continuation');
+
+  mixed = applyAcpUpdate(mixed, {
+    executionId: 'desktop.exec.turns',
+    kind: 'message',
+    role: 'agent',
+    text: 'Tagged turn 2',
+    status: 'waiting',
+    turnIndex: 2,
+  });
+  assert.equal(mixed[0]?.messages.length, 2);
+  assert.equal(mixed[0]?.messages[0]?.turnIndex, undefined);
+  assert.equal(mixed[0]?.messages[1]?.turnIndex, 2);
+  assert.equal(mixed[0]?.messages[1]?.text, 'Tagged turn 2');
 });
