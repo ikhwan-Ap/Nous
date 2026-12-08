@@ -11,6 +11,7 @@ use crate::acp::provider_env::{
 };
 use crate::acp::stderr_ring::sanitize_stderr_excerpt;
 use crate::acp::thread_index::ResumableThreadRow;
+use crate::acp::workspace_cwd::{WorkspaceCwdDto, WorkspaceCwdError};
 use crate::acp::{AcpReply, AcpRuntime, HOST_STATE_POISONED};
 use crate::contract::Refusal;
 use crate::keychain::{
@@ -206,6 +207,13 @@ pub fn settings_update_impl(
     }
     let project_id = patch.project_id.clone();
     let bound_project = runtime.bound_project_id();
+    let applies_to_runtime =
+        project_id.is_none() || project_id.as_deref() == bound_project.as_deref();
+    let mutates_workspace_cwd =
+        patch.workspace_cwd.is_some() || patch.clear_project_overrides == Some(true);
+    if applies_to_runtime && mutates_workspace_cwd && runtime.has_running_or_loading_thread() {
+        return Err(Refusal::RequestConflict);
+    }
     let prev_global = runtime.settings_store().load().unwrap_or_default();
     let prev_policy = runtime.permission_policy();
     let empty_readiness = BTreeMap::new();
@@ -216,14 +224,13 @@ pub fn settings_update_impl(
         |k| std::env::var(k).ok(),
     );
     let prev_auto_fb = prev_runtime_effective.fallback.auto_fallback_enabled;
+    let prev_workspace_cwd = prev_runtime_effective.workspace_cwd.clone();
 
     let updated_global = runtime
         .settings_store()
         .apply_update(patch)
         .map_err(map_settings_error)?;
 
-    let applies_to_runtime =
-        project_id.is_none() || project_id.as_deref() == bound_project.as_deref();
     if applies_to_runtime {
         runtime.invalidate_stale_child_if_idle();
     }
@@ -249,6 +256,10 @@ pub fn settings_update_impl(
             );
             &bound_effective_owned
         };
+
+        if mutates_workspace_cwd && runtime_effective.workspace_cwd != prev_workspace_cwd {
+            runtime.sync_workspace_cwd_from_settings(&updated_global);
+        }
 
         let next_policy = runtime_effective.permissions.to_permission_policy();
         if next_policy != prev_policy {
@@ -623,6 +634,56 @@ pub fn k2_dispatch_once_impl(
         }
 
     K2DispatchOnceReplyDto::rejected("dispatch_failed", cred.active_source, exit_code.max(1))
+}
+
+pub fn get_workspace_cwd_impl(
+    runtime: &AcpRuntime,
+    project_id: Option<&str>,
+) -> Result<WorkspaceCwdDto, Refusal> {
+    runtime.get_workspace_cwd(project_id)
+}
+
+pub fn set_workspace_cwd_impl(
+    runtime: &AcpRuntime,
+    path: &str,
+    project_id: Option<&str>,
+) -> Result<WorkspaceCwdDto, WorkspaceCwdError> {
+    runtime.set_workspace_cwd(path, project_id)
+}
+
+#[tauri::command]
+pub async fn acp_get_workspace_cwd(
+    window: tauri::WebviewWindow,
+    acp: State<'_, Arc<AcpRuntime>>,
+    project_id: Option<String>,
+) -> Result<WorkspaceCwdDto, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = Arc::clone(acp.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        get_workspace_cwd_impl(&runtime, project_id.as_deref())
+    })
+    .await
+    .map_err(|_| Refusal::HostUnavailable)?
+}
+
+#[tauri::command]
+pub async fn acp_set_workspace_cwd(
+    window: tauri::WebviewWindow,
+    acp: State<'_, Arc<AcpRuntime>>,
+    path: String,
+    project_id: Option<String>,
+) -> Result<WorkspaceCwdDto, WorkspaceCwdError> {
+    if !operator_window(&window) {
+        return Err(WorkspaceCwdError::UnauthorizedWindow);
+    }
+    let runtime = Arc::clone(acp.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        set_workspace_cwd_impl(&runtime, &path, project_id.as_deref())
+    })
+    .await
+    .map_err(|_| WorkspaceCwdError::HostUnavailable)?
 }
 
 #[tauri::command]

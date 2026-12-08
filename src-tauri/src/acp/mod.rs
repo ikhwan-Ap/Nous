@@ -11,11 +11,13 @@
 //! Live text stays in this process and is emitted to the operator window.
 //! PostgreSQL receives only the bounded activity the TypeScript mapper accepts.
 
+pub(crate) mod cli_discovery;
 pub mod commands;
 pub mod context_bridge;
 pub(crate) mod handoff_capsule;
 pub(crate) mod harnesses;
 pub mod permissions;
+pub(crate) mod process_tree;
 pub(crate) mod protocol;
 pub mod provider_env;
 pub mod stderr_ring;
@@ -24,9 +26,11 @@ pub(crate) mod fallback;
 pub(crate) mod resume;
 pub mod turn_watchdog;
 pub mod types;
+pub mod workspace_cwd;
 
 pub use fallback::FALLBACK_REPLAY_CONFIRM_TIMEOUT;
 pub use handoff_capsule::HandoffContextSummaryDto;
+pub use workspace_cwd::{WorkspaceCwdDto, WorkspaceCwdError, WorkspaceCwdSource};
 pub use turn_watchdog::{
     SystemTurnClock, TurnClock, TurnWatchdogConfig, DEFAULT_CANCEL_WAIT_TIMEOUT,
     DEFAULT_TURN_IDLE_TIMEOUT, DEFAULT_WATCHDOG_POLL_INTERVAL, REASON_HARNESS_KILLED_AFTER_CANCEL,
@@ -450,56 +454,8 @@ pub struct AcpRuntime {
     pub(in crate::acp) shared: Shared,
 }
 
-pub(in crate::acp) fn reap_child(child: &mut Option<Child>, deadline: Duration) -> ReapOutcome {
-    let Some(mut child) = child.take() else {
-        return ReapOutcome::NoChild;
-    };
-    match child.try_wait() {
-        Ok(Some(status)) => return ReapOutcome::Reaped(status),
-        Ok(None) => {}
-        Err(_) => return ReapOutcome::TimedOut,
-    }
-    let _ = child.kill();
-    let expires = Instant::now() + deadline;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return ReapOutcome::Reaped(status),
-            Ok(None) => {
-                if Instant::now() >= expires {
-                    return ReapOutcome::TimedOut;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => return ReapOutcome::TimedOut,
-        }
-    }
-}
-
-fn resolve_binary_in_path(names: &[&str], path: &str) -> Option<PathBuf> {
-    let separator = if cfg!(windows) { ';' } else { ':' };
-    for dir in path.split(separator).take(128) {
-        if dir.is_empty() {
-            continue;
-        }
-        for name in names {
-            let candidate = Path::new(dir).join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-            if cfg!(windows) {
-                let exe = Path::new(dir).join(format!("{name}.exe"));
-                if exe.is_file() {
-                    return Some(exe);
-                }
-                let cmd = Path::new(dir).join(format!("{name}.cmd"));
-                if cmd.is_file() {
-                    return Some(cmd);
-                }
-            }
-        }
-    }
-    None
-}
+pub(in crate::acp) use cli_discovery::version_line;
+pub(in crate::acp) use process_tree::reap_child;
 
 fn initial_bound_project_id() -> Option<String> {
     #[cfg(test)]
@@ -520,30 +476,8 @@ fn initial_bound_project_id() -> Option<String> {
     }
 }
 
-fn harness_cwd() -> PathBuf {
-    if let Ok(value) = std::env::var("NOUS_HARNESS_CWD") {
-        let path = PathBuf::from(&value);
-        if path.is_absolute() && path.is_dir() {
-            return path;
-        }
-    }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-}
-
-fn version_line(binary: &Path) -> Option<String> {
-    let output = Command::new(binary).arg("--version").output().ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    let line = text.lines().next()?.trim();
-    let lower = line.to_ascii_lowercase();
-    if line.is_empty()
-        || line.len() > 80
-        || lower.contains("token")
-        || lower.contains("bearer")
-        || lower.contains("secret")
-    {
-        return None;
-    }
-    Some(line.to_string())
+fn harness_cwd(settings_store: &SettingsStore, project_id: Option<&str>) -> PathBuf {
+    workspace_cwd::resolve_startup_workspace_cwd(settings_store, project_id)
 }
 
 impl AcpRuntime {
@@ -580,6 +514,7 @@ impl AcpRuntime {
                 .to_permission_policy()
             })
             .unwrap_or_default();
+        let initial_cwd = harness_cwd(&settings_store, initial_project_id.as_deref());
         Arc::new(Self {
             shared: Shared {
                 runtime: Mutex::new(RuntimeState {
@@ -590,7 +525,7 @@ impl AcpRuntime {
                         ready: false,
                         reason: None,
                         session_token: String::new(),
-                        cwd: harness_cwd(),
+                        cwd: initial_cwd,
                         project_id: initial_project_id,
                     },
                     threads: Vec::new(),
@@ -706,6 +641,16 @@ impl AcpRuntime {
                 |k| std::env::var(k).ok(),
             );
             self.set_permission_policy(effective.permissions.to_permission_policy());
+            if let Some(ref pid) = clean {
+                if global
+                    .projects
+                    .get(pid)
+                    .and_then(|p| p.workspace_cwd.as_deref())
+                    .is_some()
+                {
+                    self.sync_workspace_cwd_from_settings(&global);
+                }
+            }
         }
     }
 
@@ -811,6 +756,15 @@ impl AcpRuntime {
         }
     }
 
+    pub(in crate::acp) fn has_running_or_loading_thread(&self) -> bool {
+        if self.shared.is_poisoned() {
+            return false;
+        }
+        self.shared
+            .lock_runtime()
+            .is_ok_and(|rt| rt.threads.iter().any(|t| t.status == "running" || t.loading_session))
+    }
+
     pub(in crate::acp) fn with_driver<R>(
         &self,
         kind: &str,
@@ -886,6 +840,7 @@ impl AcpRuntime {
         .unwrap_or_else(|_| raw.to_vec())
     }
 
+    #[cfg(test)]
     pub(in crate::acp) fn resolve_provider_binary_with_path(
         &self,
         kind: &str,
@@ -896,7 +851,7 @@ impl AcpRuntime {
             let custom = cfg.binary_path.trim();
             if !custom.is_empty() {
                 let candidate = PathBuf::from(custom);
-                return candidate.is_file().then_some(candidate);
+                return cli_discovery::is_custom_binary_runnable(&candidate).then_some(candidate);
             }
         }
         let Some(path_str) = search_path else {
@@ -904,7 +859,7 @@ impl AcpRuntime {
             return None;
         };
         self.with_driver(kind, |driver| {
-            resolve_binary_in_path(driver.binary_names(), path_str)
+            cli_discovery::resolve_binary_in_path(driver.binary_names(), path_str)
         })
         .ok()
         .flatten()
@@ -921,8 +876,21 @@ impl AcpRuntime {
         }
         #[cfg(not(test))]
         {
-            let path = std::env::var("PATH").unwrap_or_default();
-            self.resolve_provider_binary_with_path(kind, settings, Some(&path))
+            if let Some(cfg) = settings {
+                let custom = cfg.binary_path.trim();
+                if !custom.is_empty() {
+                    let candidate = PathBuf::from(custom);
+                    return cli_discovery::is_custom_binary_runnable(&candidate)
+                        .then_some(candidate);
+                }
+            }
+            self.with_driver(kind, |driver| {
+                cli_discovery::resolve_binary_from_env(driver.binary_names(), |k| {
+                    std::env::var(k).ok()
+                })
+            })
+            .ok()
+            .flatten()
         }
     }
 
@@ -1817,12 +1785,12 @@ impl AcpRuntime {
         let Some(fp) = live_fp else {
             return;
         };
+        let bound_project = self.bound_project_id();
         let cwd = if cwd.as_os_str().is_empty() {
-            harness_cwd()
+            harness_cwd(&self.shared.settings_store, bound_project.as_deref())
         } else {
             cwd
         };
-        let bound_project = self.bound_project_id();
         let global = self.shared.settings_store.load().unwrap_or_default();
         let empty_readiness = BTreeMap::new();
         let effective_settings = resolve_effective_settings(
@@ -1917,7 +1885,7 @@ impl AcpRuntime {
             .cloned()
             .unwrap_or_else(|| ProviderSettings::default_for(&kind));
         let cwd = if cwd.as_os_str().is_empty() {
-            harness_cwd()
+            harness_cwd(&self.shared.settings_store, bound_project.as_deref())
         } else {
             cwd
         };
@@ -1992,6 +1960,7 @@ impl AcpRuntime {
         };
         let mut command = Command::new(&spawn_spec.program);
         spawn_spec.apply_to_command(&mut command);
+        process_tree::configure_process_group(&mut command);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
