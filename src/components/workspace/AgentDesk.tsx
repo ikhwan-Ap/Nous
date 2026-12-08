@@ -68,11 +68,14 @@ import {
   resumeThreadViaHost,
 } from '@/lib/settings-logic';
 import {
-  CLAUDE_LOGIN_NOTE,
   THIRD_PARTY_AGY_BADGE,
   type ContextStatusDto,
   type ResumableThreadRow,
 } from '@/lib/settings-types';
+import { HARNESS_INTEGRATIONS, getHarnessIntegration } from '@/integrations/index';
+import { ClaudeLoginNotice } from '@/integrations/claude/ClaudeLoginNotice';
+
+export { ClaudeLoginNotice };
 
 interface DeskReply {
   ok?: boolean;
@@ -105,10 +108,10 @@ interface ModelState {
 const DEFAULT_HARNESS = 'cursor-agent';
 
 const FALLBACK_HARNESSES: readonly HarnessCard[] = [
-  { kind: 'cursor-agent', label: 'Cursor', installed: false, version: '', signedIn: null, authHint: '' },
-  { kind: 'grok-build', label: 'Grok Build', installed: false, version: '', signedIn: null, authHint: '' },
-  { kind: 'agy', label: 'Agy', installed: false, version: '', signedIn: null, authHint: '' },
-  { kind: 'claude-code', label: 'Claude', installed: false, version: '', signedIn: null, authHint: '' },
+  { kind: 'cursor-agent', label: HARNESS_INTEGRATIONS['cursor-agent'].label, installed: false, version: '', signedIn: null, authHint: '' },
+  { kind: 'grok-build', label: HARNESS_INTEGRATIONS['grok-build'].label, installed: false, version: '', signedIn: null, authHint: '' },
+  { kind: 'agy', label: HARNESS_INTEGRATIONS.agy.label, installed: false, version: '', signedIn: null, authHint: '' },
+  { kind: 'claude-code', label: HARNESS_INTEGRATIONS['claude-code'].label, installed: false, version: '', signedIn: null, authHint: '' },
 ];
 
 function replyOf(value: unknown): DeskReply {
@@ -116,11 +119,7 @@ function replyOf(value: unknown): DeskReply {
 }
 
 export function draftComposerPlaceholder(harness: string): string {
-  if (harness === 'cursor-agent') return 'Message Cursor…';
-  if (harness === 'agy') return 'Message Antigravity…';
-  if (harness === 'claude-code') return 'Message Claude…';
-  if (harness === 'grok-build') return 'Message Grok Build…';
-  return 'Message the agent…';
+  return getHarnessIntegration(harness)?.placeholder ?? 'Message the agent…';
 }
 
 export const NO_THREAD_COMPOSER_PLACEHOLDER = draftComposerPlaceholder(DEFAULT_HARNESS);
@@ -415,23 +414,6 @@ export function AgentConfigOptionsPicker({
         );
       })}
     </div>
-  );
-}
-
-/**
- * Visible notice rendered on the Agent desk whenever Claude (`claude-code`) is
- * selected in the harness/model picker (US-25 Owner Decision #3).
- */
-export function ClaudeLoginNotice({ harness }: { readonly harness: string }) {
-  if (harness !== 'claude-code') return null;
-  return (
-    <p
-      role="note"
-      data-claude-login-note="true"
-      className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-[12px] leading-relaxed text-foreground"
-    >
-      {CLAUDE_LOGIN_NOTE}
-    </p>
   );
 }
 

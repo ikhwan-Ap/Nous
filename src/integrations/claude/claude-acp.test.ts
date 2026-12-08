@@ -33,7 +33,8 @@ import {
 } from '../../lib/acp-desk';
 import { harnessPill } from '../../components/workspace/AgentThreadSidebar';
 import { ProviderSettingsSection } from '../../components/settings/ProviderSettingsSection';
-import { AgentDesk, ClaudeLoginNotice } from '../../components/workspace/AgentDesk';
+import { AgentDesk } from '../../components/workspace/AgentDesk';
+import { ClaudeLoginNotice } from './ClaudeLoginNotice';
 
 const EXPECTED_CLAUDE_LOGIN_NOTE =
   'Claude runs through your own Claude Code login. Anthropic\'s terms restrict third-party apps from using Claude.ai subscription logins, so using a Pro or Max login here may put your account at risk. To avoid this, use an API key, Amazon Bedrock or Google Vertex AI (turn on "API key only" in Settings).';

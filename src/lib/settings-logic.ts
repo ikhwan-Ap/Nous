@@ -23,9 +23,10 @@ import {
 } from './acp-types';
 import {
   describeAcpRefusal,
-  isThirdPartyAgyModelOption,
   resolveLegacyModelDisplayValue,
 } from './acp-desk';
+import { HARNESS_INTEGRATIONS, getHarnessIntegration } from '../integrations/index';
+import { isThirdPartyAgyModelOption } from '../integrations/antigravity/model-policy';
 import {
   ACTIVE_CREDENTIAL_SOURCES,
   CROSS_HARNESS_REPLAY_CONFIRMATION,
@@ -78,17 +79,15 @@ const K2_ADAPTER_SET = new Set<string>(K2_SETTINGS_ADAPTER_KINDS);
 const HELD_HARNESS_SET = new Set<string>(HELD_FALLBACK_HARNESSES);
 
 export const HARNESS_DISPLAY_LABELS: Readonly<Record<AcpHarnessKind, string>> = Object.freeze({
-  'cursor-agent': 'Cursor',
-  agy: 'Agy',
-  'claude-code': 'Claude',
-  'grok-build': 'Grok Build',
+  'cursor-agent': HARNESS_INTEGRATIONS['cursor-agent'].label,
+  agy: HARNESS_INTEGRATIONS.agy.label,
+  'claude-code': HARNESS_INTEGRATIONS['claude-code'].label,
+  'grok-build': HARNESS_INTEGRATIONS['grok-build'].label,
 });
 
 export function harnessDisplayLabel(harness: string): string {
-  if (harness === 'cursor-agent') return 'Cursor';
-  if (harness === 'agy') return 'Agy';
-  if (harness === 'claude-code') return 'Claude';
-  if (harness === 'grok-build') return 'Grok Build';
+  const integration = getHarnessIntegration(harness);
+  if (integration) return integration.label;
   if (harness === 'jev') return 'K2 System One (Jev)';
   return harness || 'ACP';
 }

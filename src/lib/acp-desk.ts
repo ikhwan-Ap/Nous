@@ -26,6 +26,18 @@ import {
   type HandoffContextSummaryDto,
   type ResumableThreadRow,
 } from './settings-types';
+import { getHarnessIntegration } from '../integrations/index';
+import {
+  isThirdPartyAgyChoice,
+  isThirdPartyAgyModelId,
+  isThirdPartyAgyModelOption,
+} from '../integrations/antigravity/model-policy';
+
+export {
+  isThirdPartyAgyChoice,
+  isThirdPartyAgyModelId,
+  isThirdPartyAgyModelOption,
+};
 
 export type AgentRole = 'user' | 'agent' | 'thought';
 export type AgentRunStatus = 'idle' | 'running' | 'waiting' | 'done' | 'interrupted' | 'history';
@@ -663,26 +675,6 @@ export function isSensitiveDisplayTarget(target: string): boolean {
     });
 }
 
-/** OQ-2: true when an `agy` model identifier is a third-party `claude-*` model. */
-export function isThirdPartyAgyModelId(modelId: string): boolean {
-  return modelId.trim().toLowerCase().startsWith('claude-');
-}
-
-/** OQ-2: true when a config choice represents a third-party model exposed through `agy`. */
-export function isThirdPartyAgyChoice(
-  harness: string,
-  option: Pick<AcpConfigOption, 'id' | 'category'>,
-  choice: AcpConfigOptionChoice,
-): boolean {
-  if (harness !== 'agy') return false;
-  if (option.id !== 'model' && option.category !== 'model') return false;
-  return (
-    isThirdPartyAgyModelId(choice.id)
-    || (choice.description?.includes(THIRD_PARTY_AGY_BADGE) ?? false)
-    || choice.label.includes(THIRD_PARTY_AGY_BADGE)
-  );
-}
-
 /** Format a config choice label cleanly, separating any third-party-via-agy badge. */
 export function describeConfigOptionChoice(
   harness: string,
@@ -789,18 +781,6 @@ export function resolveConfigOptionDisplayValue(
     }
   }
   return pickSafeDefaultConfigChoice(harness, option)?.id ?? '';
-}
-
-/** OQ-2: true when a legacy `acp_models` choice is a third-party-via-agy model. */
-export function isThirdPartyAgyModelOption(
-  harness: string,
-  option: { readonly id: string; readonly label: string },
-): boolean {
-  if (harness !== 'agy') return false;
-  return (
-    isThirdPartyAgyModelId(option.id)
-    || option.label.includes(THIRD_PARTY_AGY_BADGE)
-  );
 }
 
 /** OQ-2 safe-default selection for the legacy `acp_models` fallback `<select>`. */
@@ -1945,11 +1925,7 @@ export function mergeHistoricalThreads(
 
 /** Static sign-in copy. Never passed to a Tauri invoke. */
 export function describeHarnessLoginHint(harness: string): string | null {
-  if (harness === 'cursor-agent') return 'NO_OPEN_BROWSER=1 cursor-agent login';
-  if (harness === 'grok-build') return 'grok login --device-auth';
-  if (harness === 'agy') return 'agy acp --login';
-  if (harness === 'claude-code') return 'Run `claude` in a terminal to sign in.';
-  return null;
+  return getHarnessIntegration(harness)?.loginHint ?? null;
 }
 
 /** Rows Nous stored for this execution. The work canvas hides these as chatter. */
@@ -1962,11 +1938,7 @@ export function recordedForExecution(
 }
 
 function refusalHarnessLabel(harness: string): string {
-  if (harness === 'cursor-agent') return 'Cursor';
-  if (harness === 'agy') return 'Agy';
-  if (harness === 'claude-code') return 'Claude';
-  if (harness === 'grok-build') return 'Grok Build';
-  return 'The harness';
+  return getHarnessIntegration(harness)?.label ?? 'The harness';
 }
 
 function formatIdleTimeoutBound(secs: number | null | undefined): string {

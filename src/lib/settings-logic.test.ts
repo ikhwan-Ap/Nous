@@ -872,6 +872,9 @@ test('XSS and consent-toggle source guards hold across all US-08 UI components',
     'src/components/workspace/AgentRecordedPanel.tsx',
     'src/components/workspace/AgentDesk.tsx',
     'src/components/workspace/AgentThreadSidebar.tsx',
+    'src/integrations/antigravity/AgySettingsFields.tsx',
+    'src/integrations/claude/ClaudeLoginNotice.tsx',
+    'src/integrations/claude/ClaudeSettingsFields.tsx',
   ];
   for (const rel of files) {
     const src = readFileSync(join(root, rel), 'utf8');

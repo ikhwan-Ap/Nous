@@ -69,6 +69,21 @@ describe('scripts/affected-gate.mjs (--dry-run)', () => {
       'npm run security:audit',
       'git diff --check',
     ]);
+
+    for (const integrationFile of [
+      'src/integrations/antigravity/AgySettingsFields.tsx',
+      'src/integrations/claude/ClaudeLoginNotice.tsx',
+    ]) {
+      const intRes = runDry(['--files', integrationFile, '--dry-run']);
+      assert.equal(intRes.status, 0, `${integrationFile} should exit 0`);
+      assert.equal(intRes.lines[0], '[gate] mode=FK files=1', `${integrationFile} should run FK mode`);
+      assert.ok(intRes.lines.includes('npm run typecheck'), `${integrationFile} must run typecheck`);
+      assert.ok(intRes.lines.includes('npm run build'), `${integrationFile} must run build`);
+      const intTestLine = intRes.lines.find((l) => l.startsWith('node --import tsx --test '));
+      assert.ok(intTestLine, `${integrationFile} must select targeted tests`);
+      assert.match(intTestLine, /src\/lib\/acp-desk\.browser\.test\.ts/);
+      assert.match(intTestLine, /src\/pages\/WorkPage\.acp\.test\.ts/);
+    }
   });
 
   test('case 3: architecture leaf runs typecheck + reverse-imported tests + floor with no build or cargo', () => {
