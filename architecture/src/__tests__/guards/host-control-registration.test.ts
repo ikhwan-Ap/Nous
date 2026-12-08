@@ -13,17 +13,20 @@ import { join } from 'node:path';
  */
 const ROOT = process.cwd();
 const SERVER = readFileSync(join(ROOT, 'architecture/src/server.ts'), 'utf8');
+const HOST_DISPATCH = readFileSync(join(ROOT, 'architecture/src/routes/host-control-dispatch.ts'), 'utf8');
 
 test('server registers the host-control route in the fan-in chain', () => {
-  assert.match(SERVER, /import \{ routeHostControl \} from '\.\/routes\/host-control-routes\.js';/);
-  assert.match(SERVER, /await routeHostControl\(req, res, \{/);
+  assert.match(SERVER, /import \{ routeHostControlDispatch \} from '\.\/routes\/host-control-dispatch\.js';/);
+  assert.match(SERVER, /routeHostControlDispatch\(req, res, \{/);
+  assert.match(HOST_DISPATCH, /import \{ routeHostControl \} from '\.\/host-control-routes\.js';/);
+  assert.match(HOST_DISPATCH, /await routeHostControl\(req, res, \{/);
 });
 
 test('server supplies host-control scope it owns, never caller-supplied scope', () => {
-  const start = SERVER.indexOf("if ((req.url || '').startsWith('/api/host-control'))");
-  const end = SERVER.indexOf('if (await routeGovernanceData', start);
-  assert.ok(start >= 0 && end > start, 'host-control server block must be locatable');
-  const block = SERVER.slice(start, end);
+  const start = HOST_DISPATCH.indexOf("if (!(req.url || '').startsWith('/api/host-control'))");
+  const end = HOST_DISPATCH.lastIndexOf('return false;');
+  assert.ok(start >= 0 && end > start, 'host-control dispatch block must be locatable');
+  const block = HOST_DISPATCH.slice(start, end);
 
   // Scope comes from server state, not from the request.
   assert.match(block, /activeProjectId\b/);
@@ -35,19 +38,19 @@ test('server supplies host-control scope it owns, never caller-supplied scope', 
   // registered lifecycle identity (not env-pair-only startup) and the session
   // header token (never caller JSON). The resolver is injected to both control
   // service and event ingest so they can never disagree.
-  assert.match(SERVER, /activeProjectId\s*=\s*sessionToken\s*&&\s*env\.NOUS_DATABASE_URL/, 'identity is resolved only for a bound session');
-  assert.match(SERVER, /resolveRegisteredLifecycleProjectId/, 'uses durable registry resolver');
-  assert.match(SERVER, /resolveCanonicalExecution\s*=\s*createCanonicalExecutionResolver/, 'resolver injected once for both surface and ingest');
-  assert.match(SERVER, /composeMandatoryTaskProjection/, 'server injects the default-off task-context composer');
+  assert.match(HOST_DISPATCH, /activeProjectId\s*=\s*sessionToken\s*&&\s*env\.NOUS_DATABASE_URL/, 'identity is resolved only for a bound session');
+  assert.match(HOST_DISPATCH, /resolveRegisteredLifecycleProjectId/, 'uses durable registry resolver');
+  assert.match(HOST_DISPATCH, /resolveCanonicalExecution\s*=\s*createCanonicalExecutionResolver/, 'resolver injected once for both surface and ingest');
+  assert.match(HOST_DISPATCH, /composeMandatoryTaskProjection/, 'dispatch injects the default-off task-context composer');
   assert.ok(/const composeTaskContext:[^\n]+ = \(execution\) => composeMandatoryTaskProjection\(/.test(block),
     'one server-owned composer is shared by native admission and controls');
   assert.ok(/createHostControlService\(\{ resolveCanonicalExecution, composeTaskContext \}\)/.test(block));
-  assert.match(SERVER, /resolveKnowledgeOverview:\s*\(input\)\s*=>\s*resolveOrientationKnowledgeOverview\(input,\s*\{\s*env:\s*process\.env\s*\}\)/s,
+  assert.match(HOST_DISPATCH, /resolveKnowledgeOverview:\s*\(input\)\s*=>\s*resolveOrientationKnowledgeOverview\(input,\s*\{\s*env:\s*process\.env\s*\}\)/s,
     'task composer receives the existing flag-gated K4 resolver lazily');
-  assert.match(SERVER, /registeredProjectSlug:\s*requestProject/,
+  assert.match(HOST_DISPATCH, /registeredProjectSlug:\s*requestProject/,
     'knowledge scope comes from the server-resolved registered project');
-  assert.match(SERVER, /capsuleId:\s*execution\.taskContextIdentity\?\.capsuleId\s*\?\?\s*''/, 'missing legacy capsule identity is never fabricated');
-  assert.match(SERVER, /databaseUrl:\s*env\.NOUS_DATABASE_URL/, 'composer uses the same server-owned lifecycle database');
+  assert.match(HOST_DISPATCH, /capsuleId:\s*execution\.taskContextIdentity\?\.capsuleId\s*\?\?\s*''/, 'missing legacy capsule identity is never fabricated');
+  assert.match(HOST_DISPATCH, /databaseUrl:\s*env\.NOUS_DATABASE_URL/, 'composer uses the same server-owned lifecycle database');
   // Deliberately amended (approved 2026-09-08 K5 correction): the production
   // cache is now wired — ONE server-lifetime PostgreSQL-backed cache passed
   // into the composer. The guard flips from "stays unwired" to pinning the
@@ -55,24 +58,23 @@ test('server supplies host-control scope it owns, never caller-supplied scope', 
   // cannot appear silently.
   assert.match(SERVER, /createPostgresCompiledContextCache\(\{\s*databaseUrl:\s*env\.NOUS_DATABASE_URL\s*\}\)/,
     'one server-owned postgres cache built from the lifecycle database');
-  assert.match(SERVER, /cache:\s*taskContextCache/, 'the composer receives the single server-lifetime cache');
+  assert.match(SERVER, /taskContextCache,/);
+  assert.match(HOST_DISPATCH, /cache:\s*taskContextCache/, 'the composer receives the single server-lifetime cache');
   assert.equal((SERVER.match(/createPostgresCompiledContextCache\(/g) ?? []).length, 1,
     'exactly one cache instance per server lifetime');
+  assert.equal((HOST_DISPATCH.match(/createPostgresCompiledContextCache\(/g) ?? []).length, 0,
+    'host-control-dispatch must never instantiate a second cache');
 
   // Session scope is the ALREADY-RESOLVED bound session, never a second raw
   // header read. A re-extract would resurrect a token that resolution rejected
   // as stale and pair it with the server default project.
-  assert.match(SERVER, /const sessionToken\s*=\s*requestSession\.boundSessionToken/, 'host control reuses the trusted bound session');
-  const hostBlock = SERVER.slice(
-    SERVER.indexOf("startsWith('/api/host-control')"),
-    SERVER.indexOf('})) return;', SERVER.indexOf("startsWith('/api/host-control')")),
-  );
-  assert.ok(hostBlock.length > 0, 'host-control block must be locatable');
-  assert.doesNotMatch(hostBlock, /extractSessionToken/, 'the seam must not re-read the raw session header');
-  assert.doesNotMatch(hostBlock, /resolveSession\(/, 'the seam must not run a second session lookup');
+  assert.match(HOST_DISPATCH, /const sessionToken\s*=\s*requestSession\.boundSessionToken/, 'host control reuses the trusted bound session');
+  assert.doesNotMatch(block, /extractSessionToken/, 'the seam must not re-read the raw session header');
+  assert.doesNotMatch(block, /resolveSession\(/, 'the seam must not run a second session lookup');
 
   // Neither a full resolveSession lookup nor any caller-passed scope crosses.
   assert.doesNotMatch(SERVER, /const resolved = await resolveSession\(req, null, \{ autoInit: false \}\);/);
+  assert.doesNotMatch(HOST_DISPATCH, /const resolved = await resolveSession\(req, null, \{ autoInit: false \}\);/);
 
   // The host owns provider/model/worktree/command/executable/cwd/credentials.
   // None of them may be configured from the Nous side of this seam.
@@ -114,7 +116,7 @@ test('host-control is auth-protected and rate-limited like every other control s
   const gateIdx = SERVER.indexOf('if (requiresProtection(req.method, req.url))');
   assert.ok(gateIdx >= 0, 'protection gate must exist in server.ts');
   assert.ok(
-    gateIdx < SERVER.indexOf('await routeHostControl(req, res, {'),
+    gateIdx < SERVER.indexOf('routeHostControlDispatch(req, res, {'),
     'host-control must be registered after the protection gate',
   );
 });

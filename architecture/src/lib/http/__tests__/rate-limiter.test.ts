@@ -311,13 +311,22 @@ describe('FixedWindowLimiter bounded bucket behavior', () => {
   });
 
   test('server.ts uses bounded FixedWindowLimiter and calls .unref() on the 60s cleanup interval', () => {
-    const source = readFileSync(SERVER_ENTRY, 'utf8');
-    assert.match(source, /import\s*\{[^}]*\bFixedWindowLimiter\b[^}]*\bMAX_BUCKETS\b[^}]*\}\s*from\s*'\.\/lib\/http\/rate-limiter\.js';/);
-    assert.doesNotMatch(source, /\bconst\s+rateBuckets\s*=\s*new\s+Map\b/);
-    assert.doesNotMatch(source, /\bconst\s+mutationBuckets\s*=\s*new\s+Map\b/);
-    assert.match(source, /new\s+FixedWindowLimiter\s*\([\s\S]*?limit:\s*RATE_LIMIT[\s\S]*?maxBuckets:\s*MAX_BUCKETS/);
-    assert.match(source, /new\s+FixedWindowLimiter\s*\([\s\S]*?limit:\s*MUTATION_RATE_LIMIT[\s\S]*?maxBuckets:\s*MAX_BUCKETS/);
-    assert.match(source, /setInterval\s*\([\s\S]*?rateLimiter\.sweep\([\s\S]*?mutationLimiter\.sweep\([\s\S]*?60_000\s*\)\.unref\(\)/);
+    const serverSource = readFileSync(SERVER_ENTRY, 'utf8');
+    const rateLimitSource = readFileSync(
+      join(REPO_ROOT, 'architecture', 'src', 'lib', 'http', 'rate-limit.ts'),
+      'utf8',
+    );
+    assert.match(
+      serverSource,
+      /import\s*\{[^}]*\bcreateServerRateLimiters\b[^}]*\}\s*from\s*'\.\/lib\/http\/rate-limit\.js';/,
+    );
+    assert.match(serverSource, /createServerRateLimiters\(\{[\s\S]*?rateLimit:\s*RATE_LIMIT[\s\S]*?mutationRateLimit:\s*MUTATION_RATE_LIMIT/);
+    assert.doesNotMatch(serverSource, /\bconst\s+rateBuckets\s*=\s*new\s+Map\b/);
+    assert.doesNotMatch(serverSource, /\bconst\s+mutationBuckets\s*=\s*new\s+Map\b/);
+    assert.match(rateLimitSource, /import\s*\{[\s\S]*?\bFixedWindowLimiter\b[\s\S]*?\bMAX_BUCKETS\b[\s\S]*?\}\s*from\s*'\.\/rate-limiter\.js';/);
+    assert.match(rateLimitSource, /new\s+FixedWindowLimiter\s*\([\s\S]*?limit:\s*options\.rateLimit[\s\S]*?maxBuckets:\s*MAX_BUCKETS/);
+    assert.match(rateLimitSource, /new\s+FixedWindowLimiter\s*\([\s\S]*?limit:\s*options\.mutationRateLimit[\s\S]*?maxBuckets:\s*MAX_BUCKETS/);
+    assert.match(rateLimitSource, /setInterval\s*\([\s\S]*?rateLimiter\.sweep\([\s\S]*?mutationLimiter\.sweep\([\s\S]*?cleanupIntervalMs\s*\)\.unref\(\)/);
   });
 });
 

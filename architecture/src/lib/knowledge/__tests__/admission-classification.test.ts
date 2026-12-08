@@ -1677,31 +1677,43 @@ test('a malformed candidate, scope, neighborhood, or input envelope is refused',
  * Structural guarantees: no schema, no persistence, no host/model call
  * ------------------------------------------------------------------ */
 
+const ADMISSION_MODULES = [
+  '../admission-classification.ts',
+  '../admission-types.ts',
+  '../admission-neighborhood-match.ts',
+  '../admission-calibration-triage.ts',
+] as const;
+
 test('the module delegates lookup normalization to canonical identity', () => {
-  const source = readFileSync(new URL('../admission-classification.ts', import.meta.url), 'utf8');
-  assert.match(source, /import \{ normalizeLookupKey \} from '\.\/canonical-identity\.js'/);
-  assert.doesNotMatch(source, /LOOKUP_CASE_FOLDED_KINDS|toLocaleLowerCase/);
+  const matchSource = readFileSync(new URL('../admission-neighborhood-match.ts', import.meta.url), 'utf8');
+  assert.match(matchSource, /import \{ normalizeLookupKey \} from '\.\/canonical-identity\.js'/);
+  for (const mod of ADMISSION_MODULES) {
+    const source = readFileSync(new URL(mod, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /LOOKUP_CASE_FOLDED_KINDS|toLocaleLowerCase/, mod);
+  }
 });
 
 test('the module is pure classification logic with no database, migration, filesystem, or host call', () => {
-  const source = readFileSync(new URL('../admission-classification.ts', import.meta.url), 'utf8');
-  const imports = [...source.matchAll(/from\s+'([^']+)'/g)].map((m) => m[1]!);
+  for (const mod of ADMISSION_MODULES) {
+    const source = readFileSync(new URL(mod, import.meta.url), 'utf8');
+    const imports = [...source.matchAll(/from\s+'([^']+)'/g)].map((m) => m[1]!);
 
-  for (const specifier of imports) {
-    // `node:crypto` is a pure hash used to re-derive the capsule digest — the
-    // same frozen K2 pattern used by semantic-capsule.ts / result-validation.ts.
-    // It performs no I/O, so it is the one permitted non-relative import.
-    assert.ok(
-      /^\.{1,2}\//.test(specifier) || specifier === 'node:crypto',
-      `admission classification must not import a non-relative module: ${specifier}`,
-    );
-    assert.ok(
-      !/(?:db|database|migration|client|pool|pg|server|worker|transport|dispatch|persistence)/i.test(specifier),
-      `admission classification must not import persistence or transport: ${specifier}`,
-    );
+    for (const specifier of imports) {
+      // `node:crypto` is a pure hash used to re-derive the capsule digest — the
+      // same frozen K2 pattern used by semantic-capsule.ts / result-validation.ts.
+      // It performs no I/O, so it is the one permitted non-relative import.
+      assert.ok(
+        /^\.{1,2}\//.test(specifier) || specifier === 'node:crypto',
+        `admission classification (${mod}) must not import a non-relative module: ${specifier}`,
+      );
+      assert.ok(
+        !/(?:db|database|migration|client|pool|pg|server|worker|transport|dispatch|persistence)/i.test(specifier),
+        `admission classification (${mod}) must not import persistence or transport: ${specifier}`,
+      );
+    }
+    assert.equal(/\bnode:(?:fs|http|https|child_process|net)\b/.test(source), false, mod);
+    assert.equal(/\bawait\b|\basync\b/.test(source), false, mod);
   }
-  assert.equal(/\bnode:(?:fs|http|https|child_process|net)\b/.test(source), false);
-  assert.equal(/\bawait\b|\basync\b/.test(source), false);
 });
 
 /* ------------------------------------------------------------------ *

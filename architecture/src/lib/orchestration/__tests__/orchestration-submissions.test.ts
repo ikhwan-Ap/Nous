@@ -1364,19 +1364,38 @@ const EXPECTED_PROJECT_LOCK_SQL =
   "SELECT pg_advisory_xact_lock(hashtext('nous:orchestration-submissions:v1'), hashtext($1))";
 
 test('REL-04: all three advisory-lock paths use 2-arg project-scoped pg_advisory_xact_lock', async () => {
-  const source = readFileSync(
+  const submissionsSource = readFileSync(
     new URL('../../persistence/orchestration-submissions.ts', import.meta.url),
     'utf8',
   );
-  // No 1-arg global advisory lock may remain anywhere in orchestration-submissions.ts.
-  assert.doesNotMatch(
-    source,
-    /pg_advisory_xact_lock\(\s*hashtext\([^)]+\)\s*\)/,
-    'global 1-arg pg_advisory_xact_lock must be replaced with 2-arg project-scoped lock',
+  const leasesSource = readFileSync(
+    new URL('../../persistence/coordinator-leases.ts', import.meta.url),
+    'utf8',
   );
+  const validationSource = readFileSync(
+    new URL('../../persistence/orchestration-authority-validation.ts', import.meta.url),
+    'utf8',
+  );
+  // No 1-arg global advisory lock may remain anywhere in the split modules.
+  for (const [label, source] of [
+    ['orchestration-submissions.ts', submissionsSource],
+    ['coordinator-leases.ts', leasesSource],
+    ['orchestration-authority-validation.ts', validationSource],
+  ] as const) {
+    assert.doesNotMatch(
+      source,
+      /pg_advisory_xact_lock\(\s*hashtext\([^)]+\)\s*\)/,
+      `global 1-arg pg_advisory_xact_lock must be replaced with 2-arg project-scoped lock (${label})`,
+    );
+  }
   assert.ok(
-    source.includes(EXPECTED_PROJECT_LOCK_SQL),
-    'orchestration-submissions.ts must declare the 2-arg project-scoped advisory lock SQL',
+    leasesSource.includes(EXPECTED_PROJECT_LOCK_SQL),
+    'coordinator-leases.ts must declare the 2-arg project-scoped advisory lock SQL',
+  );
+  assert.match(
+    submissionsSource,
+    /PROJECT_SUBMISSIONS_LOCK_SQL/,
+    'orchestration-submissions.ts must reuse PROJECT_SUBMISSIONS_LOCK_SQL',
   );
 
   // 1. withCoordinatorLease (acquire, renew, release)

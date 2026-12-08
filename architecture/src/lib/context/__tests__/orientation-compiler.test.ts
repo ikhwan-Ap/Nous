@@ -1074,10 +1074,13 @@ test('a dropped optional record leaves the compiled identity, not just the body'
 // Purity — the core owns no I/O, no host, and no token backend
 // ---------------------------------------------------------------------------
 
-const SOURCE = readFileSync(
-  fileURLToPath(new URL('../orientation-compiler.ts', import.meta.url)),
-  'utf8',
-);
+const SOURCE = [
+  '../orientation-compiler.ts',
+  '../orientation-compiler-types.ts',
+  '../orientation-renderer.ts',
+]
+  .map((rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8'))
+  .join('\n');
 
 /**
  * The source with comments removed.
