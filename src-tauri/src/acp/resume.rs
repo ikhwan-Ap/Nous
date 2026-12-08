@@ -634,6 +634,7 @@ impl AcpRuntime {
                 .insert(execution_id.to_string(), source);
             source
         };
+        self.clear_session_recovery_flag(execution_id);
         self.persist_thread_index_row(execution_id);
         self.record(
             execution_id,

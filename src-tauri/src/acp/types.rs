@@ -77,6 +77,8 @@ pub struct AcpReply {
     pub prior_execution_id: Option<String>,
     pub harness: Option<String>,
     pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_secs: Option<u64>,
 }
 
 impl AcpReply {
@@ -88,7 +90,30 @@ impl AcpReply {
             prior_execution_id: None,
             harness: None,
             status: None,
+            idle_timeout_secs: None,
         }
+    }
+
+    pub(in crate::acp) fn failure_for_thread(
+        execution_id: String,
+        harness: &str,
+        status: &str,
+        reason: &str,
+    ) -> Self {
+        Self {
+            ok: false,
+            reason: Some(reason.to_string()),
+            execution_id: Some(execution_id),
+            prior_execution_id: None,
+            harness: Some(harness.to_string()),
+            status: Some(status.to_string()),
+            idle_timeout_secs: None,
+        }
+    }
+
+    pub(in crate::acp) fn with_idle_timeout_secs(mut self, secs: u64) -> Self {
+        self.idle_timeout_secs = Some(secs);
+        self
     }
 
     pub(in crate::acp) fn success(
@@ -103,6 +128,7 @@ impl AcpReply {
             prior_execution_id: None,
             harness: Some(harness.to_string()),
             status: Some(status.to_string()),
+            idle_timeout_secs: None,
         }
     }
 
@@ -119,6 +145,7 @@ impl AcpReply {
             prior_execution_id: Some(prior_execution_id),
             harness: Some(harness.to_string()),
             status: Some(status.to_string()),
+            idle_timeout_secs: None,
         }
     }
 }
