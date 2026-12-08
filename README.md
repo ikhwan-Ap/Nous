@@ -37,7 +37,7 @@ What that means concretely:
 
 ### Delivery waves on `main`
 
-`main` is at `26c18c0` (PR #26). The Nous desktop line reached `main` as merge PR #23 (US-01..US-09), PR #24 (US-11), and PR #26 (US-10). The rows are read from the commit history and the code; they are not acceptance receipts.
+`main` is at `1e5e610` (PR #28). The Nous desktop line reached `main` as merge PR #23 (US-01..US-09), PR #24 (US-11), and PR #26 (US-10); the module splits followed as PR #27 (US-12a) and PR #28 (US-12b). The rows are read from the commit history and the code; they are not acceptance receipts.
 
 | Wave | What landed |
 |---|---|
@@ -51,14 +51,12 @@ What that means concretely:
 | US-09 | Scripted Golden-Path proof (`npm run acceptance:golden-path`, mock-ACP harnesses, throwaway PostgreSQL 17) and `src-tauri/tests/desktop_acp_e2e.rs`; living-doc reconciliation |
 | US-10 | Backend diet: removed the orphan `executor-routes.ts` and the retired n8n status route/config, added the `NOUS_EVENTS_SCHEMA_SQL` vs. migrations parity guard, and archived the 2026 plan history under `docs/plans/archive/` |
 | US-11 | Frontend diet: 53 → 15 files in `src/components/ui/`, `dependencies` 61 → 26 in `package.json`, `playwright-core` moved to `devDependencies` |
+| US-12a | TypeScript split (PR #27): seven oversized modules (`architecture/src/server.ts`, `lib/knowledge/{contracts,admission-classification,canonical-identity}.ts`, `lib/context/orientation-compiler.ts`, `lib/persistence/orchestration-submissions.ts`, `lib/lifecycle/decision-invalidation-worker.ts`) were split into 18 new sibling modules. The original files stay as barrels that keep their import paths and exports; the review rework moved the pure identity primitives into a leaf `canonical-identity-core.ts` to remove a circular import |
+| US-12b | Rust split (PR #28): `src-tauri/src/acp/mod.rs` (9,980 → 3,882 lines) was split into `types.rs`, `fallback.rs`, `resume.rs`, and `tests.rs`. The production mutexes are grouped into `RuntimeState` (lock rank 1), `PolicyState` (rank 2), `stdin` (rank 3), and `stderr` (rank 4) with one ascending lock order. A poisoned mutex fails closed instead of panicking: it returns `HOST_STATE_POISONED`, permission-policy reads fall back to the strict fail-closed policy, and K2 dispatch, settings, and keychain IPC refuse before reading the keychain or spawning a child |
 
-**In progress, not on `main`:**
+**Planned:**
 
-- **US-12a** — branch `gemini/us-12a-ts-split` (local on the dev box, not pushed to `origin`; being reworked). Splits seven oversized TypeScript modules (`architecture/src/server.ts`, `lib/knowledge/{contracts,admission-classification,canonical-identity}.ts`, `lib/context/orientation-compiler.ts`, `lib/persistence/orchestration-submissions.ts`, `lib/lifecycle/decision-invalidation-worker.ts`) into sibling modules behind thin barrels that keep the original import paths and exports.
-- **US-12b** — branch `gemini/us-12b-rust-split` (local on the dev box, not pushed to `origin`; in review). Splits `src-tauri/src/acp/mod.rs` into `types.rs`, `fallback.rs`, `resume.rs`, and `tests.rs`, groups the production mutexes into ranked runtime/policy state, and replaces `.lock().expect(...)` with fail-closed poison recovery.
 - **US-13** — planned: open dependabot updates and the repository description. Reviewed stacked PRs to `main` still require the owner's merge approval.
-
-Until US-12a and US-12b merge, file and line references in this repository describe the pre-split layout.
 
 Per-capability status lives in [`docs/product/NOUS_DEFINITION_OF_DONE.md`](docs/product/NOUS_DEFINITION_OF_DONE.md); execution order lives in [`docs/plans/NOUS_MASTER_PLAN.md`](docs/plans/NOUS_MASTER_PLAN.md). Those documents are authoritative over this one.
 
@@ -414,7 +412,6 @@ Stated plainly, because overstating them is the failure mode this project exists
 
 **In progress**
 
-- **US-12a / US-12b** — TypeScript and Rust module splits (see Delivery waves).
 - **US-13** — dependabot updates and repository description (planned).
 - **K4** — bounded truth resolution and consumers on top of the accepted K3 resolver.
 - **H0** — local harness controls, the seam that would make launch, input, resume, and cancel real.
