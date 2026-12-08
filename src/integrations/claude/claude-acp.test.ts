@@ -6,7 +6,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { ACP_HARNESS_KINDS } from './acp-types';
+import { ACP_HARNESS_KINDS } from '../../lib/acp-types';
 import {
   CLAUDE_LOGIN_NOTE,
   HELD_FALLBACK_HARNESSES,
@@ -14,7 +14,7 @@ import {
   PROVIDER_IDS,
   type EffectiveSettingsDto,
   type ProviderStatusDto,
-} from './settings-types';
+} from '../../lib/settings-types';
 import {
   createDefaultGlobalSettings,
   createDefaultProviderSettings,
@@ -23,17 +23,17 @@ import {
   listContinueTargets,
   parseResumableThreads,
   validateSelectedModelId,
-} from './settings-logic';
+} from '../../lib/settings-logic';
 import {
   describeAcpRefusal,
   describeHarnessLoginHint,
   filterCompactTopBarHarnesses,
   filterVisibleConfigOption,
   pickPermissionOptionId,
-} from './acp-desk';
-import { harnessPill } from '../components/workspace/AgentThreadSidebar';
-import { ProviderSettingsSection } from '../components/settings/ProviderSettingsSection';
-import { AgentDesk, ClaudeLoginNotice } from '../components/workspace/AgentDesk';
+} from '../../lib/acp-desk';
+import { harnessPill } from '../../components/workspace/AgentThreadSidebar';
+import { ProviderSettingsSection } from '../../components/settings/ProviderSettingsSection';
+import { AgentDesk, ClaudeLoginNotice } from '../../components/workspace/AgentDesk';
 
 const EXPECTED_CLAUDE_LOGIN_NOTE =
   'Claude runs through your own Claude Code login. Anthropic\'s terms restrict third-party apps from using Claude.ai subscription logins, so using a Pro or Max login here may put your account at risk. To avoid this, use an API key, Amazon Bedrock or Google Vertex AI (turn on "API key only" in Settings).';

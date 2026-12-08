@@ -236,7 +236,7 @@ describe('scripts/affected-gate.mjs (--dry-run)', () => {
   });
 
   test('I2: zero-match Node seeds, acceptance-only production modules without DB URL, and 0-test Rust modules widen', () => {
-    const fixtureRes = runDry(['--files', 'src/lib/__fixtures__/acp-wire/agy-init-new.jsonl', '--dry-run']);
+    const fixtureRes = runDry(['--files', 'src/integrations/antigravity/__fixtures__/agy-init-new.jsonl', '--dry-run']);
     assert.equal(fixtureRes.status, 0);
     assert.equal(fixtureRes.lines[0], '[gate] mode=PK-Node files=1');
 

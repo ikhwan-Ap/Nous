@@ -23,7 +23,7 @@ import {
 } from '../cursor-acp-real-turn-smoke.js';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const fixturePath = join(repoRoot, 'src/lib/__fixtures__/acp-wire/cursor-init-new.jsonl');
+const fixturePath = join(repoRoot, 'src/integrations/cursor/__fixtures__/cursor-init-new.jsonl');
 
 function advertisedModels(): string[] {
   const line = readFileSync(fixturePath, 'utf8')

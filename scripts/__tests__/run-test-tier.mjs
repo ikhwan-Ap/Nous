@@ -36,7 +36,7 @@ function walk(dir, out = []) {
 
 function inSuiteScope(rel) {
   if (/^architecture\/src\/(?:.*\/)?__tests__\/.+\.test\.(?:ts|tsx|mjs)$/.test(rel)) return true;
-  if (/^src\/(?:lib|pages|components)\/.+\.test\.(?:ts|tsx|mjs)$/.test(rel)) return true;
+  if (/^src\/(?:lib|pages|components|integrations)\/.+\.test\.(?:ts|tsx|mjs)$/.test(rel)) return true;
   if (/^scripts\/[^/]+\.test\.(?:ts|mjs)$/.test(rel)) return true;
   if (/^scripts\/__tests__\/[^/]+\.test\.(?:ts|mjs)$/.test(rel)) return true;
   if (/^scripts\/acceptance\/__tests__\/[^/]+\.test\.(?:ts|mjs)$/.test(rel)) return true;

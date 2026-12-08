@@ -294,7 +294,7 @@ fn spawn_mock_authority(home_root: &Path, bootstrap_token: &str) -> MockAuthorit
 
 fn agy_fixture_result_with_claude_default() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../src/lib/__fixtures__/acp-wire/agy-init-new.jsonl");
+        .join("../src/integrations/antigravity/__fixtures__/agy-init-new.jsonl");
     let raw = fs::read_to_string(path).expect("read agy fixture");
     let line = raw
         .lines()

@@ -179,7 +179,7 @@ test('spawn specs allow only grok-build and cursor-agent with zero --always-appr
 
 test('openK2AcpSession uses cursor-init-new configOptions to select cheapest fast composer model', async () => {
   const fixtureLines = readFileSync(
-    new URL('../../../../../src/lib/__fixtures__/acp-wire/cursor-init-new.jsonl', import.meta.url),
+    new URL('../../../../../src/integrations/cursor/__fixtures__/cursor-init-new.jsonl', import.meta.url),
     'utf8',
   )
     .trim()

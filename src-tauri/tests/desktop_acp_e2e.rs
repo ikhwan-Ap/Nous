@@ -185,7 +185,7 @@ fn init_temp_git_workspace(ws: &Path) -> String {
 
 fn cursor_fixture_session_new() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../src/lib/__fixtures__/acp-wire/cursor-init-new.jsonl");
+        .join("../src/integrations/cursor/__fixtures__/cursor-init-new.jsonl");
     let raw = fs::read_to_string(path).expect("read cursor fixture");
     let line = raw
         .lines()
@@ -199,7 +199,7 @@ fn cursor_fixture_session_new() -> Value {
 
 fn agy_fixture_session_new_claude_default() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../src/lib/__fixtures__/acp-wire/agy-init-new.jsonl");
+        .join("../src/integrations/antigravity/__fixtures__/agy-init-new.jsonl");
     let raw = fs::read_to_string(path).expect("read agy fixture");
     let line = raw
         .lines()

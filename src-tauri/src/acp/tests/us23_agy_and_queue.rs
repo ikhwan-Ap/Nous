@@ -45,8 +45,11 @@ fn startup_timeouts_are_90s_and_claude_load_stays_180s() {
 
 #[test]
 fn init_advertises_session_resume_handles_agy_and_cursor_wire_fixtures() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/lib/__fixtures__/acp-wire");
-    let agy_raw = std::fs::read_to_string(dir.join("agy-init-new.jsonl")).expect("agy fixture");
+    let integrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/integrations");
+    let agy_raw = std::fs::read_to_string(
+        integrations.join("antigravity/__fixtures__/agy-init-new.jsonl"),
+    )
+    .expect("agy fixture");
     let agy_init: Value = agy_raw
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).expect("json"))
@@ -58,8 +61,10 @@ fn init_advertises_session_resume_handles_agy_and_cursor_wire_fixtures() {
         "agy 1.5.25 fixture advertises sessionCapabilities.resume"
     );
 
-    let cursor_raw =
-        std::fs::read_to_string(dir.join("cursor-init-new.jsonl")).expect("cursor fixture");
+    let cursor_raw = std::fs::read_to_string(
+        integrations.join("cursor/__fixtures__/cursor-init-new.jsonl"),
+    )
+    .expect("cursor fixture");
     let cursor_init: Value = cursor_raw
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).expect("json"))
