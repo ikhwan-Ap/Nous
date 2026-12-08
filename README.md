@@ -43,7 +43,7 @@ Fresh start and checkpoint continuation are equal entry modes. Resume accelerate
 | Area | Where it stands |
 |---|---|
 | ACP Agent desk | Drives `cursor-agent` (default) and `agy` over ACP, plus `claude-code` (via `claude-agent-acp`) and `grok-build` (both held from auto-fallback), with harness switching, permission prompts, resume, cross-harness continuation, and a Diff Drawer. Model selection lists the models and options each harness advertises over ACP. No project-folder picker in the UI yet (`NOUS_HARNESS_CWD` env selects the working directory). Proven with mock ACP servers; live multi-harness proof is still open. `claude-code` (US-25 phase 1) is `mock-proven only`, live `UNPROVEN`, and held from auto-fallback (`bypassPermissions` and `allow_always` stripped; defaults to your own Claude Code login, or `--hide-claude-auth` when "API key only" is enabled in Settings). `grok-build` is `mock-proven only`, live `UNPROVEN`, and held from auto-fallback; `OQ-7` was waived by Adit on 2026-12-08 (mock-only proof accepted). |
-| Claude Code PTY terminal lane | **FROZEN terminal lane (US-25):** kept for the official `claude` CLI in a terminal; do not extend. Claude on the desk runs over ACP via `claude-agent-acp` (`acp/harnesses/claude.rs`). The shell binds native admission and the "Host PTY Diagnostics" pane binds the execution the server admits; PTY resume, a live Claude CLI PTY run, and crash-recovery proof remain open/unproven. |
+| Claude Code PTY terminal lane | **FROZEN terminal lane (US-25):** kept for the official `claude` CLI in a terminal; do not extend. Claude on the desk runs over ACP via `claude-agent-acp` (`src-tauri/src/acp/integrations/claude/mod.rs`). The shell binds native admission and the "Host PTY Diagnostics" pane binds the execution the server admits; PTY resume, a live Claude CLI PTY run, and crash-recovery proof remain open/unproven. |
 | Lifecycle core | Durable events, projections, decision invalidation, retention, and verified resume have production paths with test evidence. Achievement stays fail-closed until a trusted producer exists. |
 | Knowledge and context | Knowledge consumers and the task-context cache are wired into production code. On the ACP desk, Turn 1 attaches bounded metadata-only `[Nous K5 Task Context v1]` when admitted (mock-ACP verified). Measured quality on real multi-project corpora and live PTY consumed-byte proof are still open. |
 | Delivery | `US-01`..`US-14` and `US-25` (phase 1 Claude ACP harness) are on `main`; see [`docs/STATUS.md`](docs/STATUS.md) for the delivery-wave log. |
@@ -435,11 +435,11 @@ Nous currently remains one local product. After stability, a possible open-core/
 
 | Path | Contents |
 |---|---|
-| `architecture/src/` | TypeScript server, MCP surface (`mcp/`), lifecycle/context/knowledge libraries (`lib/`), worker CLIs (`cli/`), routes, and guard tests |
+| `architecture/src/` | TypeScript server (`server.ts`, `lib/server/{http-app,route-handlers}.ts`), MCP surface (`mcp/`), lifecycle/context/knowledge/integration libraries (`lib/`, including `lib/integrations/claude/`), worker CLIs (`cli/`), routes, and guard tests |
 | `architecture/db/` | `schema.sql` and the 49 SQL migrations in `migrations/` |
-| `src/` | React operator UI (`App.tsx`, `components/`, `pages/`, `lib/`) |
-| `src-tauri/` | Rust/Tauri host: PTY, ACP runtime and drivers (`src/acp/`), OS keychain custody (`keychain.rs`), settings store, and `tests/` |
-| `scripts/` | Desktop supervisor, local doctor, security audit, project bootstrap, and `acceptance/` harnesses |
+| `src/` | React operator UI (`App.tsx`, `components/` including `workspace/{AgentDesk,AgentConfigOptionsPicker,AgentDeskHeader,AgentThreadToolbar,AgentFallbackReplayBar,AgentPromptComposer}.tsx`, `integrations/{cursor,antigravity,claude,grok}/`, `pages/`, `lib/` including `acp-desk{,-types,-options,-actions}.ts`) |
+| `src-tauri/` | Rust/Tauri host: ACP runtime core (`src/acp/{mod,child_transport,session_lifecycle,catalog_and_options,permission_broker,update_stream,turn_watchdog,turn_settlement,session_recovery,resume,continue_thread,permissions,context_bridge}.rs`), per-integration drivers (`src/acp/integrations/{cursor,antigravity,claude,grok}/`), IPC commands (`src/acp/commands/`), OS keychain custody (`keychain.rs`), settings store (`src/settings_store/{mod,types,validation}.rs`), and `tests/` |
+| `scripts/` | Desktop supervisor (`nous-desktop.ts`, `desktop/{logger,managed-postgres,migrations,process-runner}.ts`), local doctor, security audit, project bootstrap, and `acceptance/` harnesses |
 | `docs/` | Product, architecture, plans, contracts, decisions, and contributor docs (see Documentation) |
 
 ## Security posture

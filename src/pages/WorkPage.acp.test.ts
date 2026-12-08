@@ -617,12 +617,23 @@ test('no Tauri invoke arguments contain login', () => {
   }
   assert.ok(seen > 0, 'expected at least one invoke call to scan');
   const desk = readFileSync(join(root, 'src', 'components', 'workspace', 'AgentDesk.tsx'), 'utf8');
+  const deskActions = readFileSync(join(root, 'src', 'lib', 'acp-desk-actions.ts'), 'utf8');
+  const deskComposer = readFileSync(join(root, 'src', 'components', 'workspace', 'AgentPromptComposer.tsx'), 'utf8');
+  const deskBundle = [
+    desk,
+    deskActions,
+    deskComposer,
+    readFileSync(join(root, 'src', 'components', 'workspace', 'AgentDeskHeader.tsx'), 'utf8'),
+    readFileSync(join(root, 'src', 'components', 'workspace', 'AgentThreadToolbar.tsx'), 'utf8'),
+    readFileSync(join(root, 'src', 'components', 'workspace', 'AgentFallbackReplayBar.tsx'), 'utf8'),
+    readFileSync(join(root, 'src', 'components', 'workspace', 'AgentConfigOptionsPicker.tsx'), 'utf8'),
+  ].join('\n');
   const page = readFileSync(join(root, 'src', 'pages', 'WorkPage.tsx'), 'utf8');
-  assert.match(desk, /const DEFAULT_HARNESS = 'cursor-agent'/);
+  assert.match(deskActions, /const DEFAULT_HARNESS = 'cursor-agent'/);
   assert.match(desk, /useState\(DEFAULT_HARNESS\)/);
   assert.match(desk, /: DEFAULT_HARNESS/);
-  assert.doesNotMatch(desk, /max-h-64/);
-  assert.match(desk, /onCompositionStart/);
+  assert.doesNotMatch(deskBundle, /max-h-64/);
+  assert.match(deskComposer, /onCompositionStart/);
   assert.match(page, /resolveWorkSurfaceMode\(/);
   assert.match(page, /primarySurface === 'acp_desk'/);
   assert.match(page, /flex min-h-0 flex-1 flex-col/);
