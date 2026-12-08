@@ -12,7 +12,6 @@ use super::super::protocol::clip;
 use super::super::provider_env::HarnessPolicy;
 use super::super::{reap_child, ConfigOptionDto, ModelChoice};
 use super::{AuthChoice, HarnessDriver, PostCreateSessionOutcome};
-use crate::discovery;
 use crate::settings_store::ProviderSettings;
 use serde_json::{json, Value};
 use std::io::Read;
@@ -203,12 +202,51 @@ pub(crate) fn unwrap_windows_claude_shim_with(
     None
 }
 
+fn resolve_npm_claude_from_path(
+    path_var: &str,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let shims: &[&str] = if cfg!(windows) {
+        &["claude.cmd", "claude.ps1", "claude"]
+    } else {
+        &["claude"]
+    };
+    let bin_name = if cfg!(windows) { "claude.exe" } else { "claude" };
+    for entry in path_var.split(separator).take(MAX_PATH_ENTRIES) {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let dir = Path::new(entry);
+        if !shims.iter().any(|s| exists(&dir.join(s))) {
+            continue;
+        }
+        let parent = dir
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| dir.to_path_buf());
+        for base in [dir.to_path_buf(), parent] {
+            let candidate = base
+                .join("node_modules")
+                .join("@anthropic-ai")
+                .join("claude-code")
+                .join("bin")
+                .join(bin_name);
+            if exists(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 /// Resolve the real `claude` CLI executable for `CLAUDE_CODE_EXECUTABLE` and
 /// `claude auth status --json`.
 ///
 /// Resolution order:
 /// 1. Non-empty `CLAUDE_CODE_EXECUTABLE` env override (unwrapping Windows shims).
-/// 2. `crate::discovery::resolve_from_path` (npm global/local `node_modules/@anthropic-ai/claude-code/bin/claude[.exe]`).
+/// 2. npm global/local `node_modules/@anthropic-ai/claude-code/bin/claude[.exe]` behind a `PATH` shim.
 /// 3. Direct native `claude` / `claude.exe` on `PATH`, or unwrapped Windows `.cmd`/`.bat`/`.ps1` shims.
 ///
 /// Never returns a Windows `.cmd`/`.bat`/`.ps1` launcher shim.
@@ -233,7 +271,7 @@ where
         return None;
     }
 
-    if let Ok(found) = discovery::resolve_from_path(&path_var, exists)
+    if let Some(found) = resolve_npm_claude_from_path(&path_var, exists)
         && !is_windows_claude_launcher_shim(&found) {
             return Some(found);
         }

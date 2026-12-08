@@ -21,8 +21,7 @@
 //! no credentials, no task content. Response bodies are never logged Ã¢â‚¬â€ a parse
 //! failure reports *that* it failed, never what it read.
 
-use crate::contract::{HostControlIdentity, Refusal, CONTRACT_VERSION};
-use crate::host::AdmissionAuthority;
+use crate::contract::{Refusal, CONTRACT_VERSION};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
@@ -53,13 +52,6 @@ const TOTAL_DEADLINE: Duration = Duration::from_secs(10);
 /// or slow endpoint never freezes user prompt submission (`<= 2s`).
 pub const START_CONTEXT_DEADLINE: Duration = Duration::from_secs(2);
 
-/// Cap on an opaque native session reference.
-///
-/// The reference is passed to a CLI as an argument by a later slice. It is
-/// opaque to this host, but "opaque" is not "arbitrary": bounding the shape
-/// here keeps a compromised or buggy resolver from smuggling flags through a
-/// field this host would otherwise forward verbatim.
-const MAX_SESSION_REF_BYTES: usize = 128;
 
 /// Where the trusted resolver listens, and the token that authorizes this host.
 ///
@@ -211,15 +203,6 @@ impl HttpAdmissionAuthority {
         Self { endpoint }
     }
 
-    fn ask(&self, path: &str, identity: &HostControlIdentity) -> Result<Answer, Refusal> {
-        let body = request_body(identity);
-        if !is_usable_session(&identity.session_id) {
-            return Err(Refusal::IdentityMismatch);
-        }
-        let raw = self.exchange("POST", path, &body, &identity.session_id)?;
-        parse_response(&raw)
-    }
-
     /// Read one bounded allow-listed path on behalf of the operator window.
     ///
     /// The packaged webview has no API token â€” only this host holds the local
@@ -239,44 +222,6 @@ impl HttpAdmissionAuthority {
         }
         let raw = self.exchange("GET", path, "", session)?;
         Self::api_reply(&raw)
-    }
-
-    /// Ask whether the service observed this launch reaching its CLI.
-    ///
-    /// The evidence is a start-context pickup, which only a CLI this host
-    /// spawned can make: it carries `NOUS_START_EXECUTION_ID` and reads the
-    /// loopback credential from the endpoint handoff file. So a `ready` answer
-    /// means that process launched and ran its SessionStart hook — the
-    /// correlated startup observation `startup_ready` always required, and
-    /// never an inference from terminal text.
-    ///
-    /// Not part of the renderer's allow-listed read set, deliberately: taking
-    /// the signal consumes it, so a webview that could reach this path would
-    /// silently steal the one observation this host needs to promote its
-    /// process. It is asked for here, by the credential holder, and nowhere
-    /// else.
-    ///
-    /// A refusal, an unreachable service, or any answer that is not exactly
-    /// `ready` reports `false`. Nothing is observed is not a failure: the
-    /// process keeps its slot and its startup deadline.
-    pub fn start_readiness(&self, execution_id: &str, session: &str) -> Result<bool, Refusal> {
-        // The id is interpolated into a request line, so it is bounded and
-        // restricted to unreserved characters before it is ever formatted.
-        if !is_valid_execution_query_id(execution_id) || !is_usable_session(session) {
-            return Err(Refusal::IdentityMismatch);
-        }
-        let path = format!("/api/host-control/start-readiness?executionId={execution_id}");
-        let raw = self.exchange("GET", &path, "", session)?;
-        let (status, body) = Self::api_reply(&raw)?;
-        if status != 200 {
-            return Ok(false);
-        }
-        // Parsed, not substring-matched: `"status":"not_observed"` contains no
-        // `"ready"` today, but a future field could, and this must never
-        // promote a process on a coincidence.
-        let value: serde_json::Value =
-            serde_json::from_str(&body).map_err(|_| Refusal::AuthorityUnavailable)?;
-        Ok(value.get("status").and_then(|s| s.as_str()) == Some("ready"))
     }
 
     /// Collect the admitted schemaVersion `"2"` K5 start-context intent for an
@@ -612,102 +557,6 @@ impl HttpAdmissionAuthority {
     }
 }
 
-impl AdmissionAuthority for HttpAdmissionAuthority {
-    fn resolve_start(
-        &mut self,
-        identity: &HostControlIdentity,
-    ) -> Result<Option<std::path::PathBuf>, Refusal> {
-        match self.ask("/api/host-control/admission/start", identity)? {
-            // A named directory this host cannot verify is a refusal, not a
-            // reason to fall back to its own. Starting a CLI outside its
-            // project means no project hook is found and the compiled context
-            // waiting at the pickup endpoint is never collected â€” a session
-            // with no mandatory floor that looks exactly like a healthy one.
-            Answer::Admitted {
-                project_root: Some(root),
-                ..
-            } => usable_project_root(&root)
-                .ok_or(Refusal::ContextIncomplete)
-                .map(Some),
-            // Silence means the authority named none. The host does not invent
-            // one; the child inherits this process's directory.
-            Answer::Admitted {
-                project_root: None, ..
-            } => Ok(None),
-            Answer::Refused(reason) => Err(reason),
-        }
-    }
-
-    fn resolve_resume(&mut self, identity: &HostControlIdentity) -> Result<String, Refusal> {
-        match self.ask("/api/host-control/admission/resume", identity)? {
-            // Admission without a usable session reference is not a resume: the
-            // contract returns `resume_unavailable` for missing history rather
-            // than launching something else. A reference that is present but
-            // malformed takes the same path Ã¢â‚¬â€ this host would forward it to a
-            // CLI as an argument, so an unvalidated value is a smuggling seam,
-            // not merely a cosmetic problem.
-            Answer::Admitted { session_ref, .. } => session_ref
-                .filter(|s| is_usable_session_ref(s))
-                .ok_or(Refusal::ResumeUnavailable),
-            Answer::Refused(reason) => Err(reason),
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Answer {
-    Admitted {
-        session_ref: Option<String>,
-        /// Directory the admitted CLI should run in, as the authority named it.
-        project_root: Option<String>,
-    },
-    Refused(Refusal),
-}
-
-/// Whether a named project directory is one this host may launch into.
-///
-/// Absolute and presently a directory. Both checks are load-bearing: a
-/// relative path would resolve against this host's own directory, and a path
-/// that does not exist would either fail the spawn opaquely or, worse, be
-/// created by something else later. The value is host-facing configuration
-/// from a trusted resolver, so this bounds mistakes rather than hostility.
-fn usable_project_root(raw: &str) -> Option<std::path::PathBuf> {
-    let path = std::path::PathBuf::from(raw.trim());
-    (!raw.trim().is_empty() && path.is_absolute() && path.is_dir()).then_some(path)
-}
-
-/// Serialize the identity by hand so the body cannot pick up fields from a
-/// struct that grows later. Only these three values are the resolver's input.
-fn request_body(identity: &HostControlIdentity) -> String {
-    format!(
-        "{{\"contractVersion\":{},\"projectId\":{},\"sessionId\":{},\"executionId\":{}}}",
-        json_string(CONTRACT_VERSION),
-        json_string(&identity.project_id),
-        json_string(&identity.session_id),
-        json_string(&identity.execution_id),
-    )
-}
-
-/// Whether a session reference is safe to forward to a CLI as an argument.
-///
-/// Bounded and conservative: printable ASCII without whitespace, not
-/// leading with `-`. The leading-dash rule is the load-bearing one Ã¢â‚¬â€ a
-/// reference such as `--dangerously-skip-permissions` would otherwise arrive
-/// at an argv builder as a flag rather than a value. Legitimate native session
-/// identifiers are UUIDs, comfortably inside this shape.
-fn is_usable_session_ref(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= MAX_SESSION_REF_BYTES
-        && !value.starts_with('-')
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
-}
-
-fn json_string(value: &str) -> String {
-    serde_json::Value::String(value.to_string()).to_string()
-}
-
 /// Total bytes a complete response occupies: head, separator, declared body.
 ///
 /// `None` until a full head has arrived, or if it declares no usable
@@ -727,70 +576,6 @@ fn declared_total(raw: &[u8]) -> Option<usize> {
     // that many bytes arrive; saturating here keeps the arithmetic honest
     // rather than wrapping into a small total that would look complete.
     head_len.checked_add(length)
-}
-
-/// Split an HTTP/1.1 response into a status code and a body.
-///
-/// Deliberately strict: only the shape this bridge's own resolver produces is
-/// accepted. Anything else Ã¢â‚¬â€ no status line, no blank line, a body that is not
-/// one JSON object Ã¢â‚¬â€ is `authority_unavailable`, because an answer we cannot
-/// read is not an answer.
-fn parse_response(raw: &[u8]) -> Result<Answer, Refusal> {
-    let text = std::str::from_utf8(raw).map_err(|_| Refusal::AuthorityUnavailable)?;
-    let (head, body) = text
-        .split_once("\r\n\r\n")
-        .ok_or(Refusal::AuthorityUnavailable)?;
-    let status_line = head.lines().next().ok_or(Refusal::AuthorityUnavailable)?;
-    let code: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .ok_or(Refusal::AuthorityUnavailable)?
-        .parse()
-        .map_err(|_| Refusal::AuthorityUnavailable)?;
-
-    // A non-2xx answer never carries admission, whatever its body claims. The
-    // body is not even parsed: a 500 page that happens to contain
-    // `"status":"admitted"` must admit nothing.
-    if !(200..300).contains(&code) {
-        return Ok(Answer::Refused(refusal_for_status(code)));
-    }
-
-    let parsed: serde_json::Value =
-        serde_json::from_str(body.trim()).map_err(|_| Refusal::AuthorityUnavailable)?;
-    let object = parsed.as_object().ok_or(Refusal::AuthorityUnavailable)?;
-
-    // The contract version is checked on the way back too: a resolver speaking
-    // another version may mean something else by "admitted".
-    match object.get("contractVersion").and_then(|v| v.as_str()) {
-        Some(version) if version == CONTRACT_VERSION => {}
-        _ => return Err(Refusal::AuthorityUnavailable),
-    }
-
-    match object.get("status").and_then(|v| v.as_str()) {
-        Some("admitted") => Ok(Answer::Admitted {
-            session_ref: object
-                .get("sessionRef")
-                .and_then(|v| v.as_str())
-                .map(str::to_string),
-            // Carried as written. Whether it is usable is decided by the
-            // caller that would launch into it, not here.
-            project_root: object
-                .get("projectRoot")
-                .and_then(|v| v.as_str())
-                .map(str::to_string),
-        }),
-        Some("refused") => Ok(Answer::Refused(
-            object
-                .get("reason")
-                .and_then(|v| v.as_str())
-                .and_then(refusal_for_reason)
-                // An unrecognised reason is still a refusal. Mapping it to
-                // "admitted" would be the one unsafe choice available here.
-                .unwrap_or(Refusal::NotAdmitted),
-        )),
-        // Includes a missing status: silence is not consent.
-        _ => Err(Refusal::AuthorityUnavailable),
-    }
 }
 
 /// Map a transport status onto the contract's vocabulary.
@@ -829,20 +614,10 @@ fn refusal_for_reason(reason: &str) -> Option<Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::{HostControlIdentity, Refusal};
-    use crate::host::AdmissionAuthority;
+    use crate::contract::Refusal;
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, SocketAddr, TcpListener};
     use std::thread;
-    use uuid::Uuid;
-
-    fn identity() -> HostControlIdentity {
-        HostControlIdentity {
-            project_id: "nous".into(),
-            session_id: "s1".into(),
-            execution_id: "e1".into(),
-        }
-    }
 
     /// A real listener that answers with exactly the bytes given, once.
     ///
@@ -980,241 +755,14 @@ mod tests {
     }
 
     #[test]
-    fn an_admitted_start_resolves() {
-        let responder = respond_with(Box::leak(
-            ok_body(r#"{"contractVersion":"nous_local_host/v1","status":"admitted"}"#)
-                .into_boxed_str(),
-        ));
-        let mut authority = authority_for(responder.address);
-        assert_eq!(authority.resolve_start(&identity()), Ok(None));
-
-        // The outgoing request carries the canonical identity and the token,
-        // and nothing else that could leak scope.
-        let seen = responder.handle.join().expect("responder thread");
-        assert!(seen.starts_with("POST /api/host-control/admission/start HTTP/1.1"));
-        assert!(seen.contains("Authorization: Bearer test-token"));
-        assert!(seen.contains("X-Nous-Session: s1\r\n"));
-        assert!(seen.contains(r#""projectId":"nous""#));
-        assert!(seen.contains(r#""executionId":"e1""#));
-        assert!(seen.contains(r#""contractVersion":"nous_local_host/v1""#));
-    }
-
-    #[test]
-    fn an_admitted_start_carries_the_projects_directory() {
-        // The CLI finds its project hook only when it starts in the project,
-        // so the directory is part of the admission answer, not a renderer
-        // choice. A real existing directory is used: the host refuses a named
-        // root it cannot verify rather than launching somewhere else.
-        let dir = std::env::temp_dir().join(format!("nous-bridge-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).expect("fixture dir");
-        let body = serde_json::json!({
-            "contractVersion": "nous_local_host/v1",
-            "status": "admitted",
-            "projectRoot": dir.to_string_lossy(),
-        })
-        .to_string();
-        let responder = respond_with(Box::leak(ok_body(&body).into_boxed_str()));
-        let mut authority = authority_for(responder.address);
-        let resolved = authority.resolve_start(&identity());
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(resolved, Ok(Some(dir)));
-    }
-
-    #[test]
-    fn a_named_directory_the_host_cannot_verify_refuses_the_start() {
-        // Launching anyway would start a CLI outside its project, where no
-        // hook is found and no compiled context is ever collected â€” a session
-        // with no floor that looks exactly like a healthy one.
-        let missing = std::env::temp_dir().join(format!("nous-absent-{}", Uuid::new_v4()));
-        for root in [
-            missing.to_string_lossy().to_string(),
-            "relative/project".to_string(),
-            String::new(),
-        ] {
-            let body = serde_json::json!({
-                "contractVersion": "nous_local_host/v1",
-                "status": "admitted",
-                "projectRoot": root,
-            })
-            .to_string();
-            let responder = respond_with(Box::leak(ok_body(&body).into_boxed_str()));
-            let mut authority = authority_for(responder.address);
-            assert_eq!(
-                authority.resolve_start(&identity()),
-                Err(Refusal::ContextIncomplete),
-                "{root:?} must not launch somewhere else"
-            );
-        }
-    }
-
-    #[test]
-    fn session_header_uses_the_canonical_160_character_bound() {
-        let responder = respond_with(Box::leak(
-            ok_body(r#"{"contractVersion":"nous_local_host/v1","status":"admitted"}"#)
-                .into_boxed_str(),
-        ));
-        let mut id = identity();
-        id.session_id = "s".repeat(160);
-        let outcome = authority_for(responder.address).resolve_start(&id);
-        if outcome.is_err() {
-            // Release the fixture accept even when validation refuses before IO.
-            let _ = TcpStream::connect(responder.address);
-        }
-        let _ = responder.handle.join();
-        assert_eq!(outcome, Ok(None));
-    }
-
-    #[test]
-    fn an_invalid_session_header_is_refused_before_connecting() {
-        let mut authority = authority_for("127.0.0.1:1".parse().unwrap());
-        for session in [
-            "\r\nInjected: yes".to_owned(),
-            "s".repeat(161),
-            "".to_owned(),
-        ] {
-            let mut id = identity();
-            id.session_id = session;
-            assert_eq!(authority.resolve_start(&id), Err(Refusal::IdentityMismatch));
-        }
-    }
-
-    #[test]
-    fn a_named_refusal_maps_to_its_contract_token() {
-        let cases = [
-            ("not_admitted", Refusal::NotAdmitted),
-            ("unknown_execution", Refusal::UnknownExecution),
-            ("project_mismatch", Refusal::IdentityMismatch),
-            ("context_incomplete", Refusal::ContextIncomplete),
-        ];
-        for (reason, expected) in cases {
-            let body = format!(
-                r#"{{"contractVersion":"nous_local_host/v1","status":"refused","reason":"{reason}"}}"#
-            );
-            let responder = respond_with(Box::leak(ok_body(&body).into_boxed_str()));
-            let mut authority = authority_for(responder.address);
-            assert_eq!(authority.resolve_start(&identity()), Err(expected));
-        }
-    }
-
-    #[test]
-    fn an_unrecognised_refusal_reason_is_still_a_refusal() {
-        // The one unsafe direction would be treating a reason we do not know as
-        // permission to launch.
-        let responder = respond_with(Box::leak(
-            ok_body(
-                r#"{"contractVersion":"nous_local_host/v1","status":"refused","reason":"quota_exceeded"}"#,
-            )
-            .into_boxed_str(),
-        ));
-        let mut authority = authority_for(responder.address);
-        assert_eq!(
-            authority.resolve_start(&identity()),
-            Err(Refusal::NotAdmitted)
-        );
-    }
-
-    #[test]
-    fn a_non_2xx_body_claiming_admission_admits_nothing() {
-        let body = r#"{"contractVersion":"nous_local_host/v1","status":"admitted"}"#;
-        let raw = format!(
-            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        let responder = respond_with(Box::leak(raw.into_boxed_str()));
-        let mut authority = authority_for(responder.address);
-        assert_eq!(
-            authority.resolve_start(&identity()),
-            Err(Refusal::AuthorityUnavailable)
-        );
-    }
-
-    #[test]
-    fn a_foreign_contract_version_is_not_trusted() {
-        let responder = respond_with(Box::leak(
-            ok_body(r#"{"contractVersion":"nous_local_host/v2","status":"admitted"}"#)
-                .into_boxed_str(),
-        ));
-        let mut authority = authority_for(responder.address);
-        assert_eq!(
-            authority.resolve_start(&identity()),
-            Err(Refusal::AuthorityUnavailable)
-        );
-    }
-
-    #[test]
-    fn a_malformed_or_statusless_answer_is_unavailable() {
-        for body in [
-            "not json at all",
-            r#"{"contractVersion":"nous_local_host/v1"}"#,
-            r#"["admitted"]"#,
-        ] {
-            let responder = respond_with(Box::leak(ok_body(body).into_boxed_str()));
-            let mut authority = authority_for(responder.address);
-            assert_eq!(
-                authority.resolve_start(&identity()),
-                Err(Refusal::AuthorityUnavailable)
-            );
-        }
-    }
-
-    #[test]
-    fn an_unreachable_resolver_refuses_rather_than_launching() {
-        // Bind then drop: the port is real but nothing is listening.
+    fn an_unreachable_resolver_refuses_reads_with_authority_unavailable() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let address = listener.local_addr().expect("address");
         drop(listener);
-        let mut authority = authority_for(address);
+        let authority = authority_for(address);
         assert_eq!(
-            authority.resolve_start(&identity()),
+            authority.read("/api/project", "s1"),
             Err(Refusal::AuthorityUnavailable)
-        );
-    }
-
-    #[test]
-    fn resume_requires_a_session_reference() {
-        // Admitted, but with no native history: the contract says
-        // resume_unavailable, never "launch something else".
-        let responder = respond_with(Box::leak(
-            ok_body(r#"{"contractVersion":"nous_local_host/v1","status":"admitted"}"#)
-                .into_boxed_str(),
-        ));
-        let mut authority = authority_for(responder.address);
-        assert_eq!(
-            authority.resolve_resume(&identity()),
-            Err(Refusal::ResumeUnavailable)
-        );
-    }
-
-    #[test]
-    fn resume_returns_the_opaque_session_reference() {
-        let responder = respond_with(Box::leak(
-            ok_body(
-                r#"{"contractVersion":"nous_local_host/v1","status":"admitted","sessionRef":"abc-123"}"#,
-            )
-            .into_boxed_str(),
-        ));
-        let mut authority = authority_for(responder.address);
-        assert_eq!(
-            authority.resolve_resume(&identity()),
-            Ok("abc-123".to_string())
-        );
-        let seen = responder.handle.join().expect("responder thread");
-        assert!(seen.starts_with("POST /api/host-control/admission/resume HTTP/1.1"));
-    }
-
-    #[test]
-    fn a_blank_session_reference_is_not_a_resume() {
-        let responder = respond_with(Box::leak(
-            ok_body(
-                r#"{"contractVersion":"nous_local_host/v1","status":"admitted","sessionRef":"   "}"#,
-            )
-            .into_boxed_str(),
-        ));
-        let mut authority = authority_for(responder.address);
-        assert_eq!(
-            authority.resolve_resume(&identity()),
-            Err(Refusal::ResumeUnavailable)
         );
     }
 
@@ -1241,123 +789,35 @@ mod tests {
     }
 
     #[test]
-    fn a_transport_status_maps_to_its_documented_refusal() {
-        // 404 and 403 are the resolver's own answers for "no such execution"
-        // and "not admitted". Everything else is "the authority did not
-        // answer", which is a different fact from answering no.
-        for (code, phrase, expected) in [
-            (404u16, "Not Found", Refusal::UnknownExecution),
-            (403, "Forbidden", Refusal::NotAdmitted),
-            (503, "Service Unavailable", Refusal::AuthorityUnavailable),
-        ] {
-            let raw = format!("HTTP/1.1 {code} {phrase}\r\nContent-Length: 0\r\n\r\n");
-            let responder = respond_with(Box::leak(raw.into_boxed_str()));
-            let mut authority = authority_for(responder.address);
-            assert_eq!(authority.resolve_start(&identity()), Err(expected));
-        }
-    }
-
-    #[test]
-    fn a_resolver_cannot_make_the_host_report_a_transport_refusal() {
-        // These are request-time refusals the *host* owns: a stale epoch or an
-        // unauthorized window is something this host decides, never something
-        // the admission resolver may assert on its behalf.
-        for reason in ["stale_host", "unauthorized_window", "request_conflict"] {
-            let body = format!(
-                r#"{{"contractVersion":"nous_local_host/v1","status":"refused","reason":"{reason}"}}"#
-            );
-            let responder = respond_with(Box::leak(ok_body(&body).into_boxed_str()));
-            let mut authority = authority_for(responder.address);
-            assert_eq!(
-                authority.resolve_start(&identity()),
-                Err(Refusal::NotAdmitted),
-                "{reason} must not pass through as itself"
-            );
-        }
-    }
-
-    #[test]
-    fn a_session_reference_shaped_like_a_flag_is_refused() {
-        // The reference is forwarded to a CLI as an argument by a later slice.
-        // A value starting with `-` would arrive there as a flag.
-        for hostile in [
-            "--dangerously-skip-permissions",
-            "-v",
-            "has space",
-            // Built through serde so these arrive as *valid* JSON carrying a
-            // hostile value. Hand-writing the quote would only prove that
-            // malformed JSON is rejected, which a different test already shows.
-            "quote\"inside",
-            "back\\slash",
-            "new\nline",
-        ] {
-            let body = serde_json::json!({
-                "contractVersion": "nous_local_host/v1",
-                "status": "admitted",
-                "sessionRef": hostile,
-            })
-            .to_string();
-            let responder = respond_with(Box::leak(ok_body(&body).into_boxed_str()));
-            let mut authority = authority_for(responder.address);
-            assert_eq!(
-                authority.resolve_resume(&identity()),
-                Err(Refusal::ResumeUnavailable),
-                "{hostile} must not be forwarded"
-            );
-        }
-    }
-
-    #[test]
-    fn an_over_long_session_reference_is_refused() {
-        let long = "a".repeat(super::MAX_SESSION_REF_BYTES + 1);
-        let body = format!(
-            r#"{{"contractVersion":"nous_local_host/v1","status":"admitted","sessionRef":"{long}"}}"#
-        );
-        let responder = respond_with(Box::leak(ok_body(&body).into_boxed_str()));
-        let mut authority = authority_for(responder.address);
-        assert_eq!(
-            authority.resolve_resume(&identity()),
-            Err(Refusal::ResumeUnavailable)
-        );
-    }
-
-    #[test]
     fn a_connection_dropped_mid_response_is_not_parsed_as_an_answer() {
-        // The body is cut mid-token, so nothing parses.
         let responder = respond_with(
-            "HTTP/1.1 200 OK\r\nContent-Length: 120\r\n\r\n{\"contractVersion\":\"nous_lo",
+            "HTTP/1.1 200 OK\r\nContent-Length: 120\r\n\r\n{\"activeProject\":\"no",
         );
-        let mut authority = authority_for(responder.address);
+        let authority = authority_for(responder.address);
         assert_eq!(
-            authority.resolve_start(&identity()),
+            authority.read("/api/project", "s1"),
             Err(Refusal::AuthorityUnavailable)
         );
     }
 
     #[test]
     fn a_body_truncated_after_a_complete_object_is_still_truncated() {
-        // The sharper case: the JSON that arrived is valid AND says admitted,
-        // but the sender declared more than it delivered. Deciding completeness
-        // by "did it parse" rather than by Content-Length would admit here.
-        let body = r#"{"contractVersion":"nous_local_host/v1","status":"admitted"}"#;
+        let body = r#"{"activeProject":"nous"}"#;
         let raw = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
             body.len() + 500,
             body
         );
         let responder = respond_with(Box::leak(raw.into_boxed_str()));
-        let mut authority = authority_for(responder.address);
+        let authority = authority_for(responder.address);
         assert_eq!(
-            authority.resolve_start(&identity()),
+            authority.read("/api/project", "s1"),
             Err(Refusal::AuthorityUnavailable)
         );
     }
 
     #[test]
     fn a_keep_alive_resolver_is_answered_without_waiting_for_a_close() {
-        // `Connection: close` is a request, not a guarantee Ã¢â‚¬â€ HTTP/1.1 defaults
-        // to keep-alive and most frameworks hold the socket. Waiting for EOF
-        // would turn a correct answer into a wall-clock timeout on every start.
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
         let address = listener.local_addr().expect("local address");
         let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -1368,7 +828,7 @@ mod tests {
             };
             let mut scratch = [0u8; 1024];
             let _ = stream.read(&mut scratch);
-            let body = r#"{"contractVersion":"nous_local_host/v1","status":"admitted"}"#;
+            let body = r#"{"activeProject":"nous"}"#;
             let _ = stream.write_all(
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -1378,19 +838,18 @@ mod tests {
                 .as_bytes(),
             );
             let _ = stream.flush();
-            // Deliberately never close while the caller is reading.
             while hold.load(std::sync::atomic::Ordering::Relaxed) {
                 thread::sleep(std::time::Duration::from_millis(20));
             }
         });
 
         let started = std::time::Instant::now();
-        let mut authority = authority_for(address);
-        let result = authority.resolve_start(&identity());
+        let authority = authority_for(address);
+        let result = authority.read("/api/project", "s1");
         let elapsed = started.elapsed();
         open.store(false, std::sync::atomic::Ordering::Relaxed);
 
-        assert_eq!(result, Ok(None));
+        assert_eq!(result, Ok((200, r#"{"activeProject":"nous"}"#.into())));
         assert!(
             elapsed < super::STEP_DEADLINE,
             "the answer took {elapsed:?}; it should not have waited on a close"
@@ -1399,10 +858,6 @@ mod tests {
 
     #[test]
     fn a_trickling_responder_cannot_hold_the_caller_past_the_total_deadline() {
-        // The per-read timeout resets on every byte, so a slow drip would stall
-        // the calling thread indefinitely without a wall-clock ceiling. Once
-        // this bridge is bound into the host, that thread answers IPC Ã¢â‚¬â€ an
-        // unbounded read there would freeze the user's own interrupt and close.
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
         let address = listener.local_addr().expect("local address");
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1411,7 +866,6 @@ mod tests {
             let Ok((mut stream, _)) = listener.accept() else {
                 return;
             };
-            // One byte at a time, forever, never completing the head.
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 if stream.write_all(b"x").is_err() {
                     return;
@@ -1422,16 +876,12 @@ mod tests {
         });
 
         let started = std::time::Instant::now();
-        let mut authority = authority_for(address);
-        let result = authority.resolve_start(&identity());
+        let authority = authority_for(address);
+        let result = authority.read("/api/project", "s1");
         let elapsed = started.elapsed();
         done.store(true, std::sync::atomic::Ordering::Relaxed);
 
         assert_eq!(result, Err(Refusal::AuthorityUnavailable));
-        // Both bounds matter. The upper one is the fix; the lower one keeps
-        // this test honest Ã¢â‚¬â€ without it, any early failure (a broken connect,
-        // a deleted elapsed check) would satisfy the assertion and the test
-        // would pass while proving nothing about the ceiling.
         assert!(
             elapsed >= super::TOTAL_DEADLINE,
             "the exchange returned after {elapsed:?}, so it never rode the ceiling"
@@ -1509,9 +959,9 @@ mod tests {
             body
         );
         let responder = respond_with(Box::leak(raw.into_boxed_str()));
-        let mut authority = authority_for(responder.address);
+        let authority = authority_for(responder.address);
         assert_eq!(
-            authority.resolve_start(&identity()),
+            authority.read("/api/project", "s1"),
             Err(Refusal::AuthorityUnavailable)
         );
     }

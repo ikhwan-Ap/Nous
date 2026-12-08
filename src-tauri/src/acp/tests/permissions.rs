@@ -39,7 +39,6 @@ fn a_permission_outside_the_workspace_is_denied() {
 fn drop_in_permission_commands_are_auto_registered_by_build_script() {
     for cmd in [
         "acp_respond_permission",
-        "acp_permission_policy",
         "acp_pending_permissions",
     ] {
         assert!(
@@ -47,6 +46,10 @@ fn drop_in_permission_commands_are_auto_registered_by_build_script() {
             "{cmd} must be registered in commands_gen"
         );
     }
+    assert!(
+        !commands::is_registered("acp_permission_policy"),
+        "dead acp_permission_policy command must stay unregistered"
+    );
 }
 
 #[test]
