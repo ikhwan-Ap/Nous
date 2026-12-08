@@ -80,6 +80,16 @@ pub struct AcpReply {
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle_timeout_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued_count: Option<usize>,
 }
 
 impl AcpReply {
@@ -92,6 +102,33 @@ impl AcpReply {
             harness: None,
             status: None,
             idle_timeout_secs: None,
+            reset_at: None,
+            error_message: None,
+            error_code: None,
+            queued: None,
+            queued_count: None,
+        }
+    }
+
+    pub(in crate::acp) fn failure_with_detail(
+        reason: &str,
+        harness: Option<&str>,
+        error_code: Option<i64>,
+        error_message: Option<String>,
+    ) -> Self {
+        Self {
+            ok: false,
+            reason: Some(reason.to_string()),
+            execution_id: None,
+            prior_execution_id: None,
+            harness: harness.map(str::to_string),
+            status: None,
+            idle_timeout_secs: None,
+            reset_at: None,
+            error_message,
+            error_code,
+            queued: None,
+            queued_count: None,
         }
     }
 
@@ -109,12 +146,53 @@ impl AcpReply {
             harness: Some(harness.to_string()),
             status: Some(status.to_string()),
             idle_timeout_secs: None,
+            reset_at: None,
+            error_message: None,
+            error_code: None,
+            queued: None,
+            queued_count: None,
         }
     }
 
     pub(in crate::acp) fn with_idle_timeout_secs(mut self, secs: u64) -> Self {
         self.idle_timeout_secs = Some(secs);
         self
+    }
+
+    pub(in crate::acp) fn with_reset_at(mut self, reset_at: Option<String>) -> Self {
+        self.reset_at = reset_at;
+        self
+    }
+
+    pub(in crate::acp) fn with_error_detail(
+        mut self,
+        code: Option<i64>,
+        message: Option<String>,
+    ) -> Self {
+        self.error_code = code;
+        self.error_message = message;
+        self
+    }
+
+    pub(in crate::acp) fn queued(
+        execution_id: String,
+        harness: &str,
+        queued_count: usize,
+    ) -> Self {
+        Self {
+            ok: true,
+            reason: None,
+            execution_id: Some(execution_id),
+            prior_execution_id: None,
+            harness: Some(harness.to_string()),
+            status: Some("queued".to_string()),
+            idle_timeout_secs: None,
+            reset_at: None,
+            error_message: None,
+            error_code: None,
+            queued: Some(true),
+            queued_count: Some(queued_count),
+        }
     }
 
     pub(in crate::acp) fn success(
@@ -130,6 +208,11 @@ impl AcpReply {
             harness: Some(harness.to_string()),
             status: Some(status.to_string()),
             idle_timeout_secs: None,
+            reset_at: None,
+            error_message: None,
+            error_code: None,
+            queued: None,
+            queued_count: None,
         }
     }
 
@@ -147,6 +230,11 @@ impl AcpReply {
             harness: Some(harness.to_string()),
             status: Some(status.to_string()),
             idle_timeout_secs: None,
+            reset_at: None,
+            error_message: None,
+            error_code: None,
+            queued: None,
+            queued_count: None,
         }
     }
 }
@@ -210,6 +298,9 @@ pub struct ThreadSnapshot {
     pub thinking_active: bool,
     pub thinking_ms: u64,
     pub config_options: Vec<ConfigOptionDto>,
+    pub queued_prompts: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub queued_messages: Vec<String>,
 }
 
 pub(in crate::acp) struct Thread {
@@ -314,6 +405,8 @@ pub(in crate::acp) struct Meta {
     pub(in crate::acp) models: Vec<ModelChoice>,
     pub(in crate::acp) ready: bool,
     pub(in crate::acp) reason: Option<String>,
+    pub(in crate::acp) error_code: Option<i64>,
+    pub(in crate::acp) error_message: Option<String>,
     pub(in crate::acp) session_token: String,
     pub(in crate::acp) cwd: PathBuf,
     pub(in crate::acp) project_id: Option<String>,

@@ -2,3 +2,9 @@ Nous
 Copyright (C) 2026 Ikhwan Aditya Putra (ikhwan-Ap)
 
 This product includes software developed by Ikhwan Aditya Putra (https://github.com/ikhwan-Ap/Nous).
+
+Third-party notices:
+- Portions of the Antigravity (`agy`) turn-outcome error classification patterns
+  and test fixtures in `src-tauri/src/acp/agy_turn_outcome.rs` are adapted from
+  T3 Code (`github.com/pingdotgg/t3code`, Copyright (c) T3 Tools Inc.),
+  licensed under the MIT License.

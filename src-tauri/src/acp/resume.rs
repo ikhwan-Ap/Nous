@@ -246,6 +246,25 @@ pub(in crate::acp) fn session_load_replay_went_idle(update: &Value) -> bool {
         == Some("replay_idle")
 }
 
+/// Merge `configOptions` returned by `session/resume` or `session/load` onto
+/// existing thread options without dropping prior mode state when absent
+/// (T3 #50263).
+pub(in crate::acp) fn merge_resumed_config_options(
+    existing: &[ConfigOptionDto],
+    incoming: Vec<ConfigOptionDto>,
+) -> Vec<ConfigOptionDto> {
+    if incoming.is_empty() {
+        return existing.to_vec();
+    }
+    let mut merged = incoming;
+    if !merged.iter().any(|opt| opt.id == "mode")
+        && let Some(prev_mode) = existing.iter().find(|opt| opt.id == "mode")
+    {
+        merged.push(prev_mode.clone());
+    }
+    merged
+}
+
 impl AcpRuntime {
     pub fn list_resumable(&self) -> Vec<ResumableThreadRow> {
         if self.shared.is_poisoned() {
@@ -388,7 +407,7 @@ impl AcpRuntime {
                             );
                             applied_model = Some(model_val.to_string());
                         }
-                        Err(reason) if reason == HOST_STATE_POISONED => {
+                        Err(err) if err.reason == HOST_STATE_POISONED => {
                             return Err(HOST_STATE_POISONED);
                         }
                         Err(_) => {}
@@ -451,7 +470,7 @@ impl AcpRuntime {
                 Ok(resp) => {
                     Self::merge_set_option_response_into(parsed_opts, &resp, config_id, value);
                 }
-                Err(reason) if reason == HOST_STATE_POISONED => {
+                Err(err) if err.reason == HOST_STATE_POISONED => {
                     return Err(HOST_STATE_POISONED);
                 }
                 Err(_) => {}
@@ -523,9 +542,16 @@ impl AcpRuntime {
                 rt.meta.models.clear();
                 rt.meta.ready = false;
                 rt.meta.reason = None;
+                rt.meta.error_code = None;
+                rt.meta.error_message = None;
             }
-            if let Err(reason) = self.ensure() {
-                return AcpReply::failure(&reason);
+            if let Err(err) = self.ensure() {
+                return AcpReply::failure_with_detail(
+                    &err.reason,
+                    Some(&indexed.harness),
+                    err.code,
+                    err.message,
+                );
             }
             {
                 let Ok(mut rt) = self.shared.lock_runtime() else {
@@ -583,15 +609,26 @@ impl AcpRuntime {
                 );
             }
             inserted_from_index = true;
-        } else if let Err(reason) = self.ensure() {
-            return AcpReply::failure(&reason);
+        } else if let Err(err) = self.ensure() {
+            return AcpReply::failure_with_detail(&err.reason, None, err.code, err.message);
         }
 
-        let (acp_session_id, thread_harness, prior, cwd, stored_model, stored_options, prior_uses_modes) = {
+        let (
+            acp_session_id,
+            thread_harness,
+            cwd,
+            stored_model,
+            stored_options,
+            prior_uses_modes,
+            supports_resume,
+            supports_load,
+        ) = {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
             };
             let cwd = rt.meta.cwd.clone();
+            let supports_resume = rt.agent_supports_session_resume;
+            let supports_load = rt.agent_supports_load_session;
             let Some(thread) = rt
                 .threads
                 .iter_mut()
@@ -603,21 +640,15 @@ impl AcpRuntime {
                 return AcpReply::failure("busy");
             }
             thread.loading_session = true;
-            let prior = TranscriptHold {
-                messages: std::mem::take(&mut thread.messages),
-                agent_bytes: std::mem::replace(&mut thread.agent_bytes, 0),
-                consumed_prompt_message_id: thread.consumed_prompt_message_id.take(),
-                unconsumed_user_prompt: thread.unconsumed_user_prompt.take(),
-                turn_index: std::mem::replace(&mut thread.turn_index, 0),
-            };
             (
                 thread.acp_session_id.clone(),
                 thread.harness.clone(),
-                prior,
                 cwd,
                 thread.selected_model.clone(),
                 thread.selected_options.clone(),
                 thread.uses_modes,
+                supports_resume,
+                supports_load,
             )
         };
         self.disarm_grok_watchdog(execution_id);
@@ -627,20 +658,94 @@ impl AcpRuntime {
             };
             policy.thread_grants.clear_execution(execution_id);
         }
-        let loaded = self.request(
-            "session/load",
-            json!({ "sessionId": acp_session_id, "cwd": cwd, "mcpServers": [] }),
-            self.session_load_timeout_for(&thread_harness),
-        );
-        let succeeded = loaded.is_ok();
-        if self
-            .finish_session_load(execution_id, succeeded, prior)
-            .is_err()
-        {
-            return AcpReply::failure(HOST_STATE_POISONED);
+
+        // G7: Prefer `session/resume` over `session/load` when advertised by a
+        // harness that prefers resume (e.g. `agy`, avoiding history replay) or
+        // when `loadSession` is not advertised (matches T3 `AcpSessionRuntime`).
+        // Fall back to `session/load` if `session/resume` fails with a non-auth,
+        // non-poisoned error.
+        let driver_prefers_resume = self
+            .with_driver(&thread_harness, |driver| driver.prefer_session_resume())
+            .unwrap_or(false);
+        let try_resume_first = supports_resume && (driver_prefers_resume || !supports_load);
+        let mut loaded = if try_resume_first {
+            Some(self.request(
+                "session/resume",
+                json!({ "sessionId": acp_session_id, "cwd": cwd, "mcpServers": [] }),
+                self.session_load_timeout_for(&thread_harness),
+            ))
+        } else {
+            None
+        };
+
+        let should_fallback_to_load = match &loaded {
+            None => true,
+            Some(Ok(_)) => false,
+            Some(Err(err)) => {
+                err.reason != HOST_STATE_POISONED && err.reason != "auth_required"
+            }
+        };
+
+        if should_fallback_to_load {
+            let prior = {
+                let Ok(mut rt) = self.shared.lock_runtime() else {
+                    return AcpReply::failure(HOST_STATE_POISONED);
+                };
+                if let Some(thread) = rt
+                    .threads
+                    .iter_mut()
+                    .find(|thread| thread.execution_id == execution_id)
+                {
+                    TranscriptHold {
+                        messages: std::mem::take(&mut thread.messages),
+                        agent_bytes: std::mem::replace(&mut thread.agent_bytes, 0),
+                        consumed_prompt_message_id: thread.consumed_prompt_message_id.take(),
+                        unconsumed_user_prompt: thread.unconsumed_user_prompt.take(),
+                        turn_index: std::mem::replace(&mut thread.turn_index, 0),
+                    }
+                } else {
+                    TranscriptHold {
+                        messages: Vec::new(),
+                        agent_bytes: 0,
+                        consumed_prompt_message_id: None,
+                        unconsumed_user_prompt: None,
+                        turn_index: 0,
+                    }
+                }
+            };
+            let load_result = self.request(
+                "session/load",
+                json!({ "sessionId": acp_session_id, "cwd": cwd, "mcpServers": [] }),
+                self.session_load_timeout_for(&thread_harness),
+            );
+            let succeeded = load_result.is_ok();
+            if self
+                .finish_session_load(execution_id, succeeded, prior)
+                .is_err()
+            {
+                return AcpReply::failure(HOST_STATE_POISONED);
+            }
+            loaded = Some(load_result);
+        } else {
+            let succeeded = loaded.as_ref().is_some_and(Result::is_ok);
+            let Ok(mut rt) = self.shared.lock_runtime() else {
+                return AcpReply::failure(HOST_STATE_POISONED);
+            };
+            if let Some(thread) = rt
+                .threads
+                .iter_mut()
+                .find(|thread| thread.execution_id == execution_id)
+            {
+                thread.loading_session = false;
+                if succeeded {
+                    thread.status = "waiting".into();
+                }
+            }
         }
+
+        let loaded = loaded.expect("resume or load must execute");
         if let Err(ref err) = loaded {
-            if err == HOST_STATE_POISONED || self.shared.is_poisoned() {
+            if err.reason == HOST_STATE_POISONED || self.shared.is_poisoned() {
                 return AcpReply::failure(HOST_STATE_POISONED);
             }
             if inserted_from_index {
@@ -650,11 +755,21 @@ impl AcpRuntime {
                     return AcpReply::failure(HOST_STATE_POISONED);
                 }
             }
-            if err == "auth_required" {
-                self.fail("auth_required");
-                return AcpReply::failure("auth_required");
+            if err.reason == "auth_required" {
+                self.fail_with_rpc(err);
+                return AcpReply::failure_with_detail(
+                    "auth_required",
+                    Some(&thread_harness),
+                    err.code,
+                    err.message.clone(),
+                );
             }
-            return AcpReply::failure("resume_unavailable");
+            return AcpReply::failure_with_detail(
+                "resume_unavailable",
+                Some(&thread_harness),
+                err.code,
+                err.message.clone(),
+            );
         }
         let mut emitted_options: Vec<ConfigOptionDto> = Vec::new();
         if let Ok(ref loaded_val) = loaded {
@@ -664,7 +779,9 @@ impl AcpRuntime {
                     &acp_session_id,
                     loaded_val,
                     &mut parsed_opts,
-                    &mut |method, params, timeout| self.request(method, params, timeout),
+                    &mut |method, params, timeout| {
+                        self.request(method, params, timeout).map_err(|e| e.reason)
+                    },
                 );
             });
             let uses_modes = loaded_val.get("modes").and_then(Value::as_object).is_some()
@@ -695,10 +812,14 @@ impl AcpRuntime {
                     .find(|t| t.execution_id == execution_id)
                 {
                     if !normalized.is_empty() {
-                        thread.config_options = normalized.clone();
-                        emitted_options = normalized;
+                        let merged =
+                            merge_resumed_config_options(&thread.config_options, normalized);
+                        thread.config_options = merged.clone();
+                        emitted_options = merged;
                     }
-                    thread.uses_modes = uses_modes;
+                    if uses_modes {
+                        thread.uses_modes = true;
+                    }
                 }
             }
         }
@@ -960,6 +1081,8 @@ impl AcpRuntime {
             rt.meta.models.clear();
             rt.meta.ready = false;
             rt.meta.reason = None;
+            rt.meta.error_code = None;
+            rt.meta.error_message = None;
         } else if target == "agy" {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
@@ -969,8 +1092,13 @@ impl AcpRuntime {
             }
         }
 
-        if let Err(reason) = self.ensure() {
-            return AcpReply::failure(&reason);
+        if let Err(err) = self.ensure() {
+            return AcpReply::failure_with_detail(
+                &err.reason,
+                Some(target),
+                err.code,
+                err.message,
+            );
         }
 
         let (status, body) = match self.admission_authority().start_session(&session_token) {
@@ -1028,10 +1156,15 @@ impl AcpRuntime {
             self.session_new_timeout_for(&harness),
         ) {
             Ok(value) => value,
-            Err(reason) => {
-                if reason == "auth_required" {
-                    self.fail("auth_required");
-                    return AcpReply::failure("auth_required");
+            Err(err) => {
+                if err.reason == "auth_required" {
+                    self.fail_with_rpc(&err);
+                    return AcpReply::failure_with_detail(
+                        "auth_required",
+                        Some(&harness),
+                        err.code,
+                        err.message,
+                    );
                 }
                 let Ok(rt) = self.shared.lock_runtime() else {
                     return AcpReply::failure(HOST_STATE_POISONED);
@@ -1039,7 +1172,12 @@ impl AcpRuntime {
                 if rt.meta.reason.as_deref() == Some("protocol_frame_too_large") {
                     return AcpReply::failure("protocol_frame_too_large");
                 }
-                return AcpReply::failure(&reason);
+                return AcpReply::failure_with_detail(
+                    &err.reason,
+                    Some(&harness),
+                    err.code,
+                    err.message,
+                );
             }
         };
         let acp_session_id = created
@@ -1055,7 +1193,9 @@ impl AcpRuntime {
                 &acp_session_id,
                 &created,
                 &model,
-                &mut |method, params, timeout| self.request(method, params, timeout),
+                &mut |method, params, timeout| {
+                    self.request(method, params, timeout).map_err(|e| e.reason)
+                },
             )
         }) else {
             return AcpReply::failure("harness_unsupported");

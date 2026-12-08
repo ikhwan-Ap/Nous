@@ -250,6 +250,10 @@ impl HarnessDriver for AgyDriver {
         &["acp"]
     }
 
+    fn prefer_session_resume(&self) -> bool {
+        true
+    }
+
     fn choose_auth(&self, methods: &[String], has_api_key: bool) -> AuthChoice {
         let mode = agy_auth_mode_from_env(|k| std::env::var(k).ok()).unwrap_or(AuthMode::CliLogin);
         self.choose_auth_with_mode(methods, has_api_key, mode)

@@ -988,3 +988,77 @@ test('US-18 rework: codepoint-safe TEXT_LIMIT clamping (emoji straddling 64,000)
   assert.equal(mixed[0]?.messages[1]?.turnIndex, 2);
   assert.equal(mixed[0]?.messages[1]?.text, 'Tagged turn 2');
 });
+
+test('US-23 rate_limit, provider_error, harness_error, error event, and queue DTO state', () => {
+  assert.equal(
+    describeAcpRefusal('rate_limit', 'agy', { resetAt: '2026-11-09T01:05:00Z' }),
+    'Agy reached its usage or rate limit (resets at 2026-11-09T01:05:00Z). Try again later or switch harnesses.',
+  );
+  assert.equal(
+    describeAcpRefusal('rate_limit', 'agy'),
+    'Agy reached its usage or rate limit. Try again later or switch harnesses.',
+  );
+  assert.equal(
+    describeAcpRefusal('provider_error', 'agy', { errorMessage: 'Bad Gateway: Failed to connect' }),
+    'Agy: Bad Gateway: Failed to connect',
+  );
+  assert.equal(
+    describeAcpRefusal('harness_error', 'agy', {
+      errorCode: -32603,
+      errorMessage: 'Internal error: invalid MCP config',
+    }),
+    'Agy: Internal error: invalid MCP config',
+  );
+  assert.equal(
+    describeAcpRefusal('queue_full', 'agy'),
+    'Too many follow-up messages are already queued for this thread. Wait for the current turn to finish.',
+  );
+
+  // kind: "error" sets lastError banner and new user message clears it.
+  let threads = applyAcpUpdate([], {
+    executionId: 'desktop.exec.err1',
+    kind: 'error',
+    reason: 'rate_limit',
+    harness: 'agy',
+    providerCode: 'RESOURCE_EXHAUSTED',
+    resetAt: '2026-11-09T01:05:00Z',
+    status: 'done',
+  });
+  assert.equal(threads[0]?.lastError?.reason, 'rate_limit');
+  assert.equal(threads[0]?.lastError?.resetAt, '2026-11-09T01:05:00Z');
+  assert.match(threads[0]?.lastError?.message ?? '', /resets at 2026-11-09T01:05:00Z/);
+
+  threads = applyAcpUpdate(threads, {
+    executionId: 'desktop.exec.err1',
+    kind: 'message',
+    role: 'user',
+    text: 'Retry',
+    status: 'running',
+  });
+  assert.equal(threads[0]?.lastError, null);
+
+  // kind: "queue" and snapshot replaceThreads expose queuedPrompts and queuedMessages.
+  threads = applyAcpUpdate(threads, {
+    executionId: 'desktop.exec.err1',
+    kind: 'queue',
+    queuedPrompts: 2,
+    queuedMessages: ['follow-up one', 'follow-up two'],
+    status: 'running',
+  });
+  assert.equal(threads[0]?.queuedPrompts, 2);
+  assert.deepEqual(threads[0]?.queuedMessages, ['follow-up one', 'follow-up two']);
+
+  threads = replaceThreads(
+    [{
+      executionId: 'desktop.exec.err1',
+      title: 'Queued thread',
+      status: 'running',
+      harness: 'agy',
+      queuedPrompts: 1,
+      queuedMessages: ['follow-up two'],
+    }],
+    threads,
+  );
+  assert.equal(threads[0]?.queuedPrompts, 1);
+  assert.deepEqual(threads[0]?.queuedMessages, ['follow-up two']);
+});

@@ -20,6 +20,7 @@ mod resume_and_replay;
 mod settings_and_secrets;
 mod turn_timeout;
 mod us18_tool_rows_caps_title;
+mod us23_agy_and_queue;
 mod workspace_and_discovery;
 
 use super::*;

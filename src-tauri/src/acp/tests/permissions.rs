@@ -82,6 +82,8 @@ fn permission_policy_updates_emit_bounded_fact_and_never_widen_outside_workspace
         models: Vec::new(),
         ready: false,
         reason: None,
+        error_code: None,
+        error_message: None,
         session_token: String::new(),
         cwd: dir.path().to_path_buf(),
         project_id: None,

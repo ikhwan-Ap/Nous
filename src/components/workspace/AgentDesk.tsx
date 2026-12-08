@@ -81,6 +81,11 @@ interface DeskReply {
   harness?: string | null;
   status?: string | null;
   idleTimeoutSecs?: number | null;
+  resetAt?: string | null;
+  errorMessage?: string | null;
+  errorCode?: number | null;
+  queued?: boolean;
+  queuedCount?: number;
 }
 
 interface HarnessCard {
@@ -281,7 +286,12 @@ export async function submitAgentPrompt(input: {
         notice: describeAcpRefusal(
           reply.reason ?? null,
           reply.harness ?? effectiveHarness,
-          { idleTimeoutSecs: reply.idleTimeoutSecs },
+          {
+            idleTimeoutSecs: reply.idleTimeoutSecs,
+            resetAt: reply.resetAt,
+            errorMessage: reply.errorMessage,
+            errorCode: reply.errorCode,
+          },
         ) ?? 'The prompt did not reach the harness.',
       };
     }
@@ -677,6 +687,9 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
       failed
         ? describeAcpRefusal(reply.reason ?? null, reply.harness ?? harness, {
             idleTimeoutSecs: reply.idleTimeoutSecs,
+            resetAt: reply.resetAt,
+            errorMessage: reply.errorMessage,
+            errorCode: reply.errorCode,
           })
         : null,
     );

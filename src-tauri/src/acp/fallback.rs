@@ -3,6 +3,7 @@
 
 //! Guarded 1-hop ACP desk auto-fallback and per-replay consent confirmation (`OQ-4`).
 
+use super::protocol::RpcError;
 use super::provider_env::is_third_party_agy_model_id;
 use super::turn_watchdog::{
     settle_open_tools, settle_thread_thinking, PromptOutcome, REASON_HARNESS_KILLED_AFTER_CANCEL,
@@ -285,6 +286,8 @@ impl AcpRuntime {
             rt.meta.models.clear();
             rt.meta.ready = false;
             rt.meta.reason = None;
+            rt.meta.error_code = None;
+            rt.meta.error_message = None;
         }
 
         if let Err(err) = self.ensure() {
@@ -321,7 +324,7 @@ impl AcpRuntime {
         if new_session_id.is_empty() || new_session_id.len() > 200 {
             return FallbackAttemptOutcome::Replayed {
                 to_harness,
-                outcome: PromptOutcome::RpcError("harness_refused".into()),
+                outcome: PromptOutcome::RpcError(RpcError::reason_only("harness_refused")),
             };
         }
 
@@ -331,7 +334,7 @@ impl AcpRuntime {
                     &new_session_id,
                     &created,
                     &desired_model,
-                    &mut |method, params, t| self.request(method, params, t),
+                    &mut |method, params, t| self.request(method, params, t).map_err(|e| e.reason),
                 )
             })
             .unwrap_or_default();
@@ -344,12 +347,14 @@ impl AcpRuntime {
             if let Ok(mut rt) = self.shared.lock_runtime() {
                 rt.meta.ready = false;
                 rt.meta.reason = Some("no_default_model".into());
+                rt.meta.error_code = None;
+                rt.meta.error_message = None;
             } else {
                 return FallbackAttemptOutcome::Poisoned;
             }
             return FallbackAttemptOutcome::Replayed {
                 to_harness,
-                outcome: PromptOutcome::RpcError("no_default_model".into()),
+                outcome: PromptOutcome::RpcError(RpcError::reason_only("no_default_model")),
             };
         }
         outcome.config_options =

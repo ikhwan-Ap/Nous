@@ -100,6 +100,8 @@ export interface AgentThreadSnapshotV2 {
   readonly thinkingActive: boolean;
   readonly thinkingMs: number;
   readonly configOptions: readonly AcpConfigOption[];
+  readonly queuedPrompts?: number;
+  readonly queuedMessages?: readonly string[];
 }
 
 export interface AcpPermissionOptionDto {
@@ -137,6 +139,12 @@ export interface AcpReplyDto {
   readonly priorExecutionId?: string | null;
   readonly harness: string | null;
   readonly status: string | null;
+  readonly idleTimeoutSecs?: number | null;
+  readonly resetAt?: string | null;
+  readonly errorMessage?: string | null;
+  readonly errorCode?: number | null;
+  readonly queued?: boolean;
+  readonly queuedCount?: number;
 }
 
 export interface AcpContinueThreadRequest {
@@ -239,4 +247,22 @@ export type AcpUpdatePayload =
       readonly activeSource: string;
       readonly status: AcpRunStatus | string;
       readonly handoff?: HandoffContextSummaryDto;
+    }
+  | {
+      readonly executionId: string;
+      readonly kind: 'error';
+      readonly reason: string;
+      readonly harness?: AcpHarnessKind | string;
+      readonly status?: AcpRunStatus | string;
+      readonly code?: number;
+      readonly providerCode?: string;
+      readonly message?: string;
+      readonly resetAt?: string;
+    }
+  | {
+      readonly executionId: string;
+      readonly kind: 'queue';
+      readonly queuedPrompts: number;
+      readonly queuedMessages?: readonly string[];
+      readonly status?: AcpRunStatus | string;
     };

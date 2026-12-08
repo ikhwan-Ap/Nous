@@ -43,16 +43,21 @@ pub(crate) trait HarnessDriver: Send + Sync {
         self.spawn_args().iter().map(|s| (*s).to_string()).collect()
     }
 
-    /// Timeout for ACP `session/load` replay (default 30 s; `claude-code` uses
-    /// 180 s because long Claude replays can take 100–170 s).
+    /// Timeout for ACP `session/load` / `session/resume` (default 90 s per T3;
+    /// `claude-code` uses 180 s because long Claude replays can take 100–170 s).
     fn session_load_timeout(&self) -> Duration {
-        Duration::from_secs(30)
+        Duration::from_secs(90)
     }
 
-    /// Timeout for ACP `session/new` initialization (default 30 s; `claude-code`
-    /// uses 60 s).
+    /// Timeout for ACP `session/new` initialization (default 90 s per T3).
     fn session_new_timeout(&self) -> Duration {
-        Duration::from_secs(30)
+        Duration::from_secs(90)
+    }
+
+    /// Whether this harness prefers `session/resume` over `session/load` when
+    /// both are advertised (US-23 / G7; matches T3 `AntigravityAdapterV2.preferResumeSession`).
+    fn prefer_session_resume(&self) -> bool {
+        false
     }
 
     fn choose_auth(&self, methods: &[String], has_api_key: bool) -> AuthChoice;
@@ -208,17 +213,17 @@ mod tests {
             driver_named("cursor-agent")
                 .expect("cursor")
                 .session_load_timeout(),
-            Duration::from_secs(30)
+            Duration::from_secs(90)
         );
         assert_eq!(
             driver_named("agy").expect("agy").session_load_timeout(),
-            Duration::from_secs(30)
+            Duration::from_secs(90)
         );
         assert_eq!(
             driver_named("grok-build")
                 .expect("grok")
                 .session_load_timeout(),
-            Duration::from_secs(30)
+            Duration::from_secs(90)
         );
         assert_eq!(
             driver_named("claude-code")
@@ -230,13 +235,17 @@ mod tests {
             driver_named("cursor-agent")
                 .expect("cursor")
                 .session_new_timeout(),
-            Duration::from_secs(30)
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            driver_named("agy").expect("agy").session_new_timeout(),
+            Duration::from_secs(90)
         );
         assert_eq!(
             driver_named("claude-code")
                 .expect("claude")
                 .session_new_timeout(),
-            Duration::from_secs(60)
+            Duration::from_secs(90)
         );
     }
 
