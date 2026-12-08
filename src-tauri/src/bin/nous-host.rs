@@ -23,7 +23,7 @@
 
 use nous_local_host::acp::{AcpReply, AcpRuntime, HarnessCard, ModelState, ThreadSnapshot};
 use nous_local_host::contract::{Operation, Refusal, Request, Response, Status};
-use nous_local_host::discovery::{resolve_from_path, DiscoveryError};
+use nous_local_host::discovery::{has_acp_cli_on_path, resolve_from_path, DiscoveryError};
 use nous_local_host::endpoint::LocalAdmissionAuthority;
 use nous_local_host::host::Host;
 use nous_local_host::ipc::{allows_navigation, dispatch, CallerContext};
@@ -398,6 +398,18 @@ fn host_epoch(window: tauri::WebviewWindow, state: State<'_, HostState>) -> Opti
     state.host.lock().ok().map(|h| h.epoch())
 }
 
+#[cfg(unix)]
+fn is_runnable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
+}
+
+#[cfg(not(unix))]
+fn is_runnable(path: &Path) -> bool {
+    path.is_file()
+}
+
 fn main() {
     let epoch = Uuid::new_v4();
 
@@ -411,7 +423,12 @@ fn main() {
         match resolve_from_path(&path_var, &exists) {
             Ok(binary) => binary,
             Err(DiscoveryError::NotOnPath) => {
-                eprintln!("nous: no coding CLI found on PATH; start will be refused");
+                if !has_acp_cli_on_path(&path_var, &is_runnable) {
+                    eprintln!(
+                        "nous: no coding CLI (cursor-agent, agy, or claude) found on PATH; \
+                         start will be refused"
+                    );
+                }
                 std::path::PathBuf::new()
             }
             Err(DiscoveryError::ShimWithoutBinary) => {
