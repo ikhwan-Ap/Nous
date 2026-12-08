@@ -83,7 +83,7 @@ test('the same observation maps to the same idempotency key', () => {
   assert.equal(first.envelope.idempotencyKey, second.envelope.idempotencyKey);
 });
 
-test('agy harness is accepted on session events while unallowed harnesses fail closed', () => {
+test('agy and claude-code harnesses are accepted on session events while unallowed harnesses fail closed', () => {
   const agy = mapAcpActivity(
     { ...base, harness: 'agy', activity: 'session_started', status: 'running', activeSource: 'cli_login' },
     scope,
@@ -93,8 +93,17 @@ test('agy harness is accepted on session events while unallowed harnesses fail c
   assert.equal(agy.envelope.payload.harness, 'agy');
   assert.equal(agy.envelope.payload.activeSource, 'cli_login');
 
+  const claude = mapAcpActivity(
+    { ...base, harness: 'claude-code', activity: 'session_started', status: 'running', activeSource: 'cli_login' },
+    scope,
+  );
+  assert.equal(claude.ok, true);
+  if (!claude.ok) return;
+  assert.equal(claude.envelope.payload.harness, 'claude-code');
+  assert.equal(claude.envelope.payload.activeSource, 'cli_login');
+
   const refused = mapAcpActivity(
-    { ...base, harness: 'claude-code', activity: 'session_started', status: 'running' },
+    { ...base, harness: 'unknown-harness', activity: 'session_started', status: 'running' },
     scope,
   );
   assert.deepEqual(refused, { ok: false, reason: 'invalid_activity' });

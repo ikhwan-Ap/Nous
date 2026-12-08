@@ -7,7 +7,7 @@
 
 import type { AcpHarnessKind, AcpRunStatus } from './acp-types';
 
-export const PROVIDER_IDS = ['grok-build', 'cursor-agent', 'agy', 'jev'] as const;
+export const PROVIDER_IDS = ['grok-build', 'cursor-agent', 'agy', 'claude-code', 'jev'] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 
 export const K2_SETTINGS_ADAPTER_KINDS = ['jev', 'grok-build', 'cursor-agent'] as const;
@@ -37,9 +37,16 @@ export const MAX_FALLBACK_HOPS = 1 as const;
 export const DEFAULT_FALLBACK_COOLDOWN_SECONDS = 300 as const;
 export const FALLBACK_COOLDOWN_MS = 300_000 as const;
 export const DEFAULT_DESK_FALLBACK_ORDER = Object.freeze(['cursor-agent', 'agy'] as const);
-export const HELD_FALLBACK_HARNESSES = Object.freeze(['grok-build'] as const);
+export const HELD_FALLBACK_HARNESSES = Object.freeze(['grok-build', 'claude-code'] as const);
 export const THIRD_PARTY_AGY_BADGE = 'third-party via agy' as const;
 export const PLATFORM_KEYCHAIN_UNPROVEN = 'UNPROVEN' as const;
+
+/**
+ * Visible UI note required wherever Claude (`claude-code`) is chosen
+ * (Settings provider card AND desk harness/model picker). Pinned verbatim by unit test.
+ */
+export const CLAUDE_LOGIN_NOTE =
+  'Claude runs through your own Claude Code login. Anthropic\'s terms restrict third-party apps from using Claude.ai subscription logins, so using a Pro or Max login here may put your account at risk. To avoid this, use an API key, Amazon Bedrock or Google Vertex AI (turn on "API key only" in Settings).' as const;
 
 export type SecretSettingDto =
   | {
@@ -57,6 +64,7 @@ export interface ProviderSettingsDto {
   readonly launchArgs: readonly string[];
   readonly authMode: AuthMode;
   readonly apiKey: SecretSettingDto;
+  readonly claudeApiKeyOnly?: boolean;
   readonly adapter?: K2SettingsAdapterKind;
   readonly endpoint?: string;
   readonly selectedModel?: string;
@@ -94,6 +102,7 @@ export interface ProviderSettingsPatchDto {
   readonly launchArgs?: readonly string[];
   readonly authMode?: AuthMode;
   readonly apiKey?: SecretSettingDto;
+  readonly claudeApiKeyOnly?: boolean;
   readonly adapter?: K2SettingsAdapterKind;
   readonly endpoint?: string;
   readonly selectedModel?: string;

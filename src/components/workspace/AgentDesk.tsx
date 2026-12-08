@@ -62,6 +62,7 @@ import {
   resumeThreadViaHost,
 } from '@/lib/settings-logic';
 import {
+  CLAUDE_LOGIN_NOTE,
   THIRD_PARTY_AGY_BADGE,
   type ContextStatusDto,
   type ResumableThreadRow,
@@ -95,6 +96,7 @@ const FALLBACK_HARNESSES: readonly HarnessCard[] = [
   { kind: 'cursor-agent', label: 'Cursor', installed: false, version: '', signedIn: null, authHint: '' },
   { kind: 'grok-build', label: 'Grok Build', installed: false, version: '', signedIn: null, authHint: '' },
   { kind: 'agy', label: 'Agy', installed: false, version: '', signedIn: null, authHint: '' },
+  { kind: 'claude-code', label: 'Claude', installed: false, version: '', signedIn: null, authHint: '' },
 ];
 
 function replyOf(value: unknown): DeskReply {
@@ -271,6 +273,23 @@ export function AgentConfigOptionsPicker({
         );
       })}
     </div>
+  );
+}
+
+/**
+ * Visible notice rendered on the Agent desk whenever Claude (`claude-code`) is
+ * selected in the harness/model picker (US-25 Owner Decision #3).
+ */
+export function ClaudeLoginNotice({ harness }: { readonly harness: string }) {
+  if (harness !== 'claude-code') return null;
+  return (
+    <p
+      role="note"
+      data-claude-login-note="true"
+      className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-[12px] leading-relaxed text-foreground"
+    >
+      {CLAUDE_LOGIN_NOTE}
+    </p>
   );
 }
 
@@ -884,6 +903,9 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
           {notice}
         </p>
       )}
+      <ClaudeLoginNotice
+        harness={harness === 'claude-code' || activeHarness === 'claude-code' ? 'claude-code' : harness}
+      />
       {showLoginHint && loginHint ? (
         <div className="border-b border-border px-4 py-2">
           <p className="text-[12px] text-muted-foreground">
@@ -1031,12 +1053,18 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
                     void handleSelectConfigOption(configId, value);
                   }}
                 />
-              ) : !selected.historical && (activeHarness === DEFAULT_HARNESS || activeHarness === 'agy') ? (
+              ) : !selected.historical && (activeHarness === DEFAULT_HARNESS || activeHarness === 'agy' || activeHarness === 'claude-code') ? (
                 <div className="inline-flex items-center gap-1.5">
                   <label className="text-[11px] text-muted-foreground">
                     Model
                     <select
-                      aria-label={activeHarness === 'agy' ? 'Agy model' : 'Cursor model'}
+                      aria-label={
+                        activeHarness === 'agy'
+                          ? 'Agy model'
+                          : activeHarness === 'claude-code'
+                            ? 'Claude model'
+                            : 'Cursor model'
+                      }
                       value={legacySelectedModel}
                       onChange={(event) => {
                         const next = event.target.value;

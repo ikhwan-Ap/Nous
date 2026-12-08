@@ -69,7 +69,7 @@ export const OQ4_REPLAY_POLICY_CALLOUT =
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const SHELL_METACHAR_RE = /[;|&$`><(){}\0]/;
 const ENV_VAR_NAME_RE = /^[A-Z_][A-Z0-9_]{1,63}$/;
-const MODEL_ID_RE = /^[A-Za-z0-9._:/[\]=,-]{1,120}$/;
+const MODEL_ID_RE = /^[A-Za-z0-9._:/[\]=,@-]{1,120}$/;
 const HEX_40_RE = /^[0-9a-fA-F]{40}$/;
 const HEX_64_RE = /^[0-9a-fA-F]{64}$/;
 const DESK_HARNESS_SET = new Set<string>(ACP_HARNESS_KINDS);
@@ -80,12 +80,14 @@ const HELD_HARNESS_SET = new Set<string>(HELD_FALLBACK_HARNESSES);
 export const HARNESS_DISPLAY_LABELS: Readonly<Record<AcpHarnessKind, string>> = Object.freeze({
   'cursor-agent': 'Cursor',
   agy: 'Agy',
+  'claude-code': 'Claude',
   'grok-build': 'Grok Build',
 });
 
 export function harnessDisplayLabel(harness: string): string {
   if (harness === 'cursor-agent') return 'Cursor';
   if (harness === 'agy') return 'Agy';
+  if (harness === 'claude-code') return 'Claude';
   if (harness === 'grok-build') return 'Grok Build';
   if (harness === 'jev') return 'K2 System One (Jev)';
   return harness || 'ACP';
@@ -118,6 +120,7 @@ export function createDefaultProviderSettings(provider: ProviderId): ProviderSet
     launchArgs: [],
     authMode: DEFAULT_AUTH_MODE,
     apiKey: { kind: 'keychain', configured: false },
+    ...(provider === 'claude-code' ? { claudeApiKeyOnly: false } : {}),
     ...(provider === 'jev' ? { adapter: 'jev' as K2SettingsAdapterKind, endpoint: '', selectedModel: '' } : {}),
   };
 }
@@ -728,11 +731,11 @@ export function listContinueTargets(
   for (const card of catalog) {
     installedMap.set(card.kind, card.installed);
   }
-  const order: readonly AcpHarnessKind[] = ['cursor-agent', 'agy', 'grok-build'];
+  const order: readonly AcpHarnessKind[] = ['cursor-agent', 'agy', 'claude-code', 'grok-build'];
   const targets: ContinueTargetOption[] = [];
   for (const kind of order) {
     if (kind === currentHarness) continue;
-    const installed = installedMap.get(kind) ?? (kind !== 'grok-build');
+    const installed = installedMap.get(kind) ?? !HELD_HARNESS_SET.has(kind);
     if (HELD_HARNESS_SET.has(kind) && !installed) continue;
     const label = harnessDisplayLabel(kind);
     targets.push({

@@ -457,6 +457,16 @@ export function filterVisibleConfigOption(
   option: AcpConfigOption,
   hideThirdPartyAgyModels = false,
 ): AcpConfigOption {
+  if (harness === 'claude-code' && (option.id === 'mode' || option.category === 'mode')) {
+    const visible = option.options.filter((choice) => !/bypass/i.test(choice.id));
+    const currentAllowed = option.currentValue
+      && visible.some((choice) => choice.id === option.currentValue);
+    return {
+      ...option,
+      currentValue: currentAllowed ? option.currentValue : visible[0]?.id,
+      options: visible,
+    };
+  }
   if (harness !== 'agy' || (option.id !== 'model' && option.category !== 'model')) {
     return option;
   }
@@ -608,6 +618,21 @@ export function pickPermissionOptionId(
   options: readonly AcpPermissionOptionDto[],
   mode: 'allow' | 'decline',
 ): string {
+  const isAllowAlways = (opt: AcpPermissionOptionDto): boolean => {
+    const kind = (opt.kind ?? '').toLowerCase();
+    const id = opt.optionId.toLowerCase();
+    return (
+      kind === 'allow_always'
+      || kind === 'allow-always'
+      || id === 'allow_always'
+      || id === 'allow-always'
+      || id.includes('allow_always')
+      || id.includes('allow-always')
+      || id.includes('always_allow')
+      || id.includes('always-allow')
+      || id.includes('bypass')
+    );
+  };
   const isReject = (opt: AcpPermissionOptionDto): boolean => {
     const kind = (opt.kind ?? '').toLowerCase();
     const id = opt.optionId.toLowerCase();
@@ -627,20 +652,28 @@ export function pickPermissionOptionId(
     const anyReject = options.find(isReject);
     return anyReject?.optionId ?? 'decline';
   }
-  const allowOnce = options.find(
-    (opt) => (opt.kind ?? '').toLowerCase() === 'allow_once'
-      || opt.optionId.toLowerCase() === 'allow_once'
-      || opt.optionId.toLowerCase().includes('allow_once'),
-  );
+  const allowOnce = options.find((opt) => {
+    if (isAllowAlways(opt) || isReject(opt)) return false;
+    const kind = (opt.kind ?? '').toLowerCase();
+    const id = opt.optionId.toLowerCase();
+    return (
+      kind === 'allow_once'
+      || kind === 'allow-once'
+      || id === 'allow_once'
+      || id === 'allow-once'
+      || id.includes('allow_once')
+      || id.includes('allow-once')
+    );
+  });
   if (allowOnce) return allowOnce.optionId;
   const anyAllow = options.find((opt) => {
-    if (isReject(opt)) return false;
+    if (isReject(opt) || isAllowAlways(opt)) return false;
     const kind = (opt.kind ?? '').toLowerCase();
     const id = opt.optionId.toLowerCase();
     return kind.includes('allow') || id.includes('allow') || id.includes('approve');
   });
   if (anyAllow) return anyAllow.optionId;
-  const nonReject = options.find((opt) => !isReject(opt));
+  const nonReject = options.find((opt) => !isReject(opt) && !isAllowAlways(opt));
   return nonReject?.optionId ?? 'allow';
 }
 
@@ -1561,6 +1594,7 @@ export function describeHarnessLoginHint(harness: string): string | null {
   if (harness === 'cursor-agent') return 'NO_OPEN_BROWSER=1 cursor-agent login';
   if (harness === 'grok-build') return 'grok login --device-auth';
   if (harness === 'agy') return 'agy acp --login';
+  if (harness === 'claude-code') return 'Run `claude` in a terminal to sign in.';
   return null;
 }
 
@@ -1581,6 +1615,9 @@ export function describeAcpRefusal(reason: string | null, harness: string): stri
   if (reason === 'auth_required' && harness === 'agy') {
     return 'Authentication required. Run `agy acp --login` once on this machine. Nous will not start another login.';
   }
+  if (reason === 'auth_required' && harness === 'claude-code') {
+    return 'Authentication required. Sign in to Claude Code in a terminal (`claude`), or enable "API key only" in Settings to use an API key, Amazon Bedrock, or Google Vertex AI. Nous will not start a login.';
+  }
   if (reason === 'auth_required') {
     return 'Authentication required. Run `grok login --device-auth` on this machine, or set XAI_API_KEY if this CLI offers that method.';
   }
@@ -1590,16 +1627,26 @@ export function describeAcpRefusal(reason: string | null, harness: string): stri
   if (reason === 'harness_missing' && harness === 'agy') {
     return 'agy is not on PATH. Install the Agy CLI, or choose another harness.';
   }
+  if (reason === 'harness_missing' && harness === 'claude-code') {
+    return 'claude-agent-acp is not on PATH. Install it with: npm i -g @agentclientprotocol/claude-agent-acp (Node >= 22), or choose another harness.';
+  }
+  if (reason === 'claude_cli_missing') {
+    return 'Claude Code CLI was not found on PATH. Install Claude Code, then run `claude` in a terminal to sign in.';
+  }
   if (reason === 'harness_missing') {
     return 'grok is not on PATH. Install the Grok Build CLI, or choose another harness.';
   }
   if (reason === 'harness_unsupported') {
-    return 'NOUS_HARNESS=claude-code is not driven by this desk. Use grok-build or cursor-agent.';
+    return 'That harness is not supported by this desk. Use Cursor, Agy, Claude, or Grok Build.';
   }
   if (reason === 'model_rejected') {
-    return harness === 'agy'
-      ? 'That model or option is not advertised by this Agy session.'
-      : 'That model is not one this Cursor session advertised. The provider default stays selected.';
+    if (harness === 'agy') {
+      return 'That model or option is not advertised by this Agy session.';
+    }
+    if (harness === 'claude-code') {
+      return 'That model or option is not allowed or advertised by this Claude session.';
+    }
+    return 'That model is not one this Cursor session advertised. The provider default stays selected.';
   }
   if (reason === 'no_default_model') {
     return 'Agy advertised no non-third-party default model. Pick a model explicitly or check your Agy configuration.';

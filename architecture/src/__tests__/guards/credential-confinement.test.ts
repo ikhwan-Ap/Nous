@@ -26,7 +26,8 @@ const ALLOWED_JEV_TOKEN_TS = new Set([
   'lib/knowledge/k2-adapter-config.ts',
 ]);
 
-const HARNESS_KEY_ENV_RE = /\bXAI_API_KEY\b|\bCURSOR_API_KEY\b|\bGEMINI_API_KEY\b/;
+const HARNESS_KEY_ENV_RE =
+  /\bXAI_API_KEY\b|\bCURSOR_API_KEY\b|\bGEMINI_API_KEY\b|\bANTHROPIC_API_KEY\b|\bANTHROPIC_AUTH_TOKEN\b|\bCLAUDE_CODE_OAUTH_TOKEN\b/;
 const ALLOWED_HARNESS_KEY_TS = new Set([
   'lib/security/credential-store.ts',
   'lib/knowledge/k2-adapter-config.ts',
@@ -37,6 +38,7 @@ const ALLOWED_HARNESS_KEY_RUST = new Set([
   'acp/harnesses/grok.rs',
   'acp/harnesses/cursor.rs',
   'acp/harnesses/agy.rs',
+  'acp/harnesses/claude.rs',
   'acp/provider_env.rs',
 ]);
 

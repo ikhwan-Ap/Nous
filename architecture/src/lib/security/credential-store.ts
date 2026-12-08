@@ -19,6 +19,9 @@ export const HARNESS_API_KEY_ENV_NAMES = Object.freeze([
   'XAI_API_KEY',
   'CURSOR_API_KEY',
   'GEMINI_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN',
 ] as const);
 
 export type CredentialReadResult = {

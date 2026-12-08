@@ -40,6 +40,7 @@ export function harnessPill(harness: string): string | null {
   if (harness === 'grok-build') return 'Grok';
   if (harness === 'cursor-agent') return 'Cursor';
   if (harness === 'agy') return 'Agy';
+  if (harness === 'claude-code') return 'Claude';
   return null;
 }
 

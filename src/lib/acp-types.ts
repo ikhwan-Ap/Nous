@@ -4,7 +4,7 @@
  * transient IPC payloads.
  */
 
-export const ACP_HARNESS_KINDS = ['grok-build', 'cursor-agent', 'agy'] as const;
+export const ACP_HARNESS_KINDS = ['grok-build', 'cursor-agent', 'agy', 'claude-code'] as const;
 export type AcpHarnessKind = (typeof ACP_HARNESS_KINDS)[number];
 
 export const CONTINUITY_HANDOFF_HEADER = '[Nous Continuity Handoff v1]' as const;
