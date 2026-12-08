@@ -18,7 +18,7 @@ const root = process.cwd();
 const dist = join(root, 'dist');
 
 /** Root-level files that affect the bundle, when present. */
-const ROOT_INPUTS = ['index.html', 'vite.config.ts', 'tailwind.config.js', 'postcss.config.js'];
+const ROOT_INPUTS = ['index.html', 'vite.config.ts', 'postcss.config.js'];
 
 function main(): void {
   if (!existsSync(join(dist, 'index.html'))) {

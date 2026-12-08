@@ -163,19 +163,15 @@ test('historical artifact registry exposes no composer write loop', () => {
 
 test('frontend does not expose the removed advisor runtime', () => {
   const types = readFileSync(join(ROOT, 'src/types.ts'), 'utf8');
-  const artifacts = readFileSync(
-    join(ROOT, 'src/pages/artifacts/index.tsx'),
-    'utf8',
-  );
-  const smokeVerdict = readFileSync(
-    join(ROOT, 'src/pages/smoke/SmokeJudgeVerdict.tsx'),
-    'utf8',
-  );
   // A surface that no longer exists cannot expose the advisor runtime, so an
   // absent file satisfies the guard outright rather than failing to open.
   const gone = (path: string) => (existsSync(join(ROOT, path)) ? readFileSync(join(ROOT, path), 'utf8') : '');
+  const artifacts = gone('src/pages/artifacts/index.tsx');
+  const smokeVerdict = gone('src/pages/smoke/SmokeJudgeVerdict.tsx');
   const storage = gone('src/pages/storage/index.tsx');
   const controlRoom = gone('src/pages/control-room/index.tsx');
+  assert.equal(existsSync(join(ROOT, 'src/pages/artifacts/index.tsx')), false);
+  assert.equal(existsSync(join(ROOT, 'src/pages/smoke/SmokeJudgeVerdict.tsx')), false);
   assert.doesNotMatch(types, /AdvisorJobSummary|AdvisorJobsResponse/);
   assert.doesNotMatch(types, /TokenMetricSummary|TokenMetricsResponse/);
   assert.doesNotMatch(artifacts, /['"]advisor['"]/);

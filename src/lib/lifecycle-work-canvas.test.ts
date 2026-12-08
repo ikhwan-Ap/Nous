@@ -143,16 +143,12 @@ describe('the primary Work surface reads lifecycle work, never the browser queue
       'the requested window and the rendered window must be the same bound');
   });
 
-  test('the lifecycle surface stays read-only while Browser owns one bounded read', () => {
+  test('the lifecycle surface stays read-only with no browser-capture or host-control mutations', () => {
     const source = workCanvas();
-    // Browser mode deliberately POSTs to the accepted digest-only read contract.
-    // Keep this exact so a second mutation cannot hide behind that exception.
     const verbs = source.match(/method:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/gi) ?? [];
-    assert.ok(verbs.length <= 1, 'at most one mutation-shaped request belongs to this canvas');
-    assert.equal(verbs.every((verb) => /post/i.test(verb)), true,
-      'the sole allowed method is the accepted Browser read');
-    assert.match(source, /withProjectSlug\(['"]\/api\/browser\/read['"],\s*projectSlug\)/,
-      'the one POST is the project-scoped bounded Browser read');
+    assert.equal(verbs.length, 0, 'the lifecycle canvas owns no HTTP mutations');
+    assert.equal(source.includes('/api/browser/read'), false,
+      'removed CDP browser capture must not be called from the Work canvas');
     assert.equal(source.includes('/api/host-control'), false,
       'the lifecycle canvas still owns no host control');
   });
@@ -720,18 +716,10 @@ describe('the surface stays bounded, read-only and honest about the host', () =>
       'the copy reaches the placeholder and the description, and nowhere else');
   });
 
-  test('no host slab sits above the canvas', () => {
-    // The pane was mounted as its own bordered strip between the stage header
-    // and the work, so CLI banners, startup chatter, and control buttons took
-    // the top of the surface before any work was visible. The canvas shows the
-    // work; the host boundary belongs with the composer at the bottom.
+  test('removed V1 HostSessionPane and DesktopHostStatus stay absent from the canvas', () => {
     const source = workCanvas();
-    const paneAt = source.indexOf('<HostSessionPane');
-    assert.notEqual(paneAt, -1, 'the host boundary is still reachable');
-    const composerAt = source.indexOf('aria-label="Work composer"');
-    assert.notEqual(composerAt, -1);
-    assert.ok(paneAt > composerAt,
-      'the host boundary renders with the composer, not above the work');
+    assert.equal(source.includes('<HostSessionPane'), false, 'HostSessionPane must stay removed');
+    assert.equal(source.includes('<DesktopHostStatus'), false, 'DesktopHostStatus must stay removed');
     assert.equal(source.includes('flex-none border-b border-border px-8 py-3'), false,
       'the bordered slab above the canvas is gone');
   });
@@ -781,38 +769,12 @@ describe('the surface stays bounded, read-only and honest about the host', () =>
     assert.match(source, /id="stage-detail"/, 'the monospace detail line');
   });
 
-  test('the stage header offers the mockup icon actions, not a lone toggle', () => {
-    // The mockup's `.stage-actions` holds three icon buttons: Browser, Details
-    // and Focus. Each is an icon carrying its accessible name — the header must
-    // not regress to text buttons, which the mockup contains none of.
-    const source = workCanvas();
-    const headerAt = source.indexOf('aria-label="Stage actions"');
-    assert.notEqual(headerAt, -1, 'the action group names itself as the mockup does');
-    const actions = source.slice(headerAt, headerAt + 4000);
-    assert.match(actions, /aria-label="Browser"/, 'Browser is offered');
-    // Details and Focus name the action they will perform, which is why each
-    // carries two names rather than one fixed label. The mockup does the same:
-    // its own toggles swap between "Open Details"/"Close Details" and
-    // "Focus canvas"/"Exit focus".
-    assert.match(actions, /'Close Details' : 'Open Details'/, 'Details names its next action');
-    assert.match(actions, /'Exit focus' : 'Focus canvas'/, 'Focus names its next action');
-    assert.doesNotMatch(actions, />Details</, 'Details must not render as button text');
-  });
-
-  test('a stage action is wired to shell state rather than explaining itself', () => {
-    // This previously required a standing `#stage-action-reason` paragraph,
-    // because Details and Focus were disabled and had to say why. The PM
-    // rejected that surface: routine explanatory prose does not belong on the
-    // main canvas. The honest fix was to WIRE the controls, so the rule now is
-    // that each one carries a real handler and the paragraph is gone.
+  test('removed Browser capture and side-column stage actions stay absent', () => {
     const source = workCanvas();
     assert.equal(source.includes('id="stage-action-reason"'), false,
       'the standing reason paragraph is removed, not relocated');
-    assert.match(source, /onClick=\{onToggleDetails\}/, 'Details is bound to shell state');
-    assert.match(source, /onClick=\{onToggleFocus\}/, 'Focus is bound to shell state');
-    // A control still refuses honestly when the shell offers it nothing.
-    assert.match(source, /disabled=\{!onToggleDetails \|\| !details\?\.available\}/,
-      'Details refuses when the shell hands the canvas no way to open it');
+    assert.equal(source.includes('BrowserSurface'), false, 'BrowserSurface must stay removed');
+    assert.doesNotMatch(source, /aria-label="Browser"/, 'Browser toggle must stay removed');
   });
 
   test('no host control is offered that the backend would refuse', () => {

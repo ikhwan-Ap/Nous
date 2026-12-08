@@ -2,27 +2,21 @@
 // Copyright (C) 2026 Ikhwan Aditya Putra
 
 /**
- * Startup bundle & Cytoscape freeze-prototype static guards (US-14).
+ * Startup bundle & Cytoscape-removal static guards (US-14 / CUT-4).
  *
- * Prevents regressions of the blank Tauri window bug:
- *  1. `src/App.tsx` must keep `WorkPage` eager and lazy-load secondary routes
- *     (`GraphifyPage`, `ArtifactsPage`, `HealthPage`, `AlertsPage`, `SmokePage`,
- *     `NotFound`) with `React.lazy` + `Suspense`.
- *  2. Walking the static import graph from `src/main.tsx` must never eagerly
- *     reach `cytoscape` or `src/pages/graphify/GraphView.tsx`.
- *  3. The Vite transform helper (`patchCytoscapeForFrozenPrototype`) must
- *     rewrite Cytoscape's `extend` and `generateBezier` `toString` writes so
- *     `/structure` stays compatible with Tauri `app.security.freezePrototype`.
+ * Ensures:
+ *  1. `src/App.tsx` keeps `WorkPage` eager, lazy-loads `NotFound` inside
+ *     `<Suspense>`, and never imports removed secondary pages.
+ *  2. Walking the static import graph from `src/main.tsx` never reaches
+ *     `cytoscape` and `package.json` does not depend on `cytoscape`.
+ *  3. When `dist/` is present, zero JS chunks under `dist/assets/` contain
+ *     Cytoscape code.
  */
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import test, { describe } from 'node:test';
-import {
-  isCytoscapeDistModule,
-  patchCytoscapeForFrozenPrototype,
-} from '../../vite.config.ts';
 
 const root = process.cwd();
 const srcDir = join(root, 'src');
@@ -37,13 +31,6 @@ function extractStaticImportSpecifiers(source: string): string[] {
     .replace(/(^|[^:])\/\/.*$/gm, '$1');
 
   const specifiers: string[] = [];
-  // Matches:
-  //   import 'side-effect'
-  //   import foo from 'pkg'
-  //   import { a, b } from 'pkg'
-  //   export { a } from 'pkg'
-  //   export * from 'pkg'
-  // Excludes: `import type ...` and `export type ...`.
   const staticImportRe =
     /^\s*(?:import|export)\s+(?!type\b)(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/gm;
 
@@ -113,7 +100,7 @@ function walkStaticImportGraph(entryFile: string): {
 }
 
 describe('startup bundle lazy-loading guard', () => {
-  test('App.tsx keeps WorkPage eager and lazy-loads all secondary pages inside Suspense', () => {
+  test('App.tsx keeps WorkPage eager, lazy-loads NotFound inside Suspense, and omits cut secondary pages', () => {
     const appSource = readFileSync(join(srcDir, 'App.tsx'), 'utf8');
     const staticSpecs = extractStaticImportSpecifiers(appSource);
 
@@ -121,33 +108,34 @@ describe('startup bundle lazy-loading guard', () => {
       staticSpecs.includes('@/pages/WorkPage'),
       'WorkPage must remain eagerly imported in src/App.tsx',
     );
-
-    const lazyOnlyPages = [
+    assert.equal(
+      staticSpecs.includes('@/pages/NotFound'),
+      false,
+      '@/pages/NotFound must NOT be statically imported in src/App.tsx',
+    );
+    assert.match(
+      appSource,
+      /lazy\(\s*\(\)\s*=>\s*import\(['"]@\/pages\/NotFound['"]\)/,
+      '@/pages/NotFound must be loaded via React.lazy(() => import(...))',
+    );
+    for (const removedPage of [
       '@/pages/graphify',
       '@/pages/artifacts',
       '@/pages/health',
       '@/pages/alerts',
       '@/pages/smoke',
-      '@/pages/NotFound',
-    ];
-    for (const pageSpec of lazyOnlyPages) {
+    ]) {
       assert.equal(
-        staticSpecs.includes(pageSpec),
+        appSource.includes(removedPage),
         false,
-        `${pageSpec} must NOT be statically imported in src/App.tsx`,
-      );
-      const escaped = pageSpec.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      assert.match(
-        appSource,
-        new RegExp(`lazy\\(\\s*\\(\\)\\s*=>\\s*import\\(['"]${escaped}['"]\\)`),
-        `${pageSpec} must be loaded via React.lazy(() => import(...))`,
+        `removed secondary page ${removedPage} must not be imported in src/App.tsx`,
       );
     }
 
     assert.match(appSource, /<Suspense\b/, 'lazy routes must be rendered inside <Suspense>');
   });
 
-  test('the static startup import graph from src/main.tsx never reaches cytoscape or GraphView', () => {
+  test('the static startup import graph from src/main.tsx and package.json never include cytoscape', () => {
     const { localFiles, externalSpecifiers } = walkStaticImportGraph(join(srcDir, 'main.tsx'));
 
     assert.ok(
@@ -159,19 +147,17 @@ describe('startup bundle lazy-loading guard', () => {
       false,
       'cytoscape must never be eagerly reachable from src/main.tsx',
     );
-    assert.equal(
-      localFiles.has(resolve(join(srcDir, 'pages', 'graphify', 'GraphView.tsx'))),
-      false,
-      'src/pages/graphify/GraphView.tsx must never be eagerly reachable from src/main.tsx',
-    );
-    assert.equal(
-      localFiles.has(resolve(join(srcDir, 'pages', 'graphify', 'index.tsx'))),
-      false,
-      'src/pages/graphify/index.tsx must never be eagerly reachable from src/main.tsx',
-    );
+    assert.equal(existsSync(join(srcDir, 'pages', 'graphify')), false);
+
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    assert.equal('cytoscape' in (pkg.dependencies ?? {}), false, 'cytoscape must be absent from dependencies');
+    assert.equal('cytoscape' in (pkg.devDependencies ?? {}), false, 'cytoscape must be absent from devDependencies');
   });
 
-  test('built startup chunk in dist/index.html excludes cytoscape when dist/ is present', () => {
+  test('built dist/ bundle contains zero cytoscape chunks when dist/ is present', () => {
     const indexHtmlPath = join(root, 'dist', 'index.html');
     if (!existsSync(indexHtmlPath)) return;
 
@@ -179,72 +165,24 @@ describe('startup bundle lazy-loading guard', () => {
     const match = indexHtml.match(/<script[^>]+type="module"[^>]+src="([^"]+)"/);
     assert.ok(match?.[1], 'dist/index.html must reference a module entry script');
 
-    const entryRel = match[1].replace(/^\.\//, '');
-    const entryPath = join(root, 'dist', entryRel);
-    assert.equal(existsSync(entryPath), true, `startup chunk ${entryRel} must exist`);
+    const assetsDir = join(root, 'dist', 'assets');
+    assert.equal(existsSync(assetsDir), true, 'dist/assets must exist');
+    const jsAssets = readdirSync(assetsDir).filter((name) => name.endsWith('.js'));
+    assert.ok(jsAssets.length > 0, 'dist/assets must contain at least one JS chunk');
 
-    const entryCode = readFileSync(entryPath, 'utf8');
-    assert.equal(
-      entryCode.includes('generateBezier('),
-      false,
-      'startup chunk must not contain Cytoscape bezier implementation',
-    );
-    assert.equal(
-      entryCode.includes('A headless instance can not render images'),
-      false,
-      'startup chunk must not contain Cytoscape renderer code',
-    );
-  });
-});
-
-describe('cytoscape frozen-prototype Vite transform', () => {
-  test('isCytoscapeDistModule matches cytoscape dist files across OS paths and query params', () => {
-    assert.equal(
-      isCytoscapeDistModule('/repo/node_modules/cytoscape/dist/cytoscape.esm.mjs'),
-      true,
-    );
-    assert.equal(
-      isCytoscapeDistModule('/repo/node_modules/cytoscape/dist/cytoscape.esm.mjs?v=1234abcd'),
-      true,
-    );
-    assert.equal(
-      isCytoscapeDistModule('C:\\repo\\node_modules\\cytoscape\\dist\\cytoscape.cjs.js'),
-      true,
-    );
-    assert.equal(isCytoscapeDistModule('/repo/src/pages/graphify/GraphView.tsx'), false);
-    assert.equal(isCytoscapeDistModule('/repo/node_modules/react/index.js'), false);
-  });
-
-  test('patchCytoscapeForFrozenPrototype patches the installed cytoscape ESM build cleanly', () => {
-    const esmPath = join(root, 'node_modules', 'cytoscape', 'dist', 'cytoscape.esm.mjs');
-    const original = readFileSync(esmPath, 'utf8');
-    const patched = patchCytoscapeForFrozenPrototype(original);
-
-    assert.notEqual(patched, original, 'patch must rewrite the cytoscape ESM build');
-    assert.equal(
-      patched.includes('Object.assign.bind(Object)'),
-      false,
-      'patched cytoscape must not bind Object.assign as extend',
-    );
-    assert.equal(
-      patched.includes('f.toString = function ()'),
-      false,
-      'patched cytoscape must not assign f.toString directly',
-    );
-    assert.ok(
-      patched.includes('Object.defineProperty(target, k,'),
-      'patched extend must define Object.prototype-colliding keys via Object.defineProperty',
-    );
-    assert.ok(
-      patched.includes("Object.defineProperty(f, 'toString',"),
-      'patched generateBezier must define toString via Object.defineProperty',
-    );
-  });
-
-  test('patchCytoscapeForFrozenPrototype fails closed if upstream anchors disappear', () => {
-    assert.throws(
-      () => patchCytoscapeForFrozenPrototype('export default function cytoscape() {}'),
-      /expected Cytoscape `extend` helper not found/,
-    );
+    for (const file of jsAssets) {
+      assert.equal(/cytoscape/i.test(file), false, `unexpected cytoscape chunk filename: ${file}`);
+      const code = readFileSync(join(assetsDir, file), 'utf8');
+      assert.equal(
+        code.includes('generateBezier('),
+        false,
+        `dist/assets/${file} must not contain Cytoscape bezier implementation`,
+      );
+      assert.equal(
+        code.includes('A headless instance can not render images'),
+        false,
+        `dist/assets/${file} must not contain Cytoscape renderer code`,
+      );
+    }
   });
 });

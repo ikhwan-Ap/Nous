@@ -54,7 +54,7 @@ const STAMP = join(dist, '.source-stamp');
 function currentSourceHash(): string {
   const inputs = [
     ...collectBuildInputs(root, join(root, 'src')),
-    ...['index.html', 'vite.config.ts', 'tailwind.config.js', 'postcss.config.js']
+    ...['index.html', 'vite.config.ts', 'postcss.config.js']
       .filter((file) => existsSync(join(root, file))),
   ];
   return hashSources(inputs.map((path) => ({
@@ -88,8 +88,8 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2',
 };
 
-/** The six rail routes, and the heading each must render. */
-const ROUTES = ['/', '/evidence', '/structure', '/health', '/alerts', '/checks'] as const;
+/** The v0.1 rail routes, and the heading each must render. */
+const ROUTES = ['/'] as const;
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
   // The approved mockup switches at `@media(max-width:900px)`, and a CSS
@@ -472,33 +472,6 @@ describe('shell runtime', () => {
         }
       });
 
-      test(`${label}: the work list survives, and collapsing it is not focus`, async () => {
-        const { context, page } = await open(viewport, theme);
-        try {
-          await show(page, '/');
-          const collapse = page.locator('button[aria-label="Collapse work list"]');
-
-          if (viewport.width <= 900) {
-            // Below the compact width the list is a strip above the canvas, so
-            // there is no column to collapse — but the list itself must remain.
-            assert.equal(await collapse.count(), 0, 'the compact strip offers no column collapse');
-            assert.ok(await page.getByText('no work yet').count() >= 1,
-              'the compact strip still shows the work list');
-            return;
-          }
-
-          assert.equal(await collapse.count(), 1, 'the work column offers a collapse control');
-          await collapse.click();
-          const expand = page.locator('button[aria-label="Expand work list"]');
-          await expand.waitFor({ state: 'visible' });
-          assert.equal(await expand.count(), 1, 'a collapsed column keeps the way back on screen');
-          assert.equal(await page.locator('button', { hasText: /^Exit focus$/ }).count(), 0,
-            'collapsing a column must not enter focus mode');
-        } finally {
-          await context.close();
-        }
-      });
-
       test(`${label}: the theme toggle names its destination and switches`, async () => {
         const { context, page } = await open(viewport, theme);
         try {
@@ -534,13 +507,9 @@ describe('shell runtime', () => {
         }
       });
 
-      test(`${label}: exactly one Focus action, and no horizontal overflow`, async () => {
+      test(`${label}: no horizontal overflow`, async () => {
         const { context, page } = await open(viewport, theme);
         try {
-          await show(page, '/structure');
-          const focus = await page.locator('button', { hasText: /^(Focus|Exit focus)$/ }).count();
-          assert.ok(focus <= 1, `at most one Focus action may exist, found ${focus}`);
-
           for (const route of ROUTES) {
             await show(page, route);
             const overflow = await page.evaluate(() =>

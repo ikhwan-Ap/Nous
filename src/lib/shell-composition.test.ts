@@ -17,10 +17,7 @@ import test, { describe } from 'node:test';
 import {
   RAIL_SECTIONS,
   SHELL_RAIL_WIDTH,
-  SHELL_SESSIONS_COLLAPSED_WIDTH,
-  SHELL_SESSIONS_WIDTH,
   describeRailSection,
-  describeShellPanels,
 } from './shell-design';
 
 const root = process.cwd();
@@ -30,32 +27,22 @@ const app = () => readSrc('App.tsx');
 const layout = () => readSrc('components', 'layout', 'Layout.tsx');
 const sidebar = () => readSrc('components', 'layout', 'Sidebar.tsx');
 const config = () => readSrc('config.ts');
-/**
- * The Work surface as composed: the canvas page, the shared lifecycle read it
- * consumes, and the work column that read feeds. The column became shell
- * chrome in the mockup re-slice, so a rule about "the work surface" now spans
- * three files instead of one. Reading them together keeps every `doesNotMatch`
- * covering more source than before, never less.
- */
 const workCanvas = () => [
   readSrc('pages', 'WorkPage.tsx'),
   readSrc('lib', 'use-lifecycle-work.ts'),
-  readSrc('components', 'layout', 'ShellWorkColumn.tsx'),
 ].join('\n');
-const taskEvidence = () => readSrc('components', 'workspace', 'TaskEvidence.tsx');
 
 describe('column composition', () => {
-  test('the rail is narrow and the work panel keeps the approved 232px', () => {
-    assert.equal(SHELL_SESSIONS_WIDTH, 232);
+  test('the rail stays a narrow icon strip', () => {
     assert.ok(SHELL_RAIL_WIDTH >= 48 && SHELL_RAIL_WIDTH <= 64,
       `the rail is an icon strip, got ${SHELL_RAIL_WIDTH}px`);
   });
 
-  test('the shell renders rail, work panel, canvas and inspector', () => {
+  test('the shell renders rail and canvas without removed side columns', () => {
     const source = layout();
     assert.match(source, /SHELL_RAIL_WIDTH/, 'the rail owns a declared width');
-    assert.match(source, /SHELL_SESSIONS_WIDTH/, 'the work panel owns a declared width');
-    assert.match(source, /InspectorPanel/, 'the inspector docks beside the canvas');
+    assert.doesNotMatch(source, /ShellWorkColumn|ShellStageHeader|InspectorPanel/,
+      'removed secondary shell chrome must not be mounted');
   });
 
   test('the work pane remains the single shell scroll owner', () => {
@@ -150,15 +137,11 @@ describe('rejected dashboard and operator surfaces are gone', () => {
 });
 
 describe('icon rail navigation', () => {
-  test('retained legacy paths redirect to their current surfaces', () => {
+  test('retained legacy /tasks path redirects to Work and removed secondary routes are gone', () => {
     const source = app();
-    for (const [from, to] of [
-      ['/tasks', '/'],
-      ['/artifacts', '/evidence'],
-      ['/graphify', '/structure'],
-      ['/smoke', '/checks'],
-    ]) {
-      assert.match(source, new RegExp(`<Route\\s+path="${from}"\\s+element=\\{<Navigate replace to="${to}" />\\}\\s*/>`));
+    assert.match(source, /<Route\s+path="\/tasks"\s+element=\{<Navigate replace to="\/" \/>\}\s*\/>/);
+    for (const removed of ['/evidence', '/structure', '/health', '/alerts', '/checks', '/artifacts', '/graphify', '/smoke']) {
+      assert.equal(source.includes(`path="${removed}"`), false, `removed route ${removed} must not exist`);
     }
   });
 
@@ -259,42 +242,22 @@ describe('the canvas wires only live read contracts', () => {
   });
 });
 
-describe('bounded evidence projection', () => {
-  test('task evidence requests and renders at most its declared bound', () => {
-    const source = taskEvidence();
-    assert.match(source, /TASK_EVIDENCE_MAX\s*=\s*50/);
-    assert.match(source, /evidence\?limit=\$\{TASK_EVIDENCE_MAX\}/);
-    assert.match(source, /\.slice\(0, TASK_EVIDENCE_MAX\)/);
-    assert.match(source, /if \(selections\.length === 0 && count === 0\)/,
-      'a count greater than rendered data must disclose the mismatch, not claim nothing exists');
-    assert.match(source, /Showing the most recent \{selections\.length\} of \{count\} captured items\./);
-  });
-});
-
 describe('accessibility and responsive behaviour survive the recomposition', () => {
   test('the narrow-viewport notice still fails closed below the minimum', () => {
     assert.match(layout(), /shouldShowNarrowViewportNotice/);
     assert.match(layout(), /This workspace needs at least/);
   });
 
-  test('collapsing the work panel never strips the only route to other work', () => {
-    // RED: the panel was hidden outright below 1024px, so between 640 and
-    // 1023 the operator could see the selected work but could not reach any
-    // other item — the list was the sole navigation into it.
-    const source = workCanvas();
-    assert.doesNotMatch(source, /className="hidden [^"]*lg:block"/,
-      'the work list must not simply vanish at compact widths');
-    // Adaptation is now decided once, in the contract, and applied to the same
-    // column rather than re-decided per surface: compact resolves to the
-    // mockup's rail. Asserted on the contract, since that is where the rule
-    // moved when the column became shell chrome.
-    const compact = describeShellPanels({
-      compact: true, focusMode: false, workCollapsed: false,
-      inspectorCollapsed: false, inspectorAvailable: false,
-    });
-    assert.equal(compact.work.visible, true, 'the compact viewport still reaches other work');
-    assert.equal(compact.work.width, SHELL_SESSIONS_COLLAPSED_WIDTH,
-      'it narrows to the rail rather than being dropped');
+  test('removed shell side columns and dead TaskEvidence remain deleted', () => {
+    for (const path of [
+      ['components', 'layout', 'ShellWorkColumn.tsx'],
+      ['components', 'layout', 'ShellStageHeader.tsx'],
+      ['components', 'workspace', 'InspectorPanel.tsx'],
+      ['components', 'workspace', 'SessionPanel.tsx'],
+      ['components', 'workspace', 'TaskEvidence.tsx'],
+    ]) {
+      assert.equal(existsSync(join(root, 'src', ...path)), false, `${path.join('/')} must remain removed`);
+    }
   });
 
   test('the shell paints from semantic tokens, not raw palette colours', () => {

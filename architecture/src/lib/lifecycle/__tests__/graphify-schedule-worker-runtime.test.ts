@@ -78,9 +78,8 @@ test('prepare timeout actually terminates a synthetic hanging worker', async () 
   assert.ok(elapsed < 5000, `timeout should not hang parent (elapsed=${elapsed})`);
 });
 
-test('Graphify ESM/WASM tiny fixture executes inside worker via public API only', async () => {
+test('prepare fails closed with graphify_package_missing when @sentropic/engram is absent', async () => {
   const staging = mkdtempSync(join(tmpdir(), 'g2-fix-'));
-  // Outside any VCS ancestry: OS temp is fine.
   writeFileSync(join(staging, 'hello.ts'), 'export function hello() { return 1; }\n');
   const outPath = join(staging, 'graph.json');
   const { runPrepareInWorker } = await import('../graphify-schedule-worker.js');
@@ -91,27 +90,12 @@ test('Graphify ESM/WASM tiny fixture executes inside worker via public API only'
     outPath,
     timeoutMs: 60_000,
   });
-  assert.equal(r.ok, true, `prepare failed: ${JSON.stringify(r)}`);
-  assert.ok(existsSync(outPath));
-  const raw = readFileSync(outPath);
-  assert.ok(raw.byteLength > 2);
-  const parsed = JSON.parse(raw.toString('utf8'));
-  assert.ok(Array.isArray(parsed.nodes) || Array.isArray(parsed.graph?.nodes) || typeof parsed === 'object');
-  // Non-vacuous: the ESM/WASM tree-sitter path must actually extract the
-  // fixture's declaration, not merely emit a well-formed empty envelope.
-  const nodes: Array<{ source_file?: string }> = Array.isArray(parsed.nodes)
-    ? parsed.nodes
-    : (parsed.graph?.nodes ?? []);
-  assert.ok(
-    nodes.some((n) => n?.source_file === 'hello.ts'),
-    `WASM extraction produced no node for the fixture: ${JSON.stringify(parsed).slice(0, 400)}`,
-  );
+  assert.deepEqual(r, { ok: false, error: 'graphify_package_missing' });
+  assert.equal(existsSync(outPath), false);
   rmSync(staging, { recursive: true, force: true });
 });
 
-test('prepare resolves Graphify for a nested project root with no node_modules of its own', async () => {
-  // AGENTS.md forbids per-worktree installs: a nested/worktree root legitimately
-  // has no node_modules of its own and must reuse the trusted checkout's tree.
+test('prepare fails closed for a nested project root when @sentropic/engram is absent', async () => {
   const staging = mkdtempSync(join(tmpdir(), 'g2-anc-'));
   writeFileSync(join(staging, 'hello.ts'), 'export function hello() { return 1; }\n');
   const outPath = join(staging, 'graph.json');
@@ -129,8 +113,8 @@ test('prepare resolves Graphify for a nested project root with no node_modules o
     outPath,
     timeoutMs: 60_000,
   });
-  assert.equal(r.ok, true, `trusted resolution failed: ${JSON.stringify(r)}`);
-  assert.ok(existsSync(outPath));
+  assert.deepEqual(r, { ok: false, error: 'graphify_package_missing' });
+  assert.equal(existsSync(outPath), false);
   rmSync(staging, { recursive: true, force: true });
 });
 

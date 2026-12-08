@@ -35,7 +35,7 @@ const THEMES = ['dark', 'light'] as const;
 function currentSourceHash(): string {
   const inputs = [
     ...collectBuildInputs(root, join(root, 'src')),
-    ...['index.html', 'vite.config.ts', 'tailwind.config.js', 'postcss.config.js']
+    ...['index.html', 'vite.config.ts', 'postcss.config.js']
       .filter((file) => existsSync(join(root, file))),
   ];
   return hashSources(inputs.map((path) => ({
@@ -203,6 +203,7 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
   let activeHarness = cfg.initialHarness || 'cursor-agent';
   let hideThirdPartyAgyModels = false;
   let autoFallbackEnabled = true;
+  let cursorConfigured = false;
   let jevConfigured = false;
   let jevAdapter = 'jev';
   let jevEndpoint = 'https://jev.local/v1';
@@ -346,7 +347,7 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
         binaryPath: '',
         launchArgs: [],
         authMode: 'cli_login',
-        apiKey: { kind: 'keychain', configured: false },
+        apiKey: { kind: 'keychain', configured: cursorConfigured },
       },
       agy: {
         enabled: true,
@@ -431,8 +432,8 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
         signedIn: true,
         authMode: 'cli_login',
         authModeDecisionStatus: 'default, owner skipped',
-        apiKey: { kind: 'keychain', configured: false },
-        activeSource: 'cli_login',
+        apiKey: { kind: 'keychain', configured: cursorConfigured },
+        activeSource: cursorConfigured ? 'keychain' : 'cli_login',
         envShadowingKeychain: false,
         keyringAvailable: true,
         fallbackEligible: true,
@@ -612,9 +613,6 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
         }
         return { status: 200, body: '{}' };
       }
-      if (command === 'host_epoch') {
-        return '11111111-1111-4111-8111-111111111111';
-      }
       if (command === 'acp_status') {
         return { ok: true, reason: null, executionId: null, harness: activeHarness, status: 'ready' };
       }
@@ -713,12 +711,14 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
         return buildDiagnostics();
       }
       if (command === 'acp_secret_set') {
+        if (args && args.provider === 'cursor-agent') cursorConfigured = true;
         if (args && args.provider === 'jev') jevConfigured = true;
-        return buildProviderStatuses().find((p) => args && p.provider === args.provider) || buildProviderStatuses()[3];
+        return buildProviderStatuses().find((p) => args && p.provider === args.provider) || buildProviderStatuses()[0];
       }
       if (command === 'acp_secret_delete') {
+        if (args && args.provider === 'cursor-agent') cursorConfigured = false;
         if (args && args.provider === 'jev') jevConfigured = false;
-        return buildProviderStatuses().find((p) => args && p.provider === args.provider) || buildProviderStatuses()[3];
+        return buildProviderStatuses().find((p) => args && p.provider === args.provider) || buildProviderStatuses()[0];
       }
       if (command === 'acp_respond_permission') {
         const reqId = args && typeof args.requestId === 'string' ? args.requestId : '';
@@ -1005,8 +1005,8 @@ describe('ACP desk US-08 dark & light browser matrix', () => {
         assert.equal((await contextChip.innerText()).trim(), 'Task context attached');
         assert.equal(await contextChip.getAttribute('title'), 'Task context capsule: cap-us08-abcdef1234');
         await recordedPanel.getByText('source: cli_login').waitFor({ state: 'visible' });
-        assert.equal(await recordedPanel.locator('a[href="/evidence"]').count(), 1);
-        assert.equal(await recordedPanel.locator('a[href="/checks"]').count(), 1);
+        assert.equal(await recordedPanel.locator('a[href="/evidence"]').count(), 0);
+        assert.equal(await recordedPanel.locator('a[href="/checks"]').count(), 0);
 
         // Diff drawer opens and closes cleanly.
         await page.getByRole('button', { name: /Changes \(1\)/ }).click();
@@ -1052,29 +1052,26 @@ describe('ACP desk US-08 dark & light browser matrix', () => {
         assert.match(drawerText, /Overridden by env var \(GEMINI_API_KEY\)/);
         assert.match(drawerText, /activeSource: cli_login/);
 
+        // Post-v0.1 provider cards (Claude, Grok Build, K2 Jev) stay hidden in SettingsDrawer.
+        assert.equal(await drawer.locator('article[data-provider-card="claude-code"]').count(), 0);
+        assert.equal(await drawer.locator('article[data-provider-card="grok-build"]').count(), 0);
+        assert.equal(await drawer.locator('article[data-provider-card="jev"]').count(), 0);
+
         // Keychain secret save clears input immediately and never echoes back.
         const secretSentinel = ['sk', 'browser-test-secret-77665544'].join('-');
-        const jevCard = drawer.locator('article[data-provider-card="jev"]');
-        assert.equal(await jevCard.locator('[data-secret-status]').getAttribute('data-secret-status'), 'not set');
-        const secretInput = jevCard.locator('input[data-redacted-secret="true"]');
+        const cursorCard = drawer.locator('article[data-provider-card="cursor-agent"]');
+        assert.equal(await cursorCard.locator('[data-secret-status]').getAttribute('data-secret-status'), 'not set');
+        const secretInput = cursorCard.locator('input[data-redacted-secret="true"]');
         await secretInput.fill(secretSentinel);
-        await jevCard.getByRole('button', { name: 'Save key' }).click();
-        await jevCard.getByText('Saved to OS keychain (redacted).').waitFor({ state: 'visible' });
+        await cursorCard.getByRole('button', { name: 'Save key' }).click();
+        await cursorCard.getByText('Saved to OS keychain (redacted).').waitFor({ state: 'visible' });
         assert.equal(await secretInput.inputValue(), '', 'secret input must clear immediately after save');
-        assert.equal(await jevCard.locator('[data-secret-status]').getAttribute('data-secret-status'), 'set');
+        assert.equal(await cursorCard.locator('[data-secret-status]').getAttribute('data-secret-status'), 'set');
 
         const bodyAfterSave = await page.locator('body').innerText();
         assert.equal(bodyAfterSave.includes(secretSentinel), false, 'literal secret must never appear in DOM');
         const storageText = await page.evaluate(() => JSON.stringify(localStorage));
         assert.equal(storageText.includes(secretSentinel), false, 'literal secret must never enter localStorage');
-
-        // Jev K2 adapter/endpoint/model save (never includes agy).
-        const jevAdapterOptions = await jevCard.locator('select[aria-label="Jev K2 adapter"] option').allTextContents();
-        assert.deepEqual(jevAdapterOptions, ['jev', 'grok-build', 'cursor-agent']);
-        await jevCard.locator('select[aria-label="Jev K2 adapter"]').selectOption('cursor-agent');
-        await jevCard.locator('input[aria-label="Jev K2 endpoint"]').fill('https://k2.example.org/v1');
-        await jevCard.locator('input[aria-label="Jev K2 selected model"]').fill('grok-3-mini');
-        await jevCard.getByRole('button', { name: 'Save K2 config' }).click();
 
         await drawer.getByRole('button', { name: 'Close settings' }).click();
         await drawer.waitFor({ state: 'hidden' });
@@ -1206,7 +1203,7 @@ describe('ACP desk US-08 dark & light browser matrix', () => {
         assert.equal(xssCount, 0, 'XSS payload must never execute');
 
         const secretSetCall = tauriCalls.find((c) => c.command === 'acp_secret_set');
-        assert.deepEqual(secretSetCall?.args, { provider: 'jev', secret: secretSentinel });
+        assert.deepEqual(secretSetCall?.args, { provider: 'cursor-agent', secret: secretSentinel });
         const replayCalls = tauriCalls.filter((c) => c.command === 'acp_respond_fallback_replay');
         assert.deepEqual(
           replayCalls.map((c) => c.args),

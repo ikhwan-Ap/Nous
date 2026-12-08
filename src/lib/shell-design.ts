@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
-import { Activity, Bell, FolderKanban, ListChecks, Network, Package } from 'lucide-react';
+import { FolderKanban } from 'lucide-react';
 import type { Theme } from '@/config';
 
 /** Icon strip for sections. Holds icons only, so it stays narrow. */
@@ -166,22 +166,11 @@ export interface RailSection {
 }
 
 /**
- * Sections behind the icon rail, in the approved order. Work is the
- * canvas; the rest are the retained secondary surfaces.
- *
- * The rail is the shell's only navigation — there is no header and no grouped
- * nav — so a rendered route missing from this list is reachable by deep link
- * alone. Health, alerts and checks were exactly that, which is why they are
- * here rather than left as orphans. Every path is route-backed: the rail
- * invents no destination.
+ * Sections behind the icon rail. Work is the sole v0.1 workspace route;
+ * every path is route-backed and the rail invents no destination.
  */
 export const RAIL_SECTIONS: readonly RailSection[] = [
   { id: 'work', label: 'Work', icon: FolderKanban, path: '/' },
-  { id: 'evidence', label: 'Evidence', icon: Package, path: '/evidence' },
-  { id: 'structure', label: 'Structure', icon: Network, path: '/structure' },
-  { id: 'health', label: 'Health', icon: Activity, path: '/health' },
-  { id: 'alerts', label: 'Alerts', icon: Bell, path: '/alerts' },
-  { id: 'checks', label: 'Checks', icon: ListChecks, path: '/checks' },
 ];
 
 export interface ThemeToggleDescription {
@@ -312,38 +301,9 @@ const CANVAS_DETAIL: Record<string, { title: string; projects: string }> = {
     title: 'Work',
     projects: 'Queued work with its status and recorded activity.',
   },
-  '/structure': {
-    title: 'Structure',
-    projects: 'Code-structure hints bound to the last published index. Never proof.',
-  },
-  '/evidence': {
-    title: 'Evidence',
-    projects: 'Stored evidence with content digests and lineage.',
-  },
 };
 
-/**
- * What the stage header names on each section.
- *
- * The approved mockup carries ONE `.stage-head` above every surface and names
- * each section in it:
- *
- *   {evidence:'Evidence ledger', graphify:'Project structure',
- *    health:'Runtime health', alerts:'Attention queue',
- *    checks:'Acceptance checks'}
- *
- * Those are the design's own words, kept verbatim. Work is absent on purpose:
- * there the header names the WORK that is open, which the canvas supplies,
- * because "Work" alone left the operator unable to tell which piece of work
- * was on screen.
- */
-const STAGE_SECTION_TITLE: Record<string, string> = {
-  '/evidence': 'Evidence ledger',
-  '/structure': 'Project structure',
-  '/health': 'Runtime health',
-  '/alerts': 'Attention queue',
-  '/checks': 'Acceptance checks',
-};
+const STAGE_SECTION_TITLE: Record<string, string> = {};
 
 export interface StageIdentity {
   /** The project the section belongs to, or null when identity is unresolved. */

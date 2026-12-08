@@ -11,25 +11,35 @@ import { runGraphifyBuild } from '../graphify.js';
 // staged by the Graphify schedule worker and read later by the publication worker.
 // This test pins the isolation invariant: an ad-hoc build must never clean content it does not own.
 
-// Locate the pinned @sentropic/engram (Graphify successor) CLI in an ancestor node_modules
-// (worktrees reuse the primary checkout's tree, so cwd is not a reliable root).
-function resolveNousRootWithCli(): string {
-  let dir = dirname(fileURLToPath(import.meta.url));
-  for (let i = 0; i < 10; i += 1) {
-    if (existsSync(join(dir, 'node_modules', '@sentropic', 'engram', 'dist', 'cli.js'))) return dir;
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  throw new Error('@sentropic/engram CLI not found in any ancestor node_modules');
+// Stub a minimal CLI inside a temp root so isolation behavior is proven without
+// requiring @sentropic/engram in devDependencies (removed in CUT-4).
+function createStubCliRoot(workspace: string): string {
+  const cliRoot = join(workspace, 'stub-cli-root');
+  const pkgDir = join(cliRoot, 'node_modules', '@sentropic', 'engram');
+  const cliPath = join(pkgDir, 'dist', 'cli.js');
+  mkdirSync(dirname(cliPath), { recursive: true });
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: '@sentropic/engram', type: 'commonjs' }));
+  writeFileSync(
+    cliPath,
+    [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "const staging = process.argv[3] || process.cwd();",
+      "const outDir = path.join(staging, '.engram');",
+      "fs.mkdirSync(outDir, { recursive: true });",
+      "fs.writeFileSync(path.join(outDir, 'graph.json'), JSON.stringify({ nodes: [{ id: 'a.ts' }, { id: 'b.ts' }], links: [{ source: 'a.ts', target: 'b.ts' }] }));",
+      "process.stdout.write('2 nodes, 1 edges\\n');",
+    ].join('\n'),
+  );
+  return cliRoot;
 }
 
 const PREPARED_FINGERPRINT = 'a'.repeat(64);
 const BUNDLE_GRAPH = JSON.stringify({ nodes: [{ id: 'lifecycle-prepared' }], links: [] });
 
 test('ad-hoc graphify build preserves lifecycle-owned bundles under runtime/graphify', async () => {
-  const cliRoot = resolveNousRootWithCli();
   const workspace = mkdtempSync(join(tmpdir(), 'graphify-isolation-'));
+  const cliRoot = createStubCliRoot(workspace);
   const nousRoot = join(workspace, 'nous');
   const app = join(workspace, 'app');
 
@@ -104,8 +114,8 @@ test('ad-hoc build refuses invalid project identity before any runtime or stagin
 });
 
 test('ad-hoc build normalizes a valid slug once and returns the validated identity', async () => {
-  const cliRoot = resolveNousRootWithCli();
   const workspace = mkdtempSync(join(tmpdir(), 'graphify-build-trimmed-slug-'));
+  const cliRoot = createStubCliRoot(workspace);
   const nousRoot = join(workspace, 'nous');
   const app = join(workspace, 'app');
   mkdirSync(app, { recursive: true });
