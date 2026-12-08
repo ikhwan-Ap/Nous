@@ -33,7 +33,7 @@ import { createHostControlService } from '../../integrations/host-control-adapte
 import {
   createClaudeHostControlAdapter,
   type ClaudeStartIntent,
-} from '../../integrations/claude-host-control-adapter.js';
+} from '../../integrations/claude/host-control-adapter.js';
 import { composeMandatoryTaskProjection } from '../../context/mandatory-task-projection.js';
 import { validateAcceptanceDatabaseUrl } from '../../../../../scripts/acceptance/guard.js';
 import * as contextCache from '../../context/compiled-context-cache.js';

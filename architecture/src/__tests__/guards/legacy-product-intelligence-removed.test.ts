@@ -86,7 +86,9 @@ test('package does not expose removed product-intelligence commands', () => {
 });
 
 test('Nous runtime does not own a model or conversational agent loop', () => {
-  const server = readFileSync(join(ROOT, 'architecture/src/server.ts'), 'utf8');
+  const server = ['architecture/src/server.ts', 'architecture/src/lib/server/http-app.ts', 'architecture/src/lib/server/route-handlers.ts']
+    .map((rel) => readFileSync(join(ROOT, rel), 'utf8'))
+    .join('\n');
   const mcpServer = readFileSync(join(ROOT, 'architecture/src/mcp-server.ts'), 'utf8');
   const routeRequest = readFileSync(join(ROOT, 'architecture/src/mcp/facades/route-request.ts'), 'utf8');
   const answerGuard = readFileSync(join(ROOT, 'architecture/src/mcp/facades/answer-guard.ts'), 'utf8');
@@ -181,7 +183,9 @@ test('frontend does not expose the removed advisor runtime', () => {
 });
 
 test('9Router runtime, routes, and UI are completely removed', () => {
-  const server = readFileSync(join(ROOT, 'architecture/src/server.ts'), 'utf8');
+  const server = ['architecture/src/server.ts', 'architecture/src/lib/server/http-app.ts', 'architecture/src/lib/server/route-handlers.ts']
+    .map((rel) => readFileSync(join(ROOT, rel), 'utf8'))
+    .join('\n');
   const types = readFileSync(join(ROOT, 'src/types.ts'), 'utf8');
 
   assert.doesNotMatch(server, /nine-router|nineRouter|9router|9Router|local9RouterAutoLimitPayload/i);
@@ -196,7 +200,9 @@ test('frontend does not expose external-worker configuration', () => {
 });
 
 test('Mysterium runtime identity is gone', () => {
-  const server = readFileSync(join(ROOT, 'architecture/src/server.ts'), 'utf8');
+  const server = ['architecture/src/server.ts', 'architecture/src/lib/server/http-app.ts', 'architecture/src/lib/server/route-handlers.ts']
+    .map((rel) => readFileSync(join(ROOT, rel), 'utf8'))
+    .join('\n');
   assert.doesNotMatch(server, /mysterium/i);
 });
 

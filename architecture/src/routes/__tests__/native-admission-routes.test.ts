@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Readable } from 'node:stream';
 import { routeNativeAdmission, routeNativeStartContext, type NativeAdmissionContext } from '../native-admission-routes.js';
-import { buildClaudeStartIntent } from '../../lib/integrations/claude-host-control-adapter.js';
+import { buildClaudeStartIntent } from '../../lib/integrations/claude/host-control-adapter.js';
 import { compileTaskContext } from '../../lib/context/task-context-compiler.js';
 
 const identity = { projectId: 'p1', sessionId: 's1', executionId: 'e1' };

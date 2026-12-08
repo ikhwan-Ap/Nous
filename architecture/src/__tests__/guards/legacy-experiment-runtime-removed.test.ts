@@ -235,6 +235,8 @@ test('package scripts, executable config, and host hooks invoke no Omni entrypoi
 test('server and routes expose no Omni surface', () => {
   const routed = [
     'architecture/src/server.ts',
+    'architecture/src/lib/server/http-app.ts',
+    'architecture/src/lib/server/route-handlers.ts',
     'architecture/src/mcp-server.ts',
     ...listSourceFiles('architecture/src/routes').map(relPath),
     ...listSourceFiles('architecture/src/mcp').map(relPath),

@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-const server = readFileSync(new URL('../../server.ts', import.meta.url), 'utf8');
+const server = [
+  readFileSync(new URL('../../server.ts', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../lib/server/http-app.ts', import.meta.url), 'utf8'),
+  readFileSync(new URL('../../lib/server/route-handlers.ts', import.meta.url), 'utf8'),
+].join('\n');
 const hostDispatch = readFileSync(new URL('../../routes/host-control-dispatch.ts', import.meta.url), 'utf8');
 
 test('server owns native endpoint publication and installs a separate restricted auth branch', () => {

@@ -4,12 +4,22 @@
  * Extracted from architecture/src/server.ts (US-12a).
  */
 import type { IncomingMessage, ServerResponse } from 'http';
+import type { CompiledContextCache } from '../context/compiled-context-cache.js';
 import { getWorkspaceSession, initWorkspaceSession, switchProject as switchWorkspaceProject } from '../conversation/workspace-state.js';
 import { isKnownProject, listKnownProjects, projectLabel, projectProfile } from '../core/domain.js';
 import type { ServerEnv } from '../core/runtime-config.js';
 import { runtimeLabel, runtimeMode, runtimeStateSummary } from '../core/runtime-state.js';
 import { withNousEventClient } from '../events/index.js';
+import type { StartReadiness } from '../integrations/native-start-readiness.js';
+import { readLifecycleDecisions } from '../lifecycle/decision-ledger-read.js';
+import { readLifecycleOverview } from '../lifecycle/overview.js';
+import { readRecentWork } from '../lifecycle/recent-work.js';
+import type { PostTurnTrigger } from '../../routes/acp-activity-routes.js';
+import { routeBrowseDirs } from '../../routes/browse-dirs-routes.js';
+import { routeEvents } from '../../routes/events-routes.js';
 import { routeGovernance } from '../../routes/governance-routes.js';
+import { routeHostControlDispatch } from '../../routes/host-control-dispatch.js';
+import { routeLifecycle } from '../../routes/lifecycle-routes.js';
 import { routeNativeSession } from '../../routes/native-session-routes.js';
 import type { ResolvedSessionProject, SessionProjectBindingStore } from './session-project-binding.js';
 import { extractSessionToken, inferEventSource, type ResolvedSession } from './session-resolution.js';
@@ -99,4 +109,53 @@ export function createGovernanceHandler(deps: ServerRouteFactoryDeps): RouteHand
     switchWorkspaceProject,
     extractSessionToken,
   });
+}
+
+export interface BuildServerRouteHandlersDeps extends ServerRouteFactoryDeps {
+  taskContextCache: CompiledContextCache;
+  startReadiness: StartReadiness;
+  postTurnProjection: PostTurnTrigger;
+}
+
+export function buildServerRouteHandlers(deps: BuildServerRouteHandlersDeps): readonly RouteHandler[] {
+  const {
+    env,
+    allowedOrigins: ALLOWED_ORIGINS,
+    maxBodyBytes: MAX_BODY_BYTES,
+    taskContextCache,
+    startReadiness,
+    postTurnProjection,
+  } = deps;
+  return [
+    createNativeSessionHandler(deps),
+    createGovernanceHandler(deps),
+    (req, res, { requestProject }) => routeEvents(req, res, {
+      allowedOrigins: ALLOWED_ORIGINS,
+      activeProjectSlug: requestProject,
+    }),
+    (req, res, { requestSession, requestProject, nativeAuthorized }) => routeLifecycle(req, res, {
+      allowedOrigins: ALLOWED_ORIGINS,
+      activeProjectSlug: requestProject,
+      requestSession,
+      nativeAuthorized,
+      isKnownProject,
+      readOverview: (input) => readLifecycleOverview(input, { databaseUrl: env.NOUS_DATABASE_URL }),
+      readRecentWork: (input) => readRecentWork(input, { databaseUrl: env.NOUS_DATABASE_URL }),
+      readDecisions: (input) => readLifecycleDecisions(input, { databaseUrl: env.NOUS_DATABASE_URL }),
+    }),
+    (req, res, { requestSession, requestProject }) => routeHostControlDispatch(req, res, {
+      env,
+      allowedOrigins: ALLOWED_ORIGINS,
+      maxBodyBytes: MAX_BODY_BYTES,
+      requestSession,
+      requestProject,
+      taskContextCache,
+      startReadiness,
+      postTurnProjection,
+    }),
+    (req, res) => routeBrowseDirs(req, res, {
+      allowedOrigins: ALLOWED_ORIGINS,
+      nousRoot: env.NOUS_ROOT,
+    }),
+  ];
 }

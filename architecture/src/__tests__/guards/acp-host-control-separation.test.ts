@@ -7,7 +7,7 @@ import {
   createHostControlService,
   UNAVAILABLE_HOST_CONTROL_CAPABILITIES,
 } from '../../lib/integrations/host-control-adapter.js';
-import { CLAUDE_HOST_CONTROL_CONTROLS } from '../../lib/integrations/claude-host-control-adapter.js';
+import { CLAUDE_HOST_CONTROL_CONTROLS } from '../../lib/integrations/claude/host-control-adapter.js';
 
 /**
  * WP-03 separation guard:
@@ -46,15 +46,19 @@ test('ADR NOUS_ACP_DESK_VS_HOST_CONTROL.md exists and codifies explicit separati
 });
 
 test('server.ts keeps createHostControlService unbound (connected: false) while sharing canonical execution and K5 task composer', () => {
-  const server = readFileSync(join(REPO_ROOT, 'architecture', 'src', 'server.ts'), 'utf8');
+  const server = [
+    readFileSync(join(REPO_ROOT, 'architecture', 'src', 'server.ts'), 'utf8'),
+    readFileSync(join(REPO_ROOT, 'architecture', 'src', 'lib', 'server', 'http-app.ts'), 'utf8'),
+    readFileSync(join(REPO_ROOT, 'architecture', 'src', 'lib', 'server', 'route-handlers.ts'), 'utf8'),
+  ].join('\n');
   const hostDispatch = readFileSync(
     join(REPO_ROOT, 'architecture', 'src', 'routes', 'host-control-dispatch.ts'),
     'utf8',
   );
   assert.match(
     server,
-    /import \{ routeHostControlDispatch \} from '\.\/routes\/host-control-dispatch\.js';/,
-    'server.ts must import routeHostControlDispatch',
+    /import \{ routeHostControlDispatch \} from '\.\.\/\.\.\/routes\/host-control-dispatch\.js';/,
+    'server.ts wiring must import routeHostControlDispatch',
   );
   const dispatchIdx = server.indexOf('routeHostControlDispatch(req, res, {');
   assert.ok(dispatchIdx >= 0, 'server.ts must register routeHostControlDispatch');
@@ -110,7 +114,7 @@ test('server.ts keeps createHostControlService unbound (connected: false) while 
     'utf8',
   );
   const claudeAdapter = readFileSync(
-    join(REPO_ROOT, 'architecture', 'src', 'lib', 'integrations', 'claude-host-control-adapter.ts'),
+    join(REPO_ROOT, 'architecture', 'src', 'lib', 'integrations', 'claude', 'host-control-adapter.ts'),
     'utf8',
   );
   for (const src of [hostAdapter, claudeAdapter]) {

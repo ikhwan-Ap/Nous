@@ -5,18 +5,18 @@
  * a fake start delivery, a fake canonical resolver, a fake append. That proves
  * the binding's decisions and bounds, and nothing at all about a real Claude
  * Code process. The opt-in genuine-host gate lives in
- * `claude-host-control-native.acceptance.test.ts`, and only that file may be
+ * `claude/__tests__/host-control-native.acceptance.test.ts`, and only that file may be
  * cited as host evidence.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { EventPersistResult } from '../../events/types.js';
-import type { LifecycleEventEnvelope } from '../../lifecycle/contracts.js';
-import { compileTaskContext } from '../../context/task-context-compiler.js';
+import type { EventPersistResult } from '../../../events/types.js';
+import type { LifecycleEventEnvelope } from '../../../lifecycle/contracts.js';
+import { compileTaskContext } from '../../../context/task-context-compiler.js';
 import {
   createHostControlService,
   type CanonicalExecutionResolution,
-} from '../host-control-adapter.js';
+} from '../../host-control-adapter.js';
 import {
   CLAUDE_HOST_CONTROL_CONTROLS,
   buildClaudeStartIntent,
@@ -24,7 +24,7 @@ import {
   createClaudeHostControlEventIngest,
   mapHostControlEventToLifecycle,
   type ClaudeStartIntent,
-} from '../claude-host-control-adapter.js';
+} from '../host-control-adapter.js';
 
 const canonical = {
   projectId: 'nous',
