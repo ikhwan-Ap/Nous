@@ -321,6 +321,13 @@ describe('scripts/affected-gate.mjs (--dry-run)', () => {
       claudeRes.lines.includes('cargo test --manifest-path src-tauri/Cargo.toml --test acp_claude_us25'),
     );
 
+    const grokXaiRes = runDry(['--files', 'src-tauri/src/acp/integrations/grok/xai_ext.rs', '--dry-run']);
+    assert.equal(grokXaiRes.status, 0);
+    assert.equal(grokXaiRes.lines[0], '[gate] mode=FK files=1');
+    const grokLibLine = grokXaiRes.lines.find((l) => l.includes('cargo test') && l.includes('--lib'));
+    assert.ok(grokLibLine, 'editing xai_ext.rs must run targeted Rust lib tests');
+    assert.match(grokLibLine, /acp::integrations::grok::tests/);
+
     const removedDiscoveryRes = runDry(['--files', 'src-tauri/src/discovery.rs', '--dry-run']);
     assert.equal(removedDiscoveryRes.status, 0);
     assert.equal(removedDiscoveryRes.lines[0], '[gate] mode=PK-Rust files=1');

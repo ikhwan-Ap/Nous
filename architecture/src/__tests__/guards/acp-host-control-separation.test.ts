@@ -134,10 +134,188 @@ function walkAcpProdRustFiles(dir: string, out: string[] = []): string[] {
   return out.sort();
 }
 
-function stripRustTestModules(source: string): string {
-  const marker = source.search(/^#\[cfg\(test\)\]\s*\r?\n\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+/m);
-  return marker >= 0 ? source.slice(0, marker) : source;
+function skipRustCommentOrLiteral(source: string, i: number): number {
+  const ch = source[i];
+  const next = source[i + 1];
+  if (ch === '/' && next === '/') {
+    const nl = source.indexOf('\n', i + 2);
+    return nl >= 0 ? nl + 1 : source.length;
+  }
+  if (ch === '/' && next === '*') {
+    let depth = 1;
+    let j = i + 2;
+    while (j < source.length && depth > 0) {
+      if (source[j] === '/' && source[j + 1] === '*') {
+        depth += 1;
+        j += 2;
+      } else if (source[j] === '*' && source[j + 1] === '/') {
+        depth -= 1;
+        j += 2;
+      } else {
+        j += 1;
+      }
+    }
+    return j;
+  }
+  const notAfterIdent = i === 0 || !/[A-Za-z0-9_]/.test(source[i - 1]!);
+  const rawStart =
+    ch === 'r' && notAfterIdent
+      ? i + 1
+      : (ch === 'b' || ch === 'c') && next === 'r' && notAfterIdent
+        ? i + 2
+        : -1;
+  if (rawStart >= 0) {
+    let hashes = 0;
+    let j = rawStart;
+    while (j < source.length && source[j] === '#') {
+      hashes += 1;
+      j += 1;
+    }
+    if (source[j] === '"') {
+      const close = `"${'#'.repeat(hashes)}`;
+      const end = source.indexOf(close, j + 1);
+      return end >= 0 ? end + close.length : source.length;
+    }
+  }
+  if (ch === '"' || ((ch === 'b' || ch === 'c') && next === '"' && notAfterIdent)) {
+    let j = ch === '"' ? i + 1 : i + 2;
+    while (j < source.length) {
+      if (source[j] === '\\') {
+        j += 2;
+        continue;
+      }
+      if (source[j] === '"') return j + 1;
+      j += 1;
+    }
+    return source.length;
+  }
+  if (ch === '\'' || (ch === 'b' && next === '\'' && notAfterIdent)) {
+    const q = ch === 'b' ? i + 1 : i;
+    if (source[q + 1] === '\\') {
+      let j = q + 3;
+      while (j < source.length && source[j] !== '\n' && source[j] !== '\'') {
+        j += 1;
+      }
+      if (source[j] === '\'') return j + 1;
+    } else if (q + 2 < source.length && source[q + 1] !== '\n' && source[q + 2] === '\'') {
+      return q + 3;
+    }
+  }
+  return i;
 }
+
+function skipRustTrivia(source: string, i: number): number {
+  let j = i;
+  while (j < source.length) {
+    if (/\s/.test(source[j]!)) {
+      j += 1;
+      continue;
+    }
+    if (source[j] === '/' && (source[j + 1] === '/' || source[j + 1] === '*')) {
+      j = skipRustCommentOrLiteral(source, j);
+      continue;
+    }
+    break;
+  }
+  return j;
+}
+
+function skipRustBalanced(source: string, i: number, open: string, close: string): number {
+  if (source[i] !== open) return -1;
+  let depth = 1;
+  let j = i + 1;
+  while (j < source.length && depth > 0) {
+    const skipped = skipRustCommentOrLiteral(source, j);
+    if (skipped > j) {
+      j = skipped;
+      continue;
+    }
+    if (source[j] === open) depth += 1;
+    else if (source[j] === close) depth -= 1;
+    j += 1;
+  }
+  return depth === 0 ? j : -1;
+}
+
+function stripRustTestModules(source: string): string {
+  let out = '';
+  let i = 0;
+  while (i < source.length) {
+    const skipped = skipRustCommentOrLiteral(source, i);
+    if (skipped > i) {
+      out += source.slice(i, skipped);
+      i = skipped;
+      continue;
+    }
+    if (source[i] === '#' && source[i + 1] === '[') {
+      const attrEnd = skipRustBalanced(source, i + 1, '[', ']');
+      if (attrEnd > 0) {
+        const attrInner = source.slice(i + 2, attrEnd - 1);
+        if (/^\s*cfg\s*\(\s*test\s*\)\s*$/.test(attrInner)) {
+          let j = skipRustTrivia(source, attrEnd);
+          while (source[j] === '#' && source[j + 1] === '[') {
+            const nextAttrEnd = skipRustBalanced(source, j + 1, '[', ']');
+            if (nextAttrEnd < 0) break;
+            j = skipRustTrivia(source, nextAttrEnd);
+          }
+          const modMatch = /^(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\b/.exec(
+            source.slice(j),
+          );
+          if (modMatch) {
+            const afterName = skipRustTrivia(source, j + modMatch[0].length);
+            if (source[afterName] === ';') {
+              out += '\n';
+              i = afterName + 1;
+              continue;
+            }
+            if (source[afterName] === '{') {
+              const blockEnd = skipRustBalanced(source, afterName, '{', '}');
+              if (blockEnd > 0) {
+                out += '\n';
+                i = blockEnd;
+                continue;
+              }
+            }
+          }
+        }
+      }
+    }
+    out += source[i];
+    i += 1;
+  }
+  return out;
+}
+
+test('stripRustTestModules removes inline and ;-terminated cfg(test) modules while keeping trailing production code', () => {
+  const sample = [
+    'pub fn before() {}',
+    '#[cfg(test)]',
+    '#[allow(dead_code)]',
+    'pub(crate) mod tests_inline {',
+    '    // } unbalanced brace in line comment',
+    '    /* /* } nested block comment */ */',
+    '    const S: &str = "} TcpListener";',
+    '    const R: &str = r#"}"#;',
+    "    const C: char = '}';",
+    "    const ESC: char = '\\'';",
+    '    fn helper() { let _ = TcpListener::bind("127.0.0.1:0"); }',
+    '}',
+    'pub fn prod_after_inline() { use axum::Router; }',
+    '#[cfg(test)]',
+    'mod tests_external;',
+    'pub fn prod_after_external() { use hyper::Server; }',
+  ].join('\n');
+
+  const stripped = stripRustTestModules(sample);
+  assert.match(stripped, /\bpub fn before\b/);
+  assert.doesNotMatch(stripped, /\bTcpListener\b/);
+  assert.doesNotMatch(stripped, /\btests_inline\b/);
+  assert.doesNotMatch(stripped, /\btests_external\b/);
+  assert.match(stripped, /\bpub fn prod_after_inline\b/);
+  assert.match(stripped, /\baxum\b/);
+  assert.match(stripped, /\bpub fn prod_after_external\b/);
+  assert.match(stripped, /\bhyper\b/);
+});
 
 test('AcpRuntime::open delegates session admission exclusively to LocalAdmissionAuthority::start_session without an inbound HTTP server', () => {
   const acpDir = join(REPO_ROOT, 'src-tauri', 'src', 'acp');
