@@ -204,8 +204,8 @@ describe('US-02 default-deny /api auth and single CORS source (live HTTP)', () =
       ['GET', '/api/health/extra'],
       ['GET', '/api/healthz'],
       ['GET', '/api/dashboard/settings'],
-      // C-1 / I-1: leading multi-slash bypasses must never reach routeBrowserTasks
-      // or exempt /api/health.
+      // C-1 / I-1: leading multi-slash bypasses must never evade /api default-deny
+      // auth (even for removed /api/browser-tasks paths) or exempt /api/health.
       ['GET', '//api/browser-tasks/123'],
       ['GET', '///api/browser-tasks/123'],
       ['GET', '//api/browser-tasks/123/evidence'],

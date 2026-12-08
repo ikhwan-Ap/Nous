@@ -68,17 +68,8 @@ const DESKTOP_READ_PATHS = new Set([
   // project, and a 403 unless it matches the active project.
   '/api/lifecycle/workspace-projection',
   '/api/host-control/admission-status',
-  // The other rail pages. Exact GETs only. A prefix would also admit a write
-  // that happens to share the first segment.
-  '/api/artifacts',
-  '/api/projects',
-  '/api/graphify/status',
-  '/api/graphify/view',
   '/api/health',
   '/api/governance/gates',
-  '/api/alerts',
-  '/api/smoke/summary',
-  '/api/smoke/checklist/v2',
   // Start-context pickup. The reader is the SessionStart hook of a CLI this
   // host spawned — a same-user child that finds the credential in the handoff
   // file rather than receiving it through argv or the environment. It is a GET

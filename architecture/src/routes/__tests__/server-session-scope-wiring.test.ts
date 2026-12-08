@@ -70,18 +70,6 @@ test('wiring: route contexts receive a per-request scope, not a captured global'
   }
 });
 
-test('wiring: the browser route scope is per-request too', () => {
-  for (const [label, source] of [
-    ['server.ts', serverSource],
-    ['lib/server/route-handlers.ts', routeHandlersSource],
-  ] as const) {
-    const projectSlugFields = [...source.matchAll(/projectSlug:\s*([^,\n}]+)/g)].map((m) => m[1].trim());
-    for (const field of projectSlugFields) {
-      assert.notEqual(field, 'activeProjectSlug', `route contexts must not be scoped by a shared mutable slug (${label})`);
-    }
-  }
-});
-
 test('wiring: the server resolves a session scope before dispatching routes', () => {
   assert.match(
     serverSource,

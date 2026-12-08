@@ -459,6 +459,7 @@ pub fn secret_set_impl(
         .set_keychain_configured(trimmed_provider, true)
         .map_err(map_settings_error)?;
     runtime.invalidate_stale_child_if_idle();
+    runtime.clear_observed_auth(trimmed_provider);
     let bound_project = runtime.bound_project_id();
     let all = provider_status_impl(runtime, bound_project.as_deref())?;
     all.into_iter()
@@ -486,6 +487,7 @@ pub fn secret_delete_impl(
         .set_keychain_configured(trimmed_provider, false)
         .map_err(map_settings_error)?;
     runtime.invalidate_stale_child_if_idle();
+    runtime.clear_observed_auth(trimmed_provider);
     let bound_project = runtime.bound_project_id();
     let all = provider_status_impl(runtime, bound_project.as_deref())?;
     all.into_iter()

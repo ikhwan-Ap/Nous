@@ -628,4 +628,14 @@ test('no Tauri invoke arguments contain login', () => {
   assert.match(page, /flex min-h-0 flex-1 flex-col/);
   assert.doesNotMatch(page, /Host PTY Diagnostics|HostSessionPane|DesktopHostStatus|BrowserSurface/);
   assert.match(page, /surface\.hideLegacyComposer \? null/);
+
+  // US-23 M-1: initial acp_status refusal in refresh() forwards full refusal detail context.
+  const refreshStart = desk.indexOf("const status = replyOf(await invoke('acp_status'));");
+  const refreshEnd = desk.indexOf("const cards = await invoke('acp_catalog');", refreshStart);
+  assert.ok(refreshStart > 0 && refreshEnd > refreshStart, 'refresh() acp_status block must exist');
+  const refreshStatusBlock = desk.slice(refreshStart, refreshEnd);
+  assert.match(refreshStatusBlock, /idleTimeoutSecs:\s*status\.idleTimeoutSecs/);
+  assert.match(refreshStatusBlock, /resetAt:\s*status\.resetAt/);
+  assert.match(refreshStatusBlock, /errorMessage:\s*status\.errorMessage/);
+  assert.match(refreshStatusBlock, /errorCode:\s*status\.errorCode/);
 });

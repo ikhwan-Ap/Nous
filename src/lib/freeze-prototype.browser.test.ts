@@ -108,13 +108,11 @@ function serveDist(): Promise<TestServer> {
 
       const body = path === '/api/project'
         ? { activeProject: 'nous', known: [{ slug: 'nous', label: 'nous' }] }
-        : path === '/api/projects'
-          ? { activeProject: 'nous', projects: [{ slug: 'nous', label: 'nous' }] }
-          : path === '/api/session'
-            ? { projectSlug: 'nous', sessionToken: 'freeze-browser-test' }
-            : path === '/api/lifecycle/recent-work'
-              ? { state: 'ready', projectSlug: 'nous', projectId: 'nous-nous', entries: [], count: 0 }
-              : {};
+        : path === '/api/session'
+          ? { projectSlug: 'nous', sessionToken: 'freeze-browser-test' }
+          : path === '/api/lifecycle/recent-work'
+            ? { state: 'ready', projectSlug: 'nous', projectId: 'nous-nous', entries: [], count: 0 }
+            : {};
 
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
