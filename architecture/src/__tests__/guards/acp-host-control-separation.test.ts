@@ -61,19 +61,31 @@ test('ADR NOUS_ACP_DESK_VS_HOST_CONTROL.md exists and codifies explicit separati
 
 test('server.ts keeps createHostControlService unbound (connected: false) while sharing canonical execution and K5 task composer', () => {
   const server = readFileSync(join(REPO_ROOT, 'architecture', 'src', 'server.ts'), 'utf8');
-  const hostBlock = sliceBetween(
-    server,
-    "if ((req.url || '').startsWith('/api/host-control'))",
-    'if (await routeGovernanceData',
-    'server.ts /api/host-control block',
+  const hostDispatch = readFileSync(
+    join(REPO_ROOT, 'architecture', 'src', 'routes', 'host-control-dispatch.ts'),
+    'utf8',
   );
+  assert.match(
+    server,
+    /import \{ routeHostControlDispatch \} from '\.\/routes\/host-control-dispatch\.js';/,
+    'server.ts must import routeHostControlDispatch',
+  );
+  const dispatchIdx = server.indexOf('routeHostControlDispatch(req, res, {');
+  const governanceDataIdx = server.indexOf('createGovernanceDataHandler(');
+  assert.ok(dispatchIdx >= 0 && governanceDataIdx > dispatchIdx, 'server.ts must register routeHostControlDispatch before governance-data');
+  assert.doesNotMatch(server, /\badapter\s*:/, 'server.ts must not bind an outbound HostControlAdapter');
+
+  const hostStart = hostDispatch.indexOf("if (!(req.url || '').startsWith('/api/host-control'))");
+  const hostEnd = hostDispatch.lastIndexOf('return false;');
+  assert.ok(hostStart >= 0 && hostEnd > hostStart, 'host-control-dispatch.ts /api/host-control block not found');
+  const hostBlock = hostDispatch.slice(hostStart, hostEnd);
 
   assert.match(
     hostBlock,
     /createHostControlService\(\{\s*resolveCanonicalExecution,\s*composeTaskContext\s*\}\)/,
     'web/dev server must keep createHostControlService unbound with no adapter property',
   );
-  assert.doesNotMatch(hostBlock, /\badapter\s*:/, 'server.ts must not bind an outbound HostControlAdapter');
+  assert.doesNotMatch(hostBlock, /\badapter\s*:/, 'host-control-dispatch.ts must not bind an outbound HostControlAdapter');
 
   const orderMarkers = [
     'routeDesktopSessionStart(',
@@ -86,7 +98,7 @@ test('server.ts keeps createHostControlService unbound (connected: false) while 
   let prevIdx = -1;
   for (const marker of orderMarkers) {
     const idx = hostBlock.indexOf(marker);
-    assert.ok(idx > prevIdx, `expected fan-in order before '${marker}' in server.ts`);
+    assert.ok(idx > prevIdx, `expected fan-in order before '${marker}' in host-control-dispatch.ts`);
     prevIdx = idx;
   }
 

@@ -311,13 +311,39 @@ describe('FixedWindowLimiter bounded bucket behavior', () => {
   });
 
   test('server.ts uses bounded FixedWindowLimiter and calls .unref() on the 60s cleanup interval', () => {
-    const source = readFileSync(SERVER_ENTRY, 'utf8');
-    assert.match(source, /import\s*\{[^}]*\bFixedWindowLimiter\b[^}]*\bMAX_BUCKETS\b[^}]*\}\s*from\s*'\.\/lib\/http\/rate-limiter\.js';/);
-    assert.doesNotMatch(source, /\bconst\s+rateBuckets\s*=\s*new\s+Map\b/);
-    assert.doesNotMatch(source, /\bconst\s+mutationBuckets\s*=\s*new\s+Map\b/);
-    assert.match(source, /new\s+FixedWindowLimiter\s*\([\s\S]*?limit:\s*RATE_LIMIT[\s\S]*?maxBuckets:\s*MAX_BUCKETS/);
-    assert.match(source, /new\s+FixedWindowLimiter\s*\([\s\S]*?limit:\s*MUTATION_RATE_LIMIT[\s\S]*?maxBuckets:\s*MAX_BUCKETS/);
-    assert.match(source, /setInterval\s*\([\s\S]*?rateLimiter\.sweep\([\s\S]*?mutationLimiter\.sweep\([\s\S]*?60_000\s*\)\.unref\(\)/);
+    const serverSource = readFileSync(SERVER_ENTRY, 'utf8');
+    const rateLimitSource = readFileSync(
+      join(REPO_ROOT, 'architecture', 'src', 'lib', 'http', 'rate-limit.ts'),
+      'utf8',
+    );
+    assert.match(
+      serverSource,
+      /import\s*\{[^}]*\bcreateServerRateLimiters\b[^}]*\}\s*from\s*'\.\/lib\/http\/rate-limit\.js';/,
+    );
+    const limiterCallMatch = serverSource.match(/createServerRateLimiters\(\{[^}]*\}\)/);
+    assert.ok(limiterCallMatch, 'server.ts must call createServerRateLimiters({...})');
+    const limiterCall = limiterCallMatch[0];
+    assert.match(limiterCall, /rateLimit:\s*RATE_LIMIT[\s\S]*?mutationRateLimit:\s*MUTATION_RATE_LIMIT/);
+    assert.doesNotMatch(limiterCall, /\bcleanupIntervalMs\b/, 'server.ts must keep the default 60_000 ms cleanup sweep interval');
+    assert.doesNotMatch(limiterCall, /\bwindowMs\b/, 'server.ts must keep the default 60_000 ms fixed window');
+
+    for (const [label, src] of [
+      ['server.ts', serverSource],
+      ['lib/http/rate-limit.ts', rateLimitSource],
+    ] as const) {
+      assert.doesNotMatch(src, /\bconst\s+rateBuckets\s*=\s*new\s+Map\b/, label);
+      assert.doesNotMatch(src, /\bconst\s+mutationBuckets\s*=\s*new\s+Map\b/, label);
+    }
+
+    assert.match(
+      rateLimitSource,
+      /import\s*\{[^}]*\bFixedWindowLimiter\b[^}]*\bMAX_BUCKETS\b[^}]*\}\s*from\s*'\.\/rate-limiter\.js';/,
+    );
+    assert.match(rateLimitSource, /\bconst\s+windowMs\s*=\s*options\.windowMs\s*\?\?\s*60_000;/);
+    assert.match(rateLimitSource, /\bconst\s+cleanupIntervalMs\s*=\s*options\.cleanupIntervalMs\s*\?\?\s*60_000;/);
+    assert.match(rateLimitSource, /new\s+FixedWindowLimiter\s*\([\s\S]*?limit:\s*options\.rateLimit[\s\S]*?maxBuckets:\s*MAX_BUCKETS/);
+    assert.match(rateLimitSource, /new\s+FixedWindowLimiter\s*\([\s\S]*?limit:\s*options\.mutationRateLimit[\s\S]*?maxBuckets:\s*MAX_BUCKETS/);
+    assert.match(rateLimitSource, /setInterval\s*\([\s\S]*?rateLimiter\.sweep\([\s\S]*?mutationLimiter\.sweep\([\s\S]*?cleanupIntervalMs\s*\)\.unref\(\)/);
   });
 });
 

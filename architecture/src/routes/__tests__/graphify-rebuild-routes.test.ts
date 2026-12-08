@@ -379,7 +379,9 @@ test('the server wires the durable rebuild seam and injects no build function', 
   const source = readFileSync(join(routesDir, '..', 'server.ts'), 'utf8');
   const start = source.indexOf('routeProjectIntel(req, res, {');
   assert.ok(start > 0, 'routeProjectIntel wiring must exist');
-  const block = source.slice(start, source.indexOf('})) return;', start));
+  const end = source.indexOf('createAlertsHandler(', start);
+  assert.ok(end > start, 'routeProjectIntel wiring block end must be locatable');
+  const block = source.slice(start, end);
   assert.match(block, /requestGraphifyRebuild/);
   assert.doesNotMatch(block, /runGraphifyBuild/);
 });
