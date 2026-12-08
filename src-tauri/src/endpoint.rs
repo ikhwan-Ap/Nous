@@ -1,7 +1,6 @@
 //! Local user-directory rendezvous; secrets never enter renderer state or argv.
 use crate::bridge::{BridgeEndpoint, HttpAdmissionAuthority};
-use crate::contract::{HostControlIdentity, Refusal};
-use crate::host::AdmissionAuthority;
+use crate::contract::Refusal;
 use serde::Deserialize;
 use std::fs::{symlink_metadata, File};
 use std::io::Read;
@@ -103,16 +102,6 @@ impl LocalAdmissionAuthority {
         self.connect()?.post_acp_activity(session, body)
     }
 
-    /// Whether the service observed this launch reaching its CLI.
-    ///
-    /// Called by the host's own observation loop, never by the renderer: the
-    /// read consumes the signal, so a second caller would take the evidence the
-    /// promotion depends on. An unreachable service is not an answer and is
-    /// reported as such, leaving the launch on its existing startup deadline.
-    pub fn start_readiness(&self, execution_id: &str, session: &str) -> Result<bool, Refusal> {
-        self.connect()?.start_readiness(execution_id, session)
-    }
-
     /// Read the admitted schemaVersion `"2"` K5 start-context intent within
     /// `bridge::START_CONTEXT_DEADLINE`. Fail-closed on any unavailability or refusal.
     pub fn read_start_context(
@@ -151,18 +140,6 @@ impl LocalAdmissionAuthority {
             .and_then(read_endpoint)
             .map(HttpAdmissionAuthority::new)
             .ok_or(Refusal::AuthorityUnavailable)
-    }
-}
-
-impl AdmissionAuthority for LocalAdmissionAuthority {
-    fn resolve_start(
-        &mut self,
-        identity: &HostControlIdentity,
-    ) -> Result<Option<std::path::PathBuf>, Refusal> {
-        self.connect()?.resolve_start(identity)
-    }
-    fn resolve_resume(&mut self, identity: &HostControlIdentity) -> Result<String, Refusal> {
-        self.connect()?.resolve_resume(identity)
     }
 }
 
@@ -210,68 +187,6 @@ mod tests {
     }
 
     #[test]
-    fn local_handoff_reaches_the_real_typescript_route() {
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
-        let root = std::env::temp_dir().join(format!("nous-wire-{}", Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let mut child = Command::new("node")
-            .current_dir(repo)
-            .args([
-                "--import",
-                "tsx",
-                "scripts/acceptance/native-admission-fixture.ts",
-            ])
-            .arg(&root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("installed Node and tsx");
-        let stdout = child.stdout.take().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let _ = BufReader::new(stdout).read_line(&mut line);
-            let _ = tx.send(line);
-        });
-        let ready = rx.recv_timeout(std::time::Duration::from_secs(10));
-        if ready.as_deref() != Ok("ready\n") {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_dir_all(&root);
-            panic!("TypeScript admission fixture did not become ready");
-        }
-        let mut authority = LocalAdmissionAuthority {
-            path: Some(root.join("nous/host-endpoint.json")),
-        };
-        let identity = HostControlIdentity {
-            project_id: "p1".into(),
-            session_id: "s1".into(),
-            execution_id: "e1".into(),
-        };
-        let admitted = authority.resolve_start(&identity);
-        let resume = authority.resolve_resume(&identity);
-        let mut foreign = identity.clone();
-        foreign.session_id = "foreign".into();
-        let refused = authority.resolve_start(&foreign);
-        drop(child.stdin.take());
-        let stopped = child.wait().unwrap();
-        let removed = !root.join("nous/host-endpoint.json").exists();
-        fs::remove_dir_all(root).unwrap();
-        // The whole chain, in one assertion: the TypeScript route names the
-        // project directory, it survives the wire, and this host accepts it as
-        // one it may launch into. Without it the CLI starts outside its
-        // project and never finds the hook that collects its context.
-        assert_eq!(admitted, Ok(Some(repo.to_path_buf())));
-        assert_eq!(resume, Err(Refusal::ResumeUnavailable));
-        assert_eq!(refused, Err(Refusal::NotAdmitted));
-        assert!(stopped.success());
-        assert!(removed);
-    }
-
-    #[test]
     fn a_forbidden_read_is_refused_even_when_no_authority_is_reachable() {
         // Ordering matters: if `connect` ran first, a path that must never be
         // permitted would report `authority_unavailable` while the service was
@@ -292,20 +207,15 @@ mod tests {
     }
 
     #[test]
-    fn missing_endpoint_refuses_both_operations() {
+    fn missing_endpoint_refuses_session_operations() {
         let path = std::env::temp_dir().join(format!("missing-{}", Uuid::new_v4()));
-        let mut authority = LocalAdmissionAuthority { path: Some(path) };
-        let identity = HostControlIdentity {
-            project_id: "p1".into(),
-            session_id: "s1".into(),
-            execution_id: "e1".into(),
-        };
+        let authority = LocalAdmissionAuthority { path: Some(path) };
         assert_eq!(
-            authority.resolve_start(&identity),
+            authority.bootstrap_session("s1"),
             Err(Refusal::AuthorityUnavailable)
         );
         assert_eq!(
-            authority.resolve_resume(&identity),
+            authority.start_session("s1"),
             Err(Refusal::AuthorityUnavailable)
         );
     }

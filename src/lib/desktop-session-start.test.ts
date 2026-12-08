@@ -149,21 +149,15 @@ describe('creation belongs to lifecycle authority', () => {
       'native run/task/execution identity is a host fact, so Rust produces the receipt');
   });
 
-  test('every command the renderer invokes is declared to the host ACL', () => {
-    // RED, measured on the live window: `host_session_start` was present in
-    // `invoke_handler!` and the button reached Rust — which answered
-    // "host_session_start not allowed. Command not found". Tauri v2 derives a
-    // permission per command from build.rs and grants it in a capability; a
-    // command missing from EITHER is denied no matter how it is registered.
-    // Registration, permission and grant are three separate facts, so this
-    // asserts all three for every command the renderer actually calls.
-    const sources = [
-      read('src', 'lib', 'desktop-session-start.ts'),
-      read('src', 'lib', 'desktop-api-transport.ts'),
-      read('src', 'lib', 'host-bridge.ts'),
-    ].join('\n');
+  test('every active kept host command the renderer invokes is declared to the host ACL, and removed V1 PTY commands stay absent', () => {
+    // Registration, permission and grant are three separate facts in Tauri v2,
+    // so this asserts all three for every active kept host command the renderer
+    // calls (`desktop-api-transport.ts`), and verifies the removed V1 PTY
+    // commands stay absent from the Rust host manifest, ACL, and binary.
+    const sources = read('src', 'lib', 'desktop-api-transport.ts');
     const invoked = new Set(Array.from(sources.matchAll(/invoke\(['"]([a-z_]+)['"]/g), (m) => m[1]));
-    assert.ok(invoked.has('host_session_start'), 'the launcher must still call the native command');
+    assert.ok(invoked.has('host_session_bootstrap'), 'desktop bootstrap must still call host_session_bootstrap');
+    assert.ok(invoked.has('host_api_read'), 'desktop reads must still call host_api_read');
 
     const manifest = read('src-tauri', 'build.rs');
     const capability = read('src-tauri', 'capabilities', 'operator.json');
@@ -175,6 +169,14 @@ describe('creation belongs to lifecycle authority', () => {
         `${command} is not in the Tauri command manifest, so its permission is never generated`);
       assert.ok(capability.includes(`"allow-${command.replace(/_/g, '-')}"`),
         `${command} is not granted to the operator webview, so every call is refused`);
+    }
+    for (const removed of ['host_control', 'host_epoch', 'host_terminal_reply', 'host_session_start']) {
+      assert.doesNotMatch(bin, new RegExp(`fn ${removed}\\b`),
+        `removed V1 PTY command ${removed} must not have a handler`);
+      assert.equal(manifest.includes(`"${removed}"`), false,
+        `removed V1 PTY command ${removed} must not stay in build.rs`);
+      assert.equal(capability.includes(`"allow-${removed.replace(/_/g, '-')}"`), false,
+        `removed V1 PTY command ${removed} must not stay granted in operator.json`);
     }
   });
 });

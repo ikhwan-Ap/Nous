@@ -1,42 +1,17 @@
 //! The Nous desktop host.
 //!
-//! FROZEN terminal lane (US-25): kept for the official claude CLI in a terminal;
-//! do not extend. Claude on the desk runs over ACP via claude-agent-acp
-//! (`acp/harnesses/claude.rs`).
-//!
-//! Wires the adapter to a Tauri window: the window owns the UI, Rust owns the
-//! CLI process, and the two speak the `nous_local_host/v1` envelope defined in
-//! `docs/plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md`.
-//!
-//! What this binary deliberately does NOT do yet:
-//!
-//! - Deliver K5 compiled context. Admission now uses the local user-directory
-//!   handoff and TypeScript resolver. Missing handoff refuses authority;
-//!   mandatory V2 context refuses until its native delivery path is wired.
-//! - Bind a canonical execution to the window's pane. Terminal replies and
-//!   output frames therefore have no production caller yet, so the ConPTY
-//!   startup handshake is proven by tests rather than by a shipped launch.
-//!
-//! Both are refusals, not stubs that pretend to succeed. A host that launched
-//! a process while claiming admission it never resolved would be lying in the
-//! exact way the contract exists to prevent.
+//! Wires the ACP desktop runtime and local loopback read/bootstrap commands to
+//! the operator Tauri webview window.
 
 use nous_local_host::acp::{AcpReply, AcpRuntime, HarnessCard, ModelState, ThreadSnapshot};
-use nous_local_host::contract::{Operation, Refusal, Request, Response, Status};
-use nous_local_host::discovery::{has_acp_cli_on_path, resolve_from_path, DiscoveryError};
+use nous_local_host::contract::Refusal;
 use nous_local_host::endpoint::LocalAdmissionAuthority;
-use nous_local_host::host::Host;
-use nous_local_host::ipc::{allows_navigation, dispatch, CallerContext};
-use nous_local_host::pty::PtyTransport;
-use nous_local_host::supervisor::{Emission, Supervisor};
-use nous_local_host::terminal_reply::{dispatch_terminal_reply, TerminalReplyRequest};
+use nous_local_host::ipc::{allows_navigation, CallerContext};
 use std::io::Write;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-use tauri::{Emitter, Manager, State};
-use uuid::Uuid;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{Manager, State};
 
 /// Opt-in env flag enabling the bounded WebKit GUI mount/exception smoke probe.
 /// Off by default; never activates in normal desktop sessions.
@@ -160,29 +135,8 @@ const WEBKIT_SMOKE_PROBE_JS: &str = r#"(function () {
   }, 100);
 })();"#;
 
-/// How often the host looks for output and exits.
-///
-/// Polling rather than waking on the reader thread keeps the drain independent
-/// of renderer state: nothing the window does can stall it.
-const POLL_INTERVAL: Duration = Duration::from_millis(30);
-
-/// Bound on waiting for owned processes to be reaped at application exit.
+/// Bound on waiting for the ACP child process to be reaped at application exit.
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(10);
-
-/// How often the host asks the service whether a launch reached its CLI.
-///
-/// Far slower than [`POLL_INTERVAL`], because this one crosses a socket: the
-/// output drain must stay at 30ms so a busy process is never starved, while
-/// asking about readiness thirty times a second would be a self-inflicted load
-/// for an event that happens once per launch. The startup deadline is 30
-/// seconds, so this resolves readiness well inside it.
-const READINESS_INTERVAL: Duration = Duration::from_millis(750);
-
-struct HostState {
-    host: Mutex<Host>,
-    transport: Mutex<PtyTransport>,
-    supervisor: Mutex<Supervisor>,
-}
 
 fn local_caller(window: &tauri::WebviewWindow) -> bool {
     let dev = if cfg!(feature = "custom-protocol") {
@@ -191,84 +145,6 @@ fn local_caller(window: &tauri::WebviewWindow) -> bool {
         window.config().build.dev_url.as_ref()
     };
     window.url().is_ok_and(|url| allows_navigation(&url, dev))
-}
-
-/// The single privileged command. One entry point, one envelope, one place
-/// where the ordering rules live.
-#[tauri::command]
-fn host_control(
-    window: tauri::WebviewWindow,
-    state: State<'_, HostState>,
-    request: Request,
-) -> Response {
-    let caller = CallerContext {
-        window_label: if local_caller(&window) {
-            window.label()
-        } else {
-            ""
-        },
-    };
-    let mut host = match state.host.lock() {
-        Ok(guard) => guard,
-        // A poisoned lock means a previous call panicked mid-operation. The
-        // safe answer is to refuse rather than proceed over unknown state.
-        Err(_) => return Response::rejected(&request, Refusal::HostUnavailable),
-    };
-    let mut transport = match state.transport.lock() {
-        Ok(guard) => guard,
-        Err(_) => return Response::rejected(&request, Refusal::HostUnavailable),
-    };
-    let response = dispatch(
-        &caller,
-        &mut host,
-        &request,
-        &mut LocalAdmissionAuthority::default(),
-        &mut *transport,
-    );
-
-    // An accepted close starts its reap deadline. The supervisor reports a
-    // missed deadline; it never escalates into a kill.
-    if request.operation == Operation::Close && response.status == Status::Accepted
-        && let Ok(mut supervisor) = state.supervisor.lock() {
-            supervisor.close_requested(&request.identity, Instant::now());
-        }
-    // An accepted start or resume opens the startup deadline: silence past the
-    // contract ceiling is reported as startup_timeout, never escalated.
-    if matches!(request.operation, Operation::Start | Operation::Resume)
-        && response.status == Status::Accepted
-        && let Ok(mut supervisor) = state.supervisor.lock() {
-            supervisor.launch_requested(&request.identity, Instant::now());
-        }
-    // An accepted interrupt opens its confirmation deadline. Expiry reports
-    // interrupt_unconfirmed and stops there: the host never upgrades a
-    // stubborn turn into a kill on the user's behalf.
-    if request.operation == Operation::Interrupt && response.status == Status::Accepted
-        && let Ok(mut supervisor) = state.supervisor.lock() {
-            supervisor.interrupt_requested(&request.identity, Instant::now());
-        }
-    response
-}
-
-/// Only fixed protocol replies, never arbitrary input or a readiness signal.
-#[tauri::command]
-fn host_terminal_reply(
-    window: tauri::WebviewWindow,
-    state: State<'_, HostState>,
-    request: TerminalReplyRequest,
-) -> Result<(), Refusal> {
-    let caller = CallerContext {
-        window_label: if local_caller(&window) {
-            window.label()
-        } else {
-            ""
-        },
-    };
-    let mut host = state.host.lock().map_err(|_| Refusal::HostUnavailable)?;
-    let mut transport = state
-        .transport
-        .lock()
-        .map_err(|_| Refusal::HostUnavailable)?;
-    dispatch_terminal_reply(&caller, &mut host, &request, &mut *transport)
 }
 
 /// One allow-listed service read, answered with the local handoff credential.
@@ -314,24 +190,6 @@ fn host_session_bootstrap(
         return Err(Refusal::UnauthorizedWindow);
     }
     let (status, body) = acp.bootstrap_session(&session)?;
-    Ok(ApiReadReply { status, body })
-}
-
-/// Ask lifecycle authority for one admitted interactive execution.
-///
-/// This is deliberately separate from `host_control(start)`: it registers the
-/// identity that makes Start meaningful but launches nothing. The command takes
-/// only the durable session the renderer already holds; the fixed native call
-/// has an empty body, and the service owns every execution identifier.
-#[tauri::command]
-fn host_session_start(
-    window: tauri::WebviewWindow,
-    session: String,
-) -> Result<ApiReadReply, Refusal> {
-    if !local_caller(&window) || window.label() != nous_local_host::ipc::OPERATOR_WINDOW_LABEL {
-        return Err(Refusal::UnauthorizedWindow);
-    }
-    let (status, body) = LocalAdmissionAuthority::default().start_session(&session)?;
     Ok(ApiReadReply { status, body })
 }
 
@@ -503,79 +361,11 @@ async fn acp_threads(
         .unwrap_or_default())
 }
 
-#[tauri::command]
-fn host_epoch(window: tauri::WebviewWindow, state: State<'_, HostState>) -> Option<Uuid> {
-    let caller = CallerContext {
-        window_label: if local_caller(&window) {
-            window.label()
-        } else {
-            ""
-        },
-    };
-    if !caller.is_operator_window() {
-        return None;
-    }
-    state.host.lock().ok().map(|h| h.epoch())
-}
-
-#[cfg(unix)]
-fn is_runnable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
-}
-
-#[cfg(not(unix))]
-fn is_runnable(path: &Path) -> bool {
-    path.is_file()
-}
-
 fn main() {
-    let epoch = Uuid::new_v4();
-
-    // Resolve the CLI once, at startup, from the trusted local binding. A
-    // missing CLI is reported through refusals at call time rather than
-    // preventing the window from opening — the user should see a working app
-    // that explains the problem, not a process that dies silently.
-    let executable = {
-        let path_var = std::env::var("PATH").unwrap_or_default();
-        let exists = |p: &Path| p.exists();
-        match resolve_from_path(&path_var, &exists) {
-            Ok(binary) => binary,
-            Err(DiscoveryError::NotOnPath) => {
-                if !has_acp_cli_on_path(&path_var, &is_runnable) {
-                    eprintln!(
-                        "nous: no coding CLI (cursor-agent, agy, claude-agent-acp, or claude) \
-                         found on PATH; start will be refused"
-                    );
-                }
-                std::path::PathBuf::new()
-            }
-            Err(DiscoveryError::ShimWithoutBinary) => {
-                if !has_acp_cli_on_path(&path_var, &is_runnable) {
-                    eprintln!(
-                        "nous: a CLI shim is on PATH but its package binary is missing; \
-                         start will be refused"
-                    );
-                }
-                std::path::PathBuf::new()
-            }
-        }
-    };
-
-    let mut host = Host::new(epoch);
-    host.authorize_window();
-
-    let state = HostState {
-        host: Mutex::new(host),
-        transport: Mutex::new(PtyTransport::new(executable)),
-        supervisor: Mutex::new(Supervisor::new()),
-    };
     let acp = AcpRuntime::new();
     let acp_for_setup = acp.clone();
 
     tauri::Builder::default()
-        .manage(state)
         .manage(acp)
         .setup(move |app| {
             let config = app
@@ -614,12 +404,8 @@ fn main() {
             }
             builder.build()?;
 
-            // The drain runs on its own thread and consults nothing about the
-            // window. A hidden, unfocused, or unresponsive renderer must not be
-            // able to stall a reader that is applying backpressure to a CLI.
             let handle = app.handle().clone();
-            acp_for_setup.bind_app(handle.clone());
-            std::thread::spawn(move || observe_forever(handle));
+            acp_for_setup.bind_app(handle);
             Ok(())
         })
         .invoke_handler(|invoke: tauri::ipc::Invoke| {
@@ -627,12 +413,8 @@ fn main() {
                 return nous_local_host::acp::commands::dispatch_invoke(invoke);
             }
             let base_handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
-                host_control,
-                host_epoch,
-                host_terminal_reply,
                 host_api_read,
                 host_session_bootstrap,
-                host_session_start,
                 acp_status,
                 acp_open,
                 acp_prompt,
@@ -649,26 +431,9 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to start the Nous desktop host")
         .run(|app, event| {
-            // Application exit is the one point where a live child cannot be
-            // left to the next poll: close each one and wait, bounded, for the
-            // reap rather than assuming it.
             if let tauri::RunEvent::Exit = event {
-                let exit_started = Instant::now();
-                let state = app.state::<HostState>();
-                let unreaped = match state.transport.lock() {
-                    Ok(mut transport) => transport.shutdown(SHUTDOWN_DEADLINE),
-                    Err(_) => Vec::new(),
-                };
-                if !unreaped.is_empty() {
-                    eprintln!(
-                        "nous: {} owned process(es) were not observed exiting within {:?}",
-                        unreaped.len(),
-                        SHUTDOWN_DEADLINE
-                    );
-                }
                 let acp = app.state::<std::sync::Arc<AcpRuntime>>();
-                let remaining = SHUTDOWN_DEADLINE.saturating_sub(exit_started.elapsed());
-                if !acp.shutdown(remaining) {
+                if !acp.shutdown(SHUTDOWN_DEADLINE) {
                     eprintln!(
                         "nous: ACP child process was not observed exiting within {:?}",
                         SHUTDOWN_DEADLINE
@@ -676,87 +441,4 @@ fn main() {
                 }
             }
         });
-}
-
-/// Drain owned processes and forward what was observed to the operator window.
-///
-/// Output frames and events are separate channels on purpose: a frame is
-/// transport bytes for display, an event is a bounded observation. Neither is
-/// written to disk, a log, or lifecycle state.
-fn observe_forever(app: tauri::AppHandle) {
-    let mut readiness_due = Instant::now();
-    loop {
-        std::thread::sleep(POLL_INTERVAL);
-        let state: State<'_, HostState> = app.state();
-        let mut emissions = {
-            let (Ok(mut host), Ok(mut transport), Ok(mut supervisor)) = (
-                state.host.lock(),
-                state.transport.lock(),
-                state.supervisor.lock(),
-            ) else {
-                // A poisoned lock means a previous operation panicked. Stop
-                // observing rather than reporting over unknown state.
-                return;
-            };
-            supervisor.poll(&mut host, &mut *transport, Instant::now())
-        };
-
-        // Ask about readiness on its own slower cadence, and only for launches
-        // that are still `starting` — the only state a promotion applies to.
-        // The service is asked outside the locks: a slow or unreachable
-        // resolver must never stall the output drain, which is the one loop a
-        // running process depends on.
-        if Instant::now() >= readiness_due {
-            readiness_due = Instant::now() + READINESS_INTERVAL;
-            let starting: Vec<_> = match state.host.lock() {
-                Ok(host) => host
-                    .registry()
-                    .live_identities()
-                    .into_iter()
-                    .filter(|id| {
-                        host.registry().state_of(id)
-                            == Some(nous_local_host::state::TransportState::Starting)
-                    })
-                    .collect(),
-                Err(_) => return,
-            };
-            for identity in starting {
-                // Only an answered `ready` promotes. A refusal, an unreachable
-                // service, or "nothing observed" all leave the process exactly
-                // where it was, still inside its startup deadline.
-                let observed = LocalAdmissionAuthority::default()
-                    .start_readiness(&identity.execution_id, &identity.session_id)
-                    .unwrap_or(false);
-                if !observed {
-                    continue;
-                }
-                let (Ok(mut host), Ok(mut supervisor)) =
-                    (state.host.lock(), state.supervisor.lock())
-                else {
-                    return;
-                };
-                if let Some(emission) = supervisor.readiness_observed(&mut host, &identity) {
-                    emissions.push(emission);
-                }
-            }
-        }
-
-        for emission in emissions {
-            let sent = match emission {
-                Emission::Output(frame) => app.emit_to(
-                    nous_local_host::ipc::OPERATOR_WINDOW_LABEL,
-                    "nous://output",
-                    frame,
-                ),
-                Emission::Event(event) => app.emit_to(
-                    nous_local_host::ipc::OPERATOR_WINDOW_LABEL,
-                    "nous://event",
-                    event,
-                ),
-            };
-            // A window that has gone away is not a host failure; the drain
-            // continues either way.
-            let _ = sent;
-        }
-    }
 }

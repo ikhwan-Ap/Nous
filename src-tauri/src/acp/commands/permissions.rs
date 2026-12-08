@@ -1,7 +1,7 @@
-//! Operator-window Tauri IPC commands for ACP permissions and policy switches.
+//! Operator-window Tauri IPC commands for ACP permissions.
 
 use crate::acp::commands::operator_window;
-use crate::acp::permissions::{PendingPermissionDto, PermissionPolicy};
+use crate::acp::permissions::PendingPermissionDto;
 use crate::acp::{AcpReply, AcpRuntime};
 use crate::contract::Refusal;
 use std::sync::Arc;
@@ -27,31 +27,6 @@ pub async fn acp_respond_permission(
         .await
         .unwrap_or_else(|_| AcpReply::failure("not_running")),
     )
-}
-
-#[tauri::command]
-pub async fn acp_permission_policy(
-    window: tauri::WebviewWindow,
-    acp: State<'_, Arc<AcpRuntime>>,
-    auto_allow_workspace: bool,
-    ask_pathless_commands: bool,
-    ask_all_writes: Option<bool>,
-) -> Result<PermissionPolicy, Refusal> {
-    if !operator_window(&window) {
-        return Err(Refusal::UnauthorizedWindow);
-    }
-    let runtime = Arc::clone(acp.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        runtime
-            .try_update_permission_policy(
-                auto_allow_workspace,
-                ask_pathless_commands,
-                ask_all_writes,
-            )
-            .map_err(|_| Refusal::HostUnavailable)
-    })
-    .await
-    .map_err(|_| Refusal::HostUnavailable)?
 }
 
 #[tauri::command]

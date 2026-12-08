@@ -278,12 +278,16 @@ describe('scripts/affected-gate.mjs (--dry-run)', () => {
       rmSync(accTmp, { recursive: true, force: true });
     }
 
-    const discoveryRes = runDry(['--files', 'src-tauri/src/discovery.rs', '--dry-run']);
-    assert.equal(discoveryRes.status, 0);
-    assert.equal(discoveryRes.lines[0], '[gate] mode=FK files=1');
+    const claudeRes = runDry(['--files', 'src-tauri/src/acp/harnesses/claude.rs', '--dry-run']);
+    assert.equal(claudeRes.status, 0);
+    assert.equal(claudeRes.lines[0], '[gate] mode=FK files=1');
     assert.ok(
-      discoveryRes.lines.includes('cargo test --manifest-path src-tauri/Cargo.toml --test discovery_live'),
+      claudeRes.lines.includes('cargo test --manifest-path src-tauri/Cargo.toml --test acp_claude_us25'),
     );
+
+    const removedDiscoveryRes = runDry(['--files', 'src-tauri/src/discovery.rs', '--dry-run']);
+    assert.equal(removedDiscoveryRes.status, 0);
+    assert.equal(removedDiscoveryRes.lines[0], '[gate] mode=PK-Rust files=1');
 
     const tmp = mkdtempSync(join(tmpdir(), 'nous-gate-rust-'));
     try {
