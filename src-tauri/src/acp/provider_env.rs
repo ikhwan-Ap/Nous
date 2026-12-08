@@ -12,6 +12,7 @@ use crate::acp::harnesses::claude::{
     CLAUDE_CODE_EXECUTABLE_ENV,
 };
 use crate::acp::harnesses::driver_named;
+use crate::acp::thread_index::sha256_hex;
 use crate::acp::ConfigOptionDto;
 use crate::keychain::{KeychainBackend, KeychainError, SecretString, KEYRING_UNAVAILABLE_REASON};
 use crate::settings_store::{
@@ -451,6 +452,41 @@ impl ChildSpawnSpec {
 
     pub fn injected_env_keys(&self) -> Vec<&str> {
         self.env_set.iter().map(|(k, _)| k.as_str()).collect()
+    }
+
+    /// Deterministic SHA-256 hex fingerprint of this spawn spec (`program`, `args`,
+    /// `cwd`, `env_remove`, and `env_set` keys + values) used to detect when an
+    /// already-ready child process must be respawned after provider settings or
+    /// secret changes. Never exposes or retains raw secret values.
+    pub fn spawn_fingerprint(&self) -> String {
+        fn feed(buf: &mut Vec<u8>, bytes: &[u8]) {
+            buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+            buf.extend_from_slice(bytes);
+        }
+        let mut buf = Vec::with_capacity(256);
+        feed(&mut buf, b"v1:program");
+        feed(&mut buf, self.program.to_string_lossy().as_bytes());
+        feed(&mut buf, b"v1:args");
+        buf.extend_from_slice(&(self.args.len() as u64).to_le_bytes());
+        for arg in &self.args {
+            feed(&mut buf, arg.as_bytes());
+        }
+        feed(&mut buf, b"v1:cwd");
+        feed(&mut buf, self.cwd.to_string_lossy().as_bytes());
+        feed(&mut buf, b"v1:env_remove");
+        buf.extend_from_slice(&(self.env_remove.len() as u64).to_le_bytes());
+        for key in &self.env_remove {
+            feed(&mut buf, key.as_bytes());
+        }
+        feed(&mut buf, b"v1:env_set");
+        buf.extend_from_slice(&(self.env_set.len() as u64).to_le_bytes());
+        for (key, val) in &self.env_set {
+            feed(&mut buf, key.as_bytes());
+            feed(&mut buf, val.expose_secret().as_bytes());
+        }
+        let digest = sha256_hex(&buf);
+        buf.fill(0);
+        digest
     }
 
     /// Read non-secret operational env vars (`CLAUDE_CODE_EXECUTABLE`,

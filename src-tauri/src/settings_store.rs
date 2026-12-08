@@ -843,7 +843,7 @@ fn validate_project_patch(
         if let Some(ref key) = p_patch.api_key {
             p_patch.api_key = Some(validate_secret_setting(key)?);
         }
-        if p_patch.claude_api_key_only == Some(true) && provider_id != "claude-code" {
+        if p_patch.claude_api_key_only.is_some() && provider_id != "claude-code" {
             return Err(SettingsError::InvalidPolicy(
                 "claude_api_key_only_only_valid_on_claude_code",
             ));
@@ -992,7 +992,7 @@ fn apply_provider_patch(
         provenance.insert(format!("{prefix}.apiKey"), layer);
     }
     if let Some(api_only) = patch.claude_api_key_only {
-        if provider_id != "claude-code" && api_only {
+        if provider_id != "claude-code" {
             return Err(SettingsError::InvalidPolicy(
                 "claude_api_key_only_only_valid_on_claude_code",
             ));

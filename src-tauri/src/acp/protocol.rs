@@ -29,6 +29,18 @@ pub(in crate::acp) fn classify_jsonrpc_error(err: &Value) -> &'static str {
     ) {
         return "auth_required";
     }
+    let startup_failure = err
+        .pointer("/data/startupFailureReason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        startup_failure.as_str(),
+        "gateway_signin_required" | "org_pin_mismatch" | "org_config_refused"
+    ) {
+        return "auth_required";
+    }
     if code == Some(-32000) {
         let lower = msg.trim().to_ascii_lowercase();
         if lower.contains("auth")

@@ -52,7 +52,7 @@ use crate::keychain::KeychainBackend;
 #[cfg(not(test))]
 use crate::keychain::OsKeychain;
 use crate::settings_store::{
-    is_valid_project_id, resolve_effective_settings, GlobalSettings, ProviderSettings,
+    is_valid_project_id, resolve_effective_settings, AuthMode, GlobalSettings, ProviderSettings,
     SettingsStore,
 };
 use context_bridge::{
@@ -304,12 +304,23 @@ pub(in crate::acp) fn agy_missing_non_claude_default(
 /// mutex has been poisoned by a prior panic.
 pub const HOST_STATE_POISONED: &str = "host_state_poisoned";
 
+/// Opaque fingerprint of the spawn configuration currently running in `child`.
+/// Uses a SHA-256 digest of `ChildSpawnSpec` so raw secrets are never retained.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::acp) struct SpawnFingerprint {
+    pub(in crate::acp) harness: String,
+    pub(in crate::acp) spec_sha256: String,
+    pub(in crate::acp) auth_mode: AuthMode,
+    pub(in crate::acp) cli_signed_in: Option<bool>,
+}
+
 /// Cohesive session, thread, child-process, JSON-RPC, watchdog, and emitter
 /// state guarded by `Shared::runtime` (Lock rank 1).
 pub(in crate::acp) struct RuntimeState {
     pub(in crate::acp) meta: Meta,
     pub(in crate::acp) threads: Vec<Thread>,
     pub(in crate::acp) child: Option<Child>,
+    pub(in crate::acp) child_spawn_fingerprint: Option<SpawnFingerprint>,
     pub(in crate::acp) pending: HashMap<i64, Sender<Value>>,
     pub(in crate::acp) next_id: i64,
     pub(in crate::acp) generation: u64,
@@ -565,6 +576,7 @@ impl AcpRuntime {
                     },
                     threads: Vec::new(),
                     child: None,
+                    child_spawn_fingerprint: None,
                     pending: HashMap::new(),
                     next_id: 1,
                     generation: 0,
@@ -961,11 +973,10 @@ impl AcpRuntime {
                 self.shared.keychain.as_ref(),
                 |k| std::env::var(k).ok(),
             );
-            let signed_in = if (cred.has_secret() && binary.is_some()) || (active == kind && ready)
-            {
-                Some(true)
-            } else if active == kind && reason.as_deref() == Some("auth_required") {
+            let signed_in = if active == kind && reason.as_deref() == Some("auth_required") {
                 Some(false)
+            } else if (cred.has_secret() && binary.is_some()) || (active == kind && ready) {
+                Some(true)
             } else {
                 cli_signed_in
             };
@@ -1721,6 +1732,16 @@ impl AcpRuntime {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
             };
+            if matches!(&result, Err(reason) if reason == "auth_required")
+                && rt.meta.harness == thread_harness
+            {
+                rt.meta.reason = Some("auth_required".into());
+            } else if result.is_ok()
+                && rt.meta.harness == thread_harness
+                && rt.meta.reason.as_deref() == Some("auth_required")
+            {
+                rt.meta.reason = None;
+            }
             if let Some(thread) = rt
                 .threads
                 .iter_mut()
@@ -1817,16 +1838,118 @@ impl AcpRuntime {
         )
     }
 
+    /// Stop an already-ready child when its effective spawn configuration
+    /// (e.g. `claudeApiKeyOnly`, keychain secret, `binary_path`, `launch_args`,
+    /// `auth_mode`, or `use_os_keychain`) has drifted from the running process
+    /// and no turn is currently running. Never interrupts an active turn.
+    pub(in crate::acp) fn invalidate_stale_child_if_idle(&self) {
+        if self.shared.is_poisoned() {
+            return;
+        }
+        let (already_ready, live_fp, any_running, cwd) = {
+            let Ok(rt) = self.shared.lock_runtime() else {
+                return;
+            };
+            let running = rt
+                .threads
+                .iter()
+                .any(|thread| thread.status == "running" || thread.loading_session);
+            (
+                rt.meta.ready,
+                rt.child_spawn_fingerprint.clone(),
+                running,
+                rt.meta.cwd.clone(),
+            )
+        };
+        if !already_ready || any_running {
+            return;
+        }
+        let Some(fp) = live_fp else {
+            return;
+        };
+        let cwd = if cwd.as_os_str().is_empty() {
+            harness_cwd()
+        } else {
+            cwd
+        };
+        let bound_project = self.bound_project_id();
+        let global = self.shared.settings_store.load().unwrap_or_default();
+        let empty_readiness = BTreeMap::new();
+        let effective_settings = resolve_effective_settings(
+            &global,
+            bound_project.as_deref(),
+            &empty_readiness,
+            |k| std::env::var(k).ok(),
+        );
+        let p_settings = effective_settings
+            .providers
+            .get(&fp.harness)
+            .cloned()
+            .unwrap_or_else(|| ProviderSettings::default_for(&fp.harness));
+        let unchanged = self
+            .resolve_provider_binary(&fp.harness, Some(&p_settings))
+            .and_then(|binary| {
+                build_harness_spawn_spec(
+                    &fp.harness,
+                    &binary,
+                    &cwd,
+                    &p_settings,
+                    effective_settings.use_os_keychain,
+                    fp.cli_signed_in,
+                    self.shared.keychain.as_ref(),
+                    |k| std::env::var(k).ok(),
+                )
+                .ok()
+            })
+            .is_some_and(|(spec, _)| {
+                SpawnFingerprint {
+                    harness: fp.harness.clone(),
+                    spec_sha256: spec.spawn_fingerprint(),
+                    auth_mode: p_settings.auth_mode,
+                    cli_signed_in: fp.cli_signed_in,
+                } == fp
+            });
+        if unchanged {
+            return;
+        }
+        if let Ok(mut rt) = self.shared.lock_runtime() {
+            if rt
+                .threads
+                .iter()
+                .any(|thread| thread.status == "running" || thread.loading_session)
+            {
+                return;
+            }
+            rt.meta.ready = false;
+            rt.meta.reason = None;
+        } else {
+            return;
+        }
+        self.stop_child(Duration::from_secs(2));
+    }
+
     pub(in crate::acp) fn ensure(self: &Arc<Self>) -> Result<(), String> {
         self.shared.check_not_poisoned().map_err(str::to_string)?;
-        let (kind, already_ready) = {
+        let (kind, already_ready, live_fp, any_running, cwd) = {
             let rt = self.shared.lock_runtime().map_err(str::to_string)?;
-            (rt.meta.harness.clone(), rt.meta.ready)
+            let running = rt
+                .threads
+                .iter()
+                .any(|thread| thread.status == "running" || thread.loading_session);
+            (
+                rt.meta.harness.clone(),
+                rt.meta.ready,
+                rt.child_spawn_fingerprint.clone(),
+                running,
+                rt.meta.cwd.clone(),
+            )
         };
         if self.with_driver(&kind, |_| ()).is_err() {
             return Err("harness_unsupported".to_string());
         }
-        if already_ready {
+        // Synthetic test runtimes may set `meta.ready = true` without spawning
+        // through `ensure()`. Preserve that fast path when no child fingerprint exists.
+        if already_ready && live_fp.is_none() {
             return Ok(());
         }
         let bound_project = self.bound_project_id();
@@ -1843,22 +1966,64 @@ impl AcpRuntime {
             .get(&kind)
             .cloned()
             .unwrap_or_else(|| ProviderSettings::default_for(&kind));
-        let binary = self
-            .resolve_provider_binary(&kind, Some(&p_settings))
-            .ok_or_else(|| "harness_missing".to_string())?;
-        self.stop_child(Duration::from_secs(1));
-        let cwd = self
-            .shared
-            .lock_runtime()
-            .map_err(str::to_string)?
-            .meta
-            .cwd
-            .clone();
         let cwd = if cwd.as_os_str().is_empty() {
             harness_cwd()
         } else {
             cwd
         };
+        if already_ready {
+            if let Some(fp) = live_fp {
+                let binary = match self.resolve_provider_binary(&kind, Some(&p_settings)) {
+                    Some(bin) => bin,
+                    None => {
+                        if any_running {
+                            return Err("busy".to_string());
+                        }
+                        self.fail("harness_missing");
+                        return Err("harness_missing".to_string());
+                    }
+                };
+                let probe_spec = build_harness_spawn_spec(
+                    &kind,
+                    &binary,
+                    &cwd,
+                    &p_settings,
+                    effective_settings.use_os_keychain,
+                    fp.cli_signed_in,
+                    self.shared.keychain.as_ref(),
+                    |k| std::env::var(k).ok(),
+                );
+                match probe_spec {
+                    Ok((spec, _)) => {
+                        let next_fp = SpawnFingerprint {
+                            harness: kind.clone(),
+                            spec_sha256: spec.spawn_fingerprint(),
+                            auth_mode: p_settings.auth_mode,
+                            cli_signed_in: fp.cli_signed_in,
+                        };
+                        if next_fp == fp {
+                            return Ok(());
+                        }
+                        if any_running {
+                            // Never kill a running turn mid-flight, and never open a new
+                            // session on a child whose launch policy has drifted.
+                            return Err("busy".to_string());
+                        }
+                    }
+                    Err(err) => {
+                        if any_running {
+                            return Err("busy".to_string());
+                        }
+                        self.fail(&err);
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        let binary = self
+            .resolve_provider_binary(&kind, Some(&p_settings))
+            .ok_or_else(|| "harness_missing".to_string())?;
+        self.stop_child(Duration::from_secs(2));
         let cli_signed_in = self.probe_native_cli_signed_in(&kind, Some(&binary));
         let (spawn_spec, effective_cred) = build_harness_spawn_spec(
             &kind,
@@ -1870,6 +2035,12 @@ impl AcpRuntime {
             self.shared.keychain.as_ref(),
             |k| std::env::var(k).ok(),
         )?;
+        let spawn_fp = SpawnFingerprint {
+            harness: kind.clone(),
+            spec_sha256: spawn_spec.spawn_fingerprint(),
+            auth_mode: p_settings.auth_mode,
+            cli_signed_in,
+        };
         let mut command = Command::new(&spawn_spec.program);
         spawn_spec.apply_to_command(&mut command);
         command
@@ -2062,6 +2233,7 @@ impl AcpRuntime {
                 .unwrap_or_else(|| "harness_exited".into());
             return Err(reason);
         }
+        rt.child_spawn_fingerprint = Some(spawn_fp);
         rt.meta.ready = true;
         Ok(())
     }
@@ -2488,6 +2660,7 @@ impl AcpRuntime {
             rt.generation = rt.generation.saturating_add(1);
             rt.pending.clear();
             rt.grok_watchdogs.clear();
+            rt.child_spawn_fingerprint = None;
             rt.child.take()
         } else {
             None

@@ -80,6 +80,18 @@ pub(crate) trait HarnessDriver: Send + Sync {
         PostCreateSessionOutcome::default()
     }
 
+    /// Enforce driver-owned wire safety invariants after `session/load`
+    /// (e.g., `claude-code` downgrades a resumed `bypassPermissions` session
+    /// back to `"default"` on the wire before returning `"waiting"`).
+    fn post_load_session(
+        &self,
+        _acp_session_id: &str,
+        _loaded: &Value,
+        _config_options: &mut [ConfigOptionDto],
+        _send_request: &mut dyn FnMut(&str, Value, Duration) -> Result<Value, String>,
+    ) {
+    }
+
     /// Normalize or filter `configOptions` (e.g. `agy` `"third-party via agy"`
     /// badges and optional hide policy) across `session/new`, `acp_set_option`
     /// responses, and `config_option_update` notifications (v2.4 `H6`).

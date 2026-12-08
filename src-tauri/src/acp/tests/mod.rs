@@ -6,6 +6,7 @@
 // above keeps `stripRustCfgTest` in the TypeScript security guards aligned.
 #![cfg(test)]
 
+mod claude_us25;
 mod fallback_and_continuity;
 mod fixtures;
 mod grok_harness;

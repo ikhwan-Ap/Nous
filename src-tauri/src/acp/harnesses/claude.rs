@@ -520,6 +520,53 @@ fn safe_fallback_mode_id(options: &[ConfigOptionDto]) -> String {
     "default".to_string()
 }
 
+fn downgrade_forbidden_wire_mode(
+    acp_session_id: &str,
+    payload: &Value,
+    config_options: &mut [ConfigOptionDto],
+    send_request: &mut dyn FnMut(&str, Value, Duration) -> Result<Value, String>,
+) {
+    let wire_mode = payload
+        .pointer("/modes/currentModeId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            config_options
+                .iter()
+                .find(|opt| opt.id == "mode" || opt.category == "mode")
+                .and_then(|opt| opt.current_value.clone())
+        });
+    if wire_mode.as_deref().is_some_and(is_forbidden_claude_mode) {
+        let safe_mode = safe_fallback_mode_id(config_options);
+        let uses_modes = payload.get("modes").and_then(Value::as_object).is_some();
+        let downgraded = if uses_modes {
+            send_request(
+                "session/set_mode",
+                json!({
+                    "sessionId": acp_session_id,
+                    "modeId": safe_mode,
+                }),
+                Duration::from_secs(15),
+            )
+            .is_ok()
+        } else {
+            send_request(
+                "session/set_config_option",
+                json!({
+                    "sessionId": acp_session_id,
+                    "configId": "mode",
+                    "value": safe_mode,
+                }),
+                Duration::from_secs(15),
+            )
+            .is_ok()
+        };
+        if downgraded {
+            remember_option_value(config_options, "mode", &safe_mode);
+        }
+    }
+}
+
 impl HarnessDriver for ClaudeDriver {
     fn kind(&self) -> &'static str {
         "claude-code"
@@ -586,47 +633,9 @@ impl HarnessDriver for ClaudeDriver {
         let advertised_models = read_claude_models(created);
         let mut config_options = super::super::parse_session_config_options(created);
 
-        // If the adapter somehow initialized into `bypassPermissions`, downgrade
+        // If the adapter initialized into `bypassPermissions`, downgrade
         // immediately on the wire before any prompt can run.
-        let wire_mode = created
-            .pointer("/modes/currentModeId")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| {
-                config_options
-                    .iter()
-                    .find(|opt| opt.id == "mode" || opt.category == "mode")
-                    .and_then(|opt| opt.current_value.clone())
-            });
-        if wire_mode.as_deref().is_some_and(is_forbidden_claude_mode) {
-            let safe_mode = safe_fallback_mode_id(&config_options);
-            let uses_modes = created.get("modes").and_then(Value::as_object).is_some();
-            let downgraded = if uses_modes {
-                send_request(
-                    "session/set_mode",
-                    json!({
-                        "sessionId": acp_session_id,
-                        "modeId": safe_mode,
-                    }),
-                    Duration::from_secs(15),
-                )
-                .is_ok()
-            } else {
-                send_request(
-                    "session/set_config_option",
-                    json!({
-                        "sessionId": acp_session_id,
-                        "configId": "mode",
-                        "value": safe_mode,
-                    }),
-                    Duration::from_secs(15),
-                )
-                .is_ok()
-            };
-            if downgraded {
-                remember_option_value(&mut config_options, "mode", &safe_mode);
-            }
-        }
+        downgrade_forbidden_wire_mode(acp_session_id, created, &mut config_options, send_request);
 
         let mut clear_selected_model = false;
         let desired = desired_model.trim();
@@ -657,6 +666,16 @@ impl HarnessDriver for ClaudeDriver {
             config_options,
             clear_selected_model,
         }
+    }
+
+    fn post_load_session(
+        &self,
+        acp_session_id: &str,
+        loaded: &Value,
+        config_options: &mut [ConfigOptionDto],
+        send_request: &mut dyn FnMut(&str, Value, Duration) -> Result<Value, String>,
+    ) {
+        downgrade_forbidden_wire_mode(acp_session_id, loaded, config_options, send_request);
     }
 
     fn normalize_config_options(

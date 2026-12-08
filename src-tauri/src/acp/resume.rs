@@ -588,11 +588,24 @@ impl AcpRuntime {
                     return AcpReply::failure(HOST_STATE_POISONED);
                 }
             }
+            if err == "auth_required" {
+                self.fail("auth_required");
+                return AcpReply::failure("auth_required");
+            }
             return AcpReply::failure("resume_unavailable");
         }
         if let Ok(ref loaded_val) = loaded {
-            let parsed_opts = parse_session_config_options(loaded_val);
-            if !parsed_opts.is_empty() {
+            let mut parsed_opts = parse_session_config_options(loaded_val);
+            let _ = self.with_driver(&thread_harness, |driver| {
+                driver.post_load_session(
+                    &acp_session_id,
+                    loaded_val,
+                    &mut parsed_opts,
+                    &mut |method, params, timeout| self.request(method, params, timeout),
+                );
+            });
+            let uses_modes = loaded_val.get("modes").and_then(Value::as_object).is_some();
+            if !parsed_opts.is_empty() || uses_modes {
                 let normalized = self.normalize_options_for_harness(&thread_harness, &parsed_opts);
                 let Ok(mut rt) = self.shared.lock_runtime() else {
                     return AcpReply::failure(HOST_STATE_POISONED);
@@ -602,9 +615,10 @@ impl AcpRuntime {
                     .iter_mut()
                     .find(|t| t.execution_id == execution_id)
                 {
-                    thread.config_options = normalized;
-                    thread.uses_modes =
-                        loaded_val.get("modes").and_then(Value::as_object).is_some();
+                    if !normalized.is_empty() {
+                        thread.config_options = normalized;
+                    }
+                    thread.uses_modes = uses_modes;
                 }
             }
         }

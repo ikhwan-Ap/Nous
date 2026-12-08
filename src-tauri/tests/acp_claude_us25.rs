@@ -23,6 +23,7 @@
 
 #![cfg(unix)]
 
+use nous_local_host::acp::commands::settings::{secret_set_impl, settings_update_impl};
 use nous_local_host::acp::provider_env::{
     build_harness_spawn_spec, build_k2_worker_spawn_spec, resolve_provider_credential,
     ActiveSource,
@@ -34,8 +35,9 @@ use nous_local_host::acp::thread_index::{
 use nous_local_host::acp::AcpRuntime;
 use nous_local_host::keychain::{InMemoryKeychain, KeychainBackend, SecretString};
 use nous_local_host::settings_store::{
-    compute_effective_fallback_order, GlobalSettings, ProviderSettings, SecretSetting,
-    SettingsStore, HELD_FALLBACK_HARNESSES,
+    compute_effective_fallback_order, GlobalSettings, ProviderSettings, ProviderSettingsPatch,
+    SecretSetting, SettingProvenance, SettingsError, SettingsStore, SettingsUpdateInput,
+    HELD_FALLBACK_HARNESSES,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -257,6 +259,7 @@ fn write_mock_claude_cli(dir: &Path) -> PathBuf {
 fn write_mock_claude_adapter(dir: &Path, name: &str, mode: &str) -> PathBuf {
     let log_path = dir.join(format!("{name}.rpc.jsonl"));
     let env_dump_path = dir.join(format!("{name}.env.json"));
+    let spawns_log_path = dir.join(format!("{name}.spawns.jsonl"));
     let script_path = dir.join(name);
     let body = format!(
         r#"#!/usr/bin/env node
@@ -266,8 +269,10 @@ const readline = require('node:readline');
 const MODE = {mode_json};
 const LOG_PATH = {log_json};
 const ENV_DUMP_PATH = {env_json};
+const SPAWNS_LOG_PATH = {spawns_json};
 
-fs.writeFileSync(ENV_DUMP_PATH, JSON.stringify({{
+const spawnRecord = {{
+  pid: process.pid,
   argv: process.argv.slice(2),
   env: {{
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? null,
@@ -285,7 +290,9 @@ fs.writeFileSync(ENV_DUMP_PATH, JSON.stringify({{
     CURSOR_API_KEY: process.env.CURSOR_API_KEY ?? null,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY ?? null,
   }},
-}}));
+}};
+fs.writeFileSync(ENV_DUMP_PATH, JSON.stringify(spawnRecord));
+fs.appendFileSync(SPAWNS_LOG_PATH, JSON.stringify(spawnRecord) + '\n');
 
 function log(obj) {{
   fs.appendFileSync(LOG_PATH, JSON.stringify(obj) + '\n');
@@ -322,6 +329,7 @@ rl.on('line', (line) => {{
       id: msg.id,
       result: {{
         protocolVersion: 1,
+        agentInfo: {{ name: 'claude-agent-acp', version: '0.115.1' }},
         agentCapabilities: {{
           loadSession: true,
           sessionCapabilities: {{
@@ -330,8 +338,8 @@ rl.on('line', (line) => {{
             list: {{}},
             close: {{}},
           }},
+          auth: {{ logout: {{}}, status: {{}} }},
         }},
-        auth: {{ logout: {{}}, status: {{}} }},
         authMethods: [],
       }},
     }});
@@ -347,6 +355,17 @@ rl.on('line', (line) => {{
       }});
       return;
     }}
+    if (MODE === 'auth_error_hide_signed_out') {{
+      send({{
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: {{
+          code: -32000,
+          message: 'Sign in with an API key or a Console account to use this integration.',
+        }},
+      }});
+      return;
+    }}
     if (MODE === 'auth_error_subscription') {{
       send({{
         jsonrpc: '2.0',
@@ -355,6 +374,18 @@ rl.on('line', (line) => {{
           code: -32000,
           message: 'This integration does not support using claude.ai subscriptions.',
           data: {{ reason: 'claude_subscription_not_supported' }},
+        }},
+      }});
+      return;
+    }}
+    if (MODE === 'auth_error_org_pin') {{
+      send({{
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: {{
+          code: -32000,
+          message: 'Organization pin mismatch',
+          data: {{ startupFailureReason: 'org_pin_mismatch' }},
         }},
       }});
       return;
@@ -413,6 +444,18 @@ rl.on('line', (line) => {{
 
   if (msg.method === 'session/load') {{
     const sid = msg.params?.sessionId || pendingSessionId;
+    if (MODE === 'resume_auth_error') {{
+      send({{
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: {{
+          code: -32000,
+          message: 'This integration does not support using claude.ai subscriptions.',
+          data: {{ reason: 'claude_subscription_not_supported' }},
+        }},
+      }});
+      return;
+    }}
     send({{
       jsonrpc: '2.0',
       method: 'session/update',
@@ -449,13 +492,80 @@ rl.on('line', (line) => {{
         }},
       }},
     }});
-    send({{ jsonrpc: '2.0', id: msg.id, result: {{}} }});
+    const resumedMode = MODE === 'resume_bypass' ? 'bypassPermissions' : 'default';
+    send({{
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {{
+        sessionId: sid,
+        modes: {{
+          currentModeId: resumedMode,
+          availableModes: [
+            {{ id: 'default', name: 'Default' }},
+            {{ id: 'acceptEdits', name: 'Accept Edits' }},
+            {{ id: 'plan', name: 'Plan Mode' }},
+            {{ id: 'bypassPermissions', name: 'Bypass Permissions' }},
+          ],
+        }},
+        configOptions: [
+          {{
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            type: 'select',
+            currentValue: resumedMode,
+            options: [
+              {{ value: 'default', name: 'Default' }},
+              {{ value: 'acceptEdits', name: 'Accept Edits' }},
+              {{ value: 'plan', name: 'Plan Mode' }},
+              {{ value: 'bypassPermissions', name: 'Bypass Permissions' }},
+            ],
+          }},
+          {{
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: 'default',
+            options: [
+              {{ value: 'default', name: 'Default' }},
+              {{ value: 'sonnet', name: 'Sonnet' }},
+            ],
+          }},
+        ],
+      }},
+    }});
     return;
   }}
 
   if (msg.method === 'session/prompt') {{
     pendingPromptId = msg.id;
     const sid = msg.params?.sessionId || pendingSessionId;
+    if (MODE === 'auth_error_on_prompt') {{
+      send({{
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: {{ code: -32000, message: 'Authentication required' }},
+      }});
+      return;
+    }}
+    if (MODE === 'slow_turn') {{
+      setTimeout(() => {{
+        send({{
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {{
+            sessionId: sid,
+            update: {{
+              sessionUpdate: 'agent_message_chunk',
+              content: {{ type: 'text', text: 'slow-turn-completed' }},
+            }},
+          }},
+        }});
+        send({{ jsonrpc: '2.0', id: msg.id, result: {{ stopReason: 'end_turn' }} }});
+      }}, 250);
+      return;
+    }}
     if (MODE === 'perm_pathless') {{
       const pid = nextPermId++;
       waitingPerms.set(pid, (res) => {{
@@ -565,9 +675,17 @@ rl.on('line', (line) => {{
         mode_json = serde_json::to_string(mode).unwrap(),
         log_json = serde_json::to_string(&log_path.to_string_lossy().to_string()).unwrap(),
         env_json = serde_json::to_string(&env_dump_path.to_string_lossy().to_string()).unwrap(),
+        spawns_json = serde_json::to_string(&spawns_log_path.to_string_lossy().to_string()).unwrap(),
     );
     make_executable(&script_path, &body);
     script_path
+}
+
+fn read_spawns_log(dir: &Path, name: &str) -> Vec<Value> {
+    let text = fs::read_to_string(dir.join(format!("{name}.spawns.jsonl"))).unwrap_or_default();
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect()
 }
 
 fn read_rpc_log(dir: &Path, name: &str) -> Vec<Value> {
@@ -1187,4 +1305,430 @@ fn claude_is_held_from_auto_fallback_and_supports_cold_restart_session_load_repl
         "replayed messages during session/load must not emit durable turn_completed: {names:?}"
     );
     assert!(runtime.shutdown(Duration::from_secs(2)));
+}
+
+#[test]
+fn claude_respawns_child_when_api_key_only_or_secret_changes_without_killing_running_turn() {
+    let _lock = env_lock();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace = dir.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("mkdir workspace");
+    let app_data = dir.path().join("appdata");
+    let (server, token) = start_mock_authority();
+    write_handoff_file(&app_data, server.addr, &token);
+
+    let mock_claude = write_mock_claude_cli(dir.path());
+    let adapter = write_mock_claude_adapter(dir.path(), "mock-claude-respawn", "slow_turn");
+
+    let mut env = EnvGuard::new();
+    env.set("HOME", Some(app_data.to_str().unwrap()));
+    env.set("LOCALAPPDATA", None);
+    env.set("NOUS_HARNESS", Some("claude-code"));
+    env.set("NOUS_HARNESS_CWD", Some(workspace.to_str().unwrap()));
+    env.set("CLAUDE_CODE_EXECUTABLE", Some(mock_claude.to_str().unwrap()));
+    env.set("ANTHROPIC_API_KEY", None);
+    env.set("ANTHROPIC_AUTH_TOKEN", None);
+    env.set("CLAUDE_CODE_OAUTH_TOKEN", Some("oauth-user-login-passthrough"));
+
+    let settings_store = SettingsStore::new(dir.path().join("respawn.settings.json"));
+    let mut global = GlobalSettings::default();
+    let cfg = global.providers.get_mut("claude-code").unwrap();
+    cfg.binary_path = adapter.to_string_lossy().into_owned();
+    cfg.claude_api_key_only = false;
+    settings_store.save(&global).expect("save");
+
+    let runtime = AcpRuntime::with_stores(
+        settings_store,
+        ThreadIndexStore::new(dir.path().join("respawn.index.json")),
+        Arc::new(InMemoryKeychain::new()),
+    );
+
+    // 1. Open in default mode -> spawned without --hide-claude-auth, OAuth passed through, no API key.
+    let first = runtime.open("us25-respawn-1");
+    assert!(first.ok, "first open failed: {first:?}");
+    let exec_1 = first.execution_id.unwrap();
+    let spawns_1 = read_spawns_log(dir.path(), "mock-claude-respawn");
+    assert_eq!(spawns_1.len(), 1);
+    assert_eq!(spawns_1[0]["argv"], json!([]));
+    assert!(spawns_1[0]["env"]["ANTHROPIC_API_KEY"].is_null());
+    assert_eq!(
+        spawns_1[0]["env"]["CLAUDE_CODE_OAUTH_TOKEN"],
+        "oauth-user-login-passthrough"
+    );
+
+    // 2. While a turn is RUNNING, toggling claudeApiKeyOnly + saving a secret MUST NOT kill the turn.
+    let rt_bg = Arc::clone(&runtime);
+    let exec_bg = exec_1.clone();
+    let turn_handle = std::thread::spawn(move || rt_bg.prompt(&exec_bg, "in-flight turn"));
+    std::thread::sleep(Duration::from_millis(60));
+
+    let mut providers_patch = BTreeMap::new();
+    providers_patch.insert(
+        "claude-code".to_string(),
+        ProviderSettingsPatch {
+            claude_api_key_only: Some(true),
+            ..Default::default()
+        },
+    );
+    settings_update_impl(
+        &runtime,
+        SettingsUpdateInput {
+            providers: providers_patch,
+            ..Default::default()
+        },
+    )
+    .expect("settings_update_impl");
+    secret_set_impl(&runtime, "claude-code", "test-api-only-key-respawn-01")
+        .expect("secret_set_impl");
+
+    // In-flight turn must still succeed without being killed mid-flight.
+    let turn_reply = turn_handle.join().expect("join turn");
+    assert!(
+        turn_reply.ok,
+        "running turn must not be killed when settings change: {turn_reply:?}"
+    );
+    assert_eq!(
+        read_spawns_log(dir.path(), "mock-claude-respawn").len(),
+        1,
+        "child must not respawn while a turn is running"
+    );
+
+    // 3. Now idle: next `open()` MUST respawn with `--hide-claude-auth`, `ANTHROPIC_API_KEY`
+    //    injected, and `CLAUDE_CODE_OAUTH_TOKEN` scrubbed.
+    let second = runtime.open("us25-respawn-2");
+    assert!(second.ok, "second open failed: {second:?}");
+    let spawns_2 = read_spawns_log(dir.path(), "mock-claude-respawn");
+    assert_eq!(spawns_2.len(), 2, "expected respawn after settings + secret change");
+    assert_ne!(spawns_2[0]["pid"], spawns_2[1]["pid"]);
+    assert_eq!(spawns_2[1]["argv"], json!(["--hide-claude-auth"]));
+    assert_eq!(
+        spawns_2[1]["env"]["ANTHROPIC_API_KEY"],
+        "test-api-only-key-respawn-01"
+    );
+    assert!(
+        spawns_2[1]["env"]["CLAUDE_CODE_OAUTH_TOKEN"].is_null(),
+        "CLAUDE_CODE_OAUTH_TOKEN must be scrubbed in API-key-only mode"
+    );
+
+    // 4. Subsequent `open()` with no further change reuses the same child (no extra respawn).
+    let third = runtime.open("us25-respawn-3");
+    assert!(third.ok, "third open failed: {third:?}");
+    assert_eq!(read_spawns_log(dir.path(), "mock-claude-respawn").len(), 2);
+
+    assert!(runtime.shutdown(Duration::from_secs(2)));
+}
+
+#[test]
+fn claude_resume_downgrades_bypass_mode_on_wire_and_maps_auth_required() {
+    let _lock = env_lock();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace = dir.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("mkdir workspace");
+    let app_data = dir.path().join("appdata");
+    let (server, token) = start_mock_authority();
+    write_handoff_file(&app_data, server.addr, &token);
+
+    let mock_claude = write_mock_claude_cli(dir.path());
+    let mut env = EnvGuard::new();
+    env.set("HOME", Some(app_data.to_str().unwrap()));
+    env.set("LOCALAPPDATA", None);
+    env.set("NOUS_HARNESS", Some("claude-code"));
+    env.set("NOUS_HARNESS_CWD", Some(workspace.to_str().unwrap()));
+    env.set("CLAUDE_CODE_EXECUTABLE", Some(mock_claude.to_str().unwrap()));
+
+    // 1. Resuming a transcript whose last mode was `bypassPermissions` MUST send
+    //    `session/set_mode` -> `"default"` on the wire and strip `bypassPermissions` from options.
+    {
+        let adapter =
+            write_mock_claude_adapter(dir.path(), "mock-claude-resume-bypass", "resume_bypass");
+        let settings_store = SettingsStore::new(dir.path().join("rb.settings.json"));
+        let mut global = GlobalSettings::default();
+        global.providers.get_mut("claude-code").unwrap().binary_path =
+            adapter.to_string_lossy().into_owned();
+        settings_store.save(&global).expect("save");
+
+        let index_store = ThreadIndexStore::new(dir.path().join("rb.index.json"));
+        index_store
+            .upsert(ResumableThreadRow {
+                execution_id: "desktop.exec.claude.bypass".into(),
+                harness: "claude-code".into(),
+                acp_session_id: "claude-sess-bypass".into(),
+                cwd_digest: compute_cwd_digest(&workspace),
+                title: safe_persisted_thread_title("claude-code"),
+                status: "waiting".into(),
+                base_sha: None,
+                head_sha: None,
+                active_source: ActiveSource::CliLogin,
+                updated_at: now_iso8601_utc(),
+            })
+            .expect("upsert");
+
+        let runtime = AcpRuntime::with_stores(
+            settings_store,
+            index_store,
+            Arc::new(InMemoryKeychain::new()),
+        );
+        let resumed = runtime.resume("desktop.exec.claude.bypass");
+        assert!(resumed.ok, "resume failed: {resumed:?}");
+
+        let rpc = read_rpc_log(dir.path(), "mock-claude-resume-bypass");
+        let set_mode_calls: Vec<&Value> = rpc
+            .iter()
+            .filter(|m| m.get("method").and_then(Value::as_str) == Some("session/set_mode"))
+            .collect();
+        assert_eq!(
+            set_mode_calls.len(),
+            1,
+            "expected wire session/set_mode downgrade on resume"
+        );
+        assert_eq!(set_mode_calls[0]["params"]["sessionId"], "claude-sess-bypass");
+        assert_eq!(set_mode_calls[0]["params"]["modeId"], "default");
+
+        let threads = runtime.threads();
+        let mode_opt = threads[0]
+            .config_options
+            .iter()
+            .find(|opt| opt.id == "mode")
+            .expect("mode option");
+        let ids: Vec<&str> = mode_opt.options.iter().map(|c| c.id.as_str()).collect();
+        assert!(!ids.contains(&"bypassPermissions"));
+        assert_eq!(mode_opt.current_value.as_deref(), Some("default"));
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    // 2. `session/load` auth refusal maps to `auth_required`, not `resume_unavailable`.
+    {
+        let adapter =
+            write_mock_claude_adapter(dir.path(), "mock-claude-resume-auth", "resume_auth_error");
+        let settings_store = SettingsStore::new(dir.path().join("ra.settings.json"));
+        let mut global = GlobalSettings::default();
+        let cfg = global.providers.get_mut("claude-code").unwrap();
+        cfg.binary_path = adapter.to_string_lossy().into_owned();
+        cfg.claude_api_key_only = true;
+        settings_store.save(&global).expect("save");
+
+        let index_store = ThreadIndexStore::new(dir.path().join("ra.index.json"));
+        index_store
+            .upsert(ResumableThreadRow {
+                execution_id: "desktop.exec.claude.ra".into(),
+                harness: "claude-code".into(),
+                acp_session_id: "claude-sess-ra".into(),
+                cwd_digest: compute_cwd_digest(&workspace),
+                title: safe_persisted_thread_title("claude-code"),
+                status: "waiting".into(),
+                base_sha: None,
+                head_sha: None,
+                active_source: ActiveSource::Keychain,
+                updated_at: now_iso8601_utc(),
+            })
+            .expect("upsert");
+
+        let runtime = AcpRuntime::with_stores(
+            settings_store,
+            index_store,
+            Arc::new(InMemoryKeychain::new()),
+        );
+        let resumed = runtime.resume("desktop.exec.claude.ra");
+        assert!(!resumed.ok);
+        assert_eq!(resumed.reason.as_deref(), Some("auth_required"));
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+}
+
+#[test]
+fn claude_default_mode_prompt_auth_error_marks_signed_in_false_and_hide_signed_out_refuses_new() {
+    let _lock = env_lock();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace = dir.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("mkdir workspace");
+    let app_data = dir.path().join("appdata");
+    let (server, token) = start_mock_authority();
+    write_handoff_file(&app_data, server.addr, &token);
+
+    let mock_claude = write_mock_claude_cli(dir.path());
+    let mut env = EnvGuard::new();
+    env.set("HOME", Some(app_data.to_str().unwrap()));
+    env.set("LOCALAPPDATA", None);
+    env.set("NOUS_HARNESS", Some("claude-code"));
+    env.set("NOUS_HARNESS_CWD", Some(workspace.to_str().unwrap()));
+    env.set("CLAUDE_CODE_EXECUTABLE", Some(mock_claude.to_str().unwrap()));
+
+    // 1. Default mode (`claudeApiKeyOnly = false`): real `claude-agent-acp` succeeds on
+    //    `session/new` when signed out and throws `-32000 Authentication required` on
+    //    `session/prompt`. Readiness MUST flip to `signed_in == Some(false)`.
+    {
+        let adapter = write_mock_claude_adapter(
+            dir.path(),
+            "mock-claude-prompt-auth",
+            "auth_error_on_prompt",
+        );
+        let settings_store = SettingsStore::new(dir.path().join("pa.settings.json"));
+        let mut global = GlobalSettings::default();
+        let cfg = global.providers.get_mut("claude-code").unwrap();
+        cfg.binary_path = adapter.to_string_lossy().into_owned();
+        cfg.claude_api_key_only = false;
+        settings_store.save(&global).expect("save");
+
+        let runtime = AcpRuntime::with_stores(
+            settings_store,
+            ThreadIndexStore::new(dir.path().join("pa.index.json")),
+            Arc::new(InMemoryKeychain::new()),
+        );
+        let opened = runtime.open("us25-prompt-auth");
+        assert!(opened.ok, "default-mode session/new should succeed: {opened:?}");
+        let exec_id = opened.execution_id.unwrap();
+
+        let prompted = runtime.prompt(&exec_id, "hello while signed out");
+        assert!(!prompted.ok);
+        assert_eq!(prompted.reason.as_deref(), Some("auth_required"));
+
+        let readiness = runtime.harness_readiness_map(&global);
+        assert_eq!(
+            readiness.get("claude-code").copied().flatten(),
+            Some(false),
+            "readiness must report signed_in = Some(false) after session/prompt auth_required"
+        );
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    // 2. `--hide-claude-auth` signed-out `session/new` message + `startupFailureReason`.
+    for (name, mode, api_key_only) in [
+        ("mock-claude-hide-out", "auth_error_hide_signed_out", true),
+        ("mock-claude-org-pin", "auth_error_org_pin", false),
+    ] {
+        let adapter = write_mock_claude_adapter(dir.path(), name, mode);
+        let settings_store = SettingsStore::new(dir.path().join(format!("{name}.settings.json")));
+        let mut global = GlobalSettings::default();
+        let cfg = global.providers.get_mut("claude-code").unwrap();
+        cfg.binary_path = adapter.to_string_lossy().into_owned();
+        cfg.claude_api_key_only = api_key_only;
+        settings_store.save(&global).expect("save");
+
+        let runtime = AcpRuntime::with_stores(
+            settings_store,
+            ThreadIndexStore::new(dir.path().join(format!("{name}.index.json"))),
+            Arc::new(InMemoryKeychain::new()),
+        );
+        let opened = runtime.open("us25-auth-nuance");
+        assert!(!opened.ok, "{name} must fail");
+        assert_eq!(opened.reason.as_deref(), Some("auth_required"), "{name}");
+        if api_key_only {
+            let dump = read_env_dump(dir.path(), name);
+            assert_eq!(dump["argv"], json!(["--hide-claude-auth"]));
+        }
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+}
+
+#[test]
+fn settings_store_apply_update_enforces_claude_api_key_only_provenance_and_rejects_other_providers()
+{
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = SettingsStore::new(dir.path().join("settings.json"));
+    let empty_readiness = BTreeMap::new();
+
+    // Default provenance is `Default`, value is `false`.
+    let view0 = store
+        .view(None, &empty_readiness, |_| None)
+        .expect("default view");
+    assert!(!view0.effective.providers["claude-code"].claude_api_key_only);
+    assert_eq!(
+        view0
+            .effective
+            .provenance
+            .get("providers.claude-code.claudeApiKeyOnly"),
+        Some(&SettingProvenance::Default)
+    );
+
+    // Global update flips `claudeApiKeyOnly` to `true` with `Global` provenance.
+    let mut global_patch = BTreeMap::new();
+    global_patch.insert(
+        "claude-code".into(),
+        ProviderSettingsPatch {
+            claude_api_key_only: Some(true),
+            ..Default::default()
+        },
+    );
+    store
+        .apply_update(SettingsUpdateInput {
+            providers: global_patch,
+            ..Default::default()
+        })
+        .expect("global claudeApiKeyOnly update");
+    let view_global = store
+        .view(None, &empty_readiness, |_| None)
+        .expect("global view");
+    assert!(view_global.effective.providers["claude-code"].claude_api_key_only);
+    assert_eq!(
+        view_global
+            .effective
+            .provenance
+            .get("providers.claude-code.claudeApiKeyOnly"),
+        Some(&SettingProvenance::Global)
+    );
+
+    // Project override flips `claudeApiKeyOnly` back to `false` with `Project` provenance.
+    let mut proj_patch = BTreeMap::new();
+    proj_patch.insert(
+        "claude-code".into(),
+        ProviderSettingsPatch {
+            claude_api_key_only: Some(false),
+            ..Default::default()
+        },
+    );
+    store
+        .apply_update(SettingsUpdateInput {
+            project_id: Some("proj-claude".into()),
+            providers: proj_patch,
+            ..Default::default()
+        })
+        .expect("project claudeApiKeyOnly update");
+    let view_proj = store
+        .view(Some("proj-claude"), &empty_readiness, |_| None)
+        .expect("project view");
+    assert!(!view_proj.effective.providers["claude-code"].claude_api_key_only);
+    assert_eq!(
+        view_proj
+            .effective
+            .provenance
+            .get("providers.claude-code.claudeApiKeyOnly"),
+        Some(&SettingProvenance::Project)
+    );
+
+    // Both `Some(false)` and `Some(true)` MUST be rejected on non-`claude-code` providers
+    // in BOTH global and project patches.
+    for val in [false, true] {
+        for project_id in [None, Some("proj-claude".to_string())] {
+            let mut bad_providers = BTreeMap::new();
+            bad_providers.insert(
+                "cursor-agent".into(),
+                ProviderSettingsPatch {
+                    claude_api_key_only: Some(val),
+                    ..Default::default()
+                },
+            );
+            let err = store
+                .apply_update(SettingsUpdateInput {
+                    project_id,
+                    providers: bad_providers,
+                    ..Default::default()
+                })
+                .expect_err("non-claude provider must reject claudeApiKeyOnly");
+            assert_eq!(
+                err,
+                SettingsError::InvalidPolicy("claude_api_key_only_only_valid_on_claude_code")
+            );
+        }
+    }
+
+    let final_view = store
+        .view(Some("proj-claude"), &empty_readiness, |_| None)
+        .expect("final view");
+    assert!(
+        !final_view
+            .effective
+            .provenance
+            .contains_key("providers.cursor-agent.claudeApiKeyOnly"),
+        "rejected patch must never pollute provenance"
+    );
 }
