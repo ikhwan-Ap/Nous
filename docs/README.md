@@ -1,6 +1,6 @@
 # Nous Documentation
 
-Current product documentation. No historical ledgers or superseded plans are advertised here.
+Current product documentation. The root [README](../README.md) carries setup, status, and the delivery-wave summary; this index lists the supporting documents. The 2026 execution history is kept as a read-only archive and is not authoritative.
 
 ## Product
 
@@ -25,6 +25,16 @@ Current product documentation. No historical ledgers or superseded plans are adv
 |---|---|
 | `mcp/MCP_LAYER_FOLDERS.md` | Workspace folder layout for agent-owned directories |
 
+## Plans
+
+| Document | Purpose |
+|---|---|
+| `plans/NOUS_MASTER_PLAN.md` | Active execution plan, lane status, and ratified constraints |
+| `plans/archive/NOUS_MASTER_PLAN_HISTORY_2026.md` | Read-only archive of completed 2026 checkpoint and slice logs |
+| `plans/lanes/EIGHT_GAP_LANE.md` | Eight-gap lane tracker |
+| `carbon-plan/PLAN.md` | Carbon work-package plan (WP-01..WP-18); `SCHEDULE.md`, `REPORT-TEMPLATE.md`, per-package `WP-*.md`, and owner decisions under `inputs/` |
+| `t3-comparison.md` | Comparison notes against t3code |
+
 ## Local operations
 
 | Document | Purpose |
@@ -37,5 +47,6 @@ Current product documentation. No historical ledgers or superseded plans are adv
 |---|---|
 | `plans/contracts/NOUS_LIFECYCLE_CONTRACT_V1.md` | Lifecycle contract (v1) |
 | `plans/contracts/CLAUDE_CODE_HOST_ADAPTER_V1.md` | Frozen Claude hook/event reference contract |
-| `plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md` | H0 Tauri/Rust operation, ownership, transient transport, identity, recovery, and acceptance baseline (implementation pending) |
+| `plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md` | H0 Tauri/Rust operation, ownership, transient transport, identity, recovery, and acceptance baseline (partially implemented: the ACP desk, supervisor, and Golden-Path proof are on `main`; PTY identity binding and PTY context delivery remain open) |
+| `plans/contracts/NOUS_ACP_DESK_VS_HOST_CONTROL.md` | Decision record separating the ACP desk from the H0 host-control path |
 | `plans/contracts/NOUS_ARTIFACT_POINTER_V1.md` | Artifact pointer contract |
