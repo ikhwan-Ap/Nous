@@ -81,9 +81,10 @@ test('the documentation guard scans a real population', () => {
   assert.ok(DOC_FILES.length > 10, `expected a populated docs scan, got ${DOC_FILES.length}`);
   assert.ok(DOC_FILES.includes('README.md'), 'the root README must be in scope');
   assert.ok(DOC_FILES.includes('docs/README.md'), 'the docs index must be in scope');
+  assert.ok(DOC_FILES.includes('AGENTS.md'), 'root governance doc must be in scope');
   assert.ok(
-    DOC_FILES.includes('.claude/skills/nous-lifecycle/SKILL.md'),
-    'governance skills must be in scope',
+    DOC_FILES.includes('docs/contributing/SUBAGENTS.md'),
+    'delegated-work protocol must be in scope',
   );
 });
 
@@ -173,8 +174,12 @@ test('owned docs carry no obsolete workspace version label as current identity',
   // Dated change-log rows are exempt: they record what was true on their date,
   // and rewriting them would falsify the history they exist to preserve.
   const offenders: string[] = [];
+  let scanned = 0;
   for (const rel of VERSION_LABEL_SCOPE) {
-    const lines = readFileSync(join(ROOT, rel), 'utf8').split('\n');
+    const abs = join(ROOT, rel);
+    if (!existsSync(abs)) continue;
+    scanned += 1;
+    const lines = readFileSync(abs, 'utf8').split('\n');
     let inChangeLog = false;
     for (const [index, line] of lines.entries()) {
       if (/^##\s+\d*\.?\s*Change log/i.test(line)) inChangeLog = true;
@@ -183,6 +188,7 @@ test('owned docs carry no obsolete workspace version label as current identity',
       if (/\bv1[45]\b/i.test(line)) offenders.push(`${rel}:${index + 1}`);
     }
   }
+  assert.ok(scanned >= 5, `expected owned docs to be scanned, got ${scanned}`);
   assert.deepEqual(offenders, [], 'obsolete v14/v15 labels must not present as current version identity');
 });
 

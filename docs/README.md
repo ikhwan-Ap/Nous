@@ -1,6 +1,6 @@
 # Nous Documentation
 
-Current product documentation. The root [README](../README.md) carries setup and a short status table; the detailed status and delivery-wave log is in [`STATUS.md`](STATUS.md); this index lists the supporting documents. The 2026 execution history is kept as a read-only archive and is not authoritative.
+Current product documentation. The root [README](../README.md) carries setup and a short status table; the detailed status and delivery-wave log is in [`STATUS.md`](STATUS.md); this index lists the supporting documents. Older 2026 execution history remains in Git history and is not authoritative.
 
 ## Product
 
@@ -26,16 +26,13 @@ Current product documentation. The root [README](../README.md) carries setup and
 |---|---|
 | `mcp/MCP_LAYER_FOLDERS.md` | Workspace folder layout for agent-owned directories |
 
-## Plans
+## Plans & Decisions
 
 | Document | Purpose |
 |---|---|
 | `plans/NOUS_MASTER_PLAN.md` | Active execution plan, lane status, and ratified constraints |
-| `plans/archive/NOUS_MASTER_PLAN_HISTORY_2026.md` | Read-only archive of completed 2026 checkpoint and slice logs |
-| `plans/lanes/EIGHT_GAP_LANE.md` | Eight-gap lane tracker |
-| `carbon-plan/PLAN.md` | Carbon work-package plan (WP-01..WP-18); `SCHEDULE.md`, `REPORT-TEMPLATE.md`, per-package `WP-*.md`, and owner decisions under `inputs/` |
-| `carbon-plan/inputs/adit-oq7-waiver.md` | Owner waiver of `OQ-7` (2026-12-08 05:10 WIB): mock-only proof accepted for `WP-05`/`US-09`; live grok smoke deferred |
-| `t3-comparison.md` | Comparison notes against t3code |
+| `decisions/adit-oq7-waiver.md` | Owner waiver of `OQ-7` (2026-12-08 05:10 WIB): mock-only proof accepted for `WP-05`/`US-09`; live grok smoke deferred |
+| `contributing/SUBAGENTS.md` | Coordinator/subagent dispatch, review, fan-in, checkpoint, and documentation protocol |
 
 ## Local operations
 

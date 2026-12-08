@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -32,26 +33,24 @@ test('generic Nous procedures do not retain removed Composer or local token-stor
   ]) {
     assert.equal(existsSync(join(ROOT, path)), false, `${path} must not exist`);
   }
-  const lifecycle = readFileSync(
-    join(ROOT, '.claude/skills/nous-lifecycle/SKILL.md'),
-    'utf8',
-  );
-  assert.doesNotMatch(lifecycle, /composer-analysis-patterns|compose_context|synthesize_with_role/);
+  const lifecyclePath = join(ROOT, '.claude/skills/nous-lifecycle/SKILL.md');
+  if (existsSync(lifecyclePath)) {
+    const lifecycle = readFileSync(lifecyclePath, 'utf8');
+    assert.doesNotMatch(lifecycle, /composer-analysis-patterns|compose_context|synthesize_with_role/);
+  }
 });
 
-test('exactly the three Nous procedures remain', () => {
-  const retained = [
-    '.claude/skills/nous-lifecycle/SKILL.md',
-    '.claude/skills/nous-memory/SKILL.md',
-    '.claude/skills/nous-workspace/SKILL.md',
-  ];
-  for (const path of retained) {
-    assert.equal(existsSync(join(ROOT, path)), true, `${path} must remain`);
-  }
-  // Asserted under BOTH trees. The retained procedures moved to `.claude/skills`
-  // so the host discovers them; checking only the retired `skills/` tree would
-  // now pass vacuously, since that whole tree is gone — and would not notice a
-  // removed skill reappearing at the live path.
+test('retired skills trees and tracked .claude skills are absent', () => {
+  const trackedClaude = execFileSync('git', ['ls-files', '.claude'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  })
+    .split('\n')
+    .filter(Boolean);
+  assert.deepEqual(trackedClaude, [], '.claude/ must not be tracked in Git');
+
+  // Asserted under BOTH trees so neither the retired `skills/` tree nor a
+  // local `.claude/skills/` copy can resurrect removed skills.
   for (const removed of [
     'coding',
     'code-review',

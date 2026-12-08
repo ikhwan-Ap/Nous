@@ -427,12 +427,12 @@ function checkBackupFreshness(repoRoot: string): Finding[] {
   const findings: Finding[] = [];
   const dir = join(repoRoot, 'backups', 'postgresql');
   if (!existsSync(dir)) {
-    findings.push({ id: 'BACKUP_DIR_MISSING', severity: 'low', message: 'backups/postgresql/ not created yet; run scripts/db-backup.ps1' });
+    findings.push({ id: 'BACKUP_DIR_MISSING', severity: 'low', message: 'backups/postgresql/ not created yet; create a PostgreSQL backup with pg_dump' });
     return findings;
   }
   const files = readdirSync(dir).filter((f) => f.endsWith('.sql') || f.endsWith('.sql.gz'));
   if (files.length === 0) {
-    findings.push({ id: 'BACKUP_EMPTY', severity: 'low', message: 'backups/postgresql/ is empty; run scripts/db-backup.ps1' });
+    findings.push({ id: 'BACKUP_EMPTY', severity: 'low', message: 'backups/postgresql/ is empty; create a PostgreSQL backup with pg_dump' });
     return findings;
   }
   let newest = 0;
@@ -442,7 +442,7 @@ function checkBackupFreshness(repoRoot: string): Finding[] {
   }
   const ageHours = (Date.now() - newest) / 3600000;
   if (ageHours > 36) {
-    findings.push({ id: 'BACKUP_STALE', severity: 'medium', message: `latest backup is ${ageHours.toFixed(1)}h old (>36h); run scripts/db-backup.ps1` });
+    findings.push({ id: 'BACKUP_STALE', severity: 'medium', message: `latest backup is ${ageHours.toFixed(1)}h old (>36h); refresh PostgreSQL backups with pg_dump` });
   }
   return findings;
 }

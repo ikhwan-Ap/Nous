@@ -92,7 +92,7 @@ The Tauri host is the operator app. It shows the React workspace and, on the Wor
 # claude
 # (Or turn on "API key only" in Settings to pass `--hide-claude-auth` and use an API key, Bedrock, or Vertex.)
 
-# Grok Build CLI (`grok agent stdio`; `mock-proven only` / live CLI `UNPROVEN`; OQ-7 waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](docs/carbon-plan/inputs/adit-oq7-waiver.md)).
+# Grok Build CLI (`grok agent stdio`; `mock-proven only` / live CLI `UNPROVEN`; OQ-7 waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/decisions/adit-oq7-waiver.md`](docs/decisions/adit-oq7-waiver.md)).
 # curl -fsSL https://x.ai/cli/install.sh | bash
 # On a machine with a browser: grok login
 # On SSH or a remote VM: grok login --device-auth
@@ -146,7 +146,7 @@ Open the window. The Agent desk has a harness picker with installed, signed-in, 
 
 | Variable | Values | Effect |
 |---|---|---|
-| `NOUS_HARNESS` | `cursor-agent` (desk default), `agy`, `claude-code`, `grok-build` | Starting harness. `cursor-agent` uses `cursor-agent acp`. `agy` uses `agy acp` (shows `claude-*` badged `"third-party via agy"`, never default or fallback per `OQ-2`). `claude-code` uses `claude-agent-acp` (`CLAUDE_AGENT_ACP_PROTOCOL=v1`; default uses your own Claude Code login, or `--hide-claude-auth` when "API key only" is enabled; `bypassPermissions` & `allow_always` stripped; `180s` `session/load` / `60s` `session/new` timeouts; **`mock-proven only`**, live **`UNPROVEN`**, held from auto-fallback; PTY terminal lane frozen). `grok-build` uses `grok agent stdio` (no `--always-approve`; `20s` watchdog; **`mock-proven only`** / live `grok` CLI **`UNPROVEN`**; `OQ-7` waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](docs/carbon-plan/inputs/adit-oq7-waiver.md)). Never auto-invokes `login` / `--login`. The picker can change this while no thread is running. |
+| `NOUS_HARNESS` | `cursor-agent` (desk default), `agy`, `claude-code`, `grok-build` | Starting harness. `cursor-agent` uses `cursor-agent acp`. `agy` uses `agy acp` (shows `claude-*` badged `"third-party via agy"`, never default or fallback per `OQ-2`). `claude-code` uses `claude-agent-acp` (`CLAUDE_AGENT_ACP_PROTOCOL=v1`; default uses your own Claude Code login, or `--hide-claude-auth` when "API key only" is enabled; `bypassPermissions` & `allow_always` stripped; `180s` `session/load` / `60s` `session/new` timeouts; **`mock-proven only`**, live **`UNPROVEN`**, held from auto-fallback; PTY terminal lane frozen). `grok-build` uses `grok agent stdio` (no `--always-approve`; `20s` watchdog; **`mock-proven only`** / live `grok` CLI **`UNPROVEN`**; `OQ-7` waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/decisions/adit-oq7-waiver.md`](docs/decisions/adit-oq7-waiver.md)). Never auto-invokes `login` / `--login`. The picker can change this while no thread is running. |
 | `NOUS_CURSOR_MODEL` | one model id | Cursor only. Sent with `session/set_config_option` after the CLI advertises it. Unset leaves the provider default. An id the session did not list is not sent. |
 | `NOUS_K2_ADAPTER` | unset, `grok-build`, `cursor-agent`, `jev` | Unset leaves K2 unavailable (`agy`, empty, and unknown values fail closed). `grok-build` (`grok agent stdio`) and `cursor-agent` (`cursor-agent acp`) drive the local CLI through `architecture/src/lib/knowledge/k2-acp-adapter.ts` without `--always-approve`; the live `grok-build` run is deferred by the owner. `jev` is the System One HTTP seam. |
 | `NOUS_K2_JEV_ENDPOINT` | one `http(s)` URL | Used only when the adapter is `jev`. A list is refused. |
@@ -405,7 +405,7 @@ Stated plainly, because overstating them is the failure mode this project exists
 - **No automatic achievement.** Blocked until a trusted producer supplies current dependency fingerprints.
 - **No automatic knowledge ratification.** Publication, lineage retirement, and alias acceptance each require a reviewer identity that database constraints refuse to let a worker mint for itself. These stay human-driven by design.
 - **No wired three-purpose context compiler.** Pure compiler cores now exist for all three output purposes — orientation, frozen `task`, and capped `expansion` — plus a pure overview-v2 record mapper; the mapper translates only ungoverned `explicit_fact` items into P2 metadata and cannot satisfy mandatory P0 by itself. The compiled-context cache is production-wired: the task composer consumes it authority-first through the forward-only v2 store with exact-identity keys and payload-schema validation, and the registered `compiled_context_janitor` lane bounds its lifetime. ACP Turn 1 attaches `[Nous K5 Task Context v1]` via `context_bridge.rs`, and the frozen PTY path exposes `GET /api/host-control/start-context`, while live PTY consumed-byte proof and `expansion` delivery remain open. The task compiler has synthetic and single-repository project-derived measurements, neither of which closes representative sampling or activation.
-- **Multi-harness proof is mock-only.** `cursor-agent` and `agy` are supported over ACP and exercised against mock ACP servers by the Golden-Path proof; a headless real-turn smoke for Cursor exists (`scripts/acceptance/cursor-acp-real-turn-smoke.ts`), though this README does not claim a full live multi-harness acceptance pass. `claude-code` (US-25 phase 1, via `claude-agent-acp`) is `mock-proven only`, live `UNPROVEN`, and held from auto-fallback. `grok-build` is `mock-proven only`, live `UNPROVEN`, and held from auto-fallback; `OQ-7` was waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](docs/carbon-plan/inputs/adit-oq7-waiver.md). The separate Claude Code PTY terminal lane is frozen (`do not extend`).
+- **Multi-harness proof is mock-only.** `cursor-agent` and `agy` are supported over ACP and exercised against mock ACP servers by the Golden-Path proof; a headless real-turn smoke for Cursor exists (`scripts/acceptance/cursor-acp-real-turn-smoke.ts`), though this README does not claim a full live multi-harness acceptance pass. `claude-code` (US-25 phase 1, via `claude-agent-acp`) is `mock-proven only`, live `UNPROVEN`, and held from auto-fallback. `grok-build` is `mock-proven only`, live `UNPROVEN`, and held from auto-fallback; `OQ-7` was waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/decisions/adit-oq7-waiver.md`](docs/decisions/adit-oq7-waiver.md). The separate Claude Code PTY terminal lane is frozen (`do not extend`).
 - **No standalone desktop installer yet.** `v0.1` runs from source via `npm run desktop`. `src-tauri/tauri.conf.json` has `"bundle": { "active": false, "targets": [] }`, so running the desktop app requires the installed development toolchain/runtime. The website remains a visual and contract preview, not a competing host runtime.
 
 **In progress**
@@ -441,8 +441,7 @@ Nous currently remains one local product. After stability, a possible open-core/
 | `src-tauri/` | Rust/Tauri host: PTY, ACP runtime and drivers (`src/acp/`), OS keychain custody (`keychain.rs`), settings store, and `tests/` |
 | `scripts/` | Desktop supervisor, local doctor, security audit, project bootstrap, and `acceptance/` harnesses |
 | `config/graphify-presets/` | Graphify ignore presets per stack |
-| `docs/` | Product, architecture, plans, contracts, and the Carbon plan (see Documentation) |
-| `.claude/skills/` | Claude Code skills for the Nous lifecycle |
+| `docs/` | Product, architecture, plans, contracts, decisions, and contributor docs (see Documentation) |
 
 ## Security posture
 
@@ -469,14 +468,12 @@ Nous currently remains one local product. After stability, a possible open-core/
 | [`docs/architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md`](docs/architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md) | Deterministic context compiler and compiled-context cache |
 | [`docs/mcp/MCP_LAYER_FOLDERS.md`](docs/mcp/MCP_LAYER_FOLDERS.md) | Agent-owned workspace folder layout |
 | [`docs/plans/contracts/`](docs/plans/contracts/) | Versioned host, lifecycle, and artifact contracts, including the ACP desk vs. host-control ADR |
-| [`docs/carbon-plan/`](docs/carbon-plan/PLAN.md) | The Carbon work-package plan (WP-01..WP-18), schedule, and owner decisions in `inputs/` |
-| [`docs/plans/archive/`](docs/plans/archive/NOUS_MASTER_PLAN_HISTORY_2026.md) | Read-only 2026 execution history |
-| [`docs/t3-comparison.md`](docs/t3-comparison.md) | Comparison notes against t3code |
+| [`docs/decisions/adit-oq7-waiver.md`](docs/decisions/adit-oq7-waiver.md) | Owner waiver of `OQ-7` (mock-only proof accepted for `grok-build`; live grok smoke deferred) |
 | [`scripts/acceptance/README.md`](scripts/acceptance/README.md) | Guarded disposable PostgreSQL acceptance |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contributor setup, test commands, PR conventions, and AGPL-3.0-only terms |
 | [`SECURITY.md`](SECURITY.md) | Private vulnerability reporting, supported versions, and trust boundaries |
 | [`AGENTS.md`](AGENTS.md) | Product, authority, data-safety, workspace, and delivery governance |
-| [`SUBAGENTS.md`](SUBAGENTS.md) | Coordinator/subagent dispatch, review, fan-in, checkpoint, and documentation protocol |
+| [`docs/contributing/SUBAGENTS.md`](docs/contributing/SUBAGENTS.md) | Coordinator/subagent dispatch, review, fan-in, checkpoint, and documentation protocol |
 
 ## Contributing
 
