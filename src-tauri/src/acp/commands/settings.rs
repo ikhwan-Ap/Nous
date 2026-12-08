@@ -198,6 +198,9 @@ pub fn settings_update_impl(
     runtime: &AcpRuntime,
     patch: SettingsUpdateInput,
 ) -> Result<SettingsViewDto, Refusal> {
+    if runtime.is_state_poisoned() {
+        return Err(Refusal::HostUnavailable);
+    }
     let project_id = patch.project_id.clone();
     let bound_project = runtime.bound_project_id();
     let prev_global = runtime.settings_store().load().unwrap_or_default();
@@ -242,11 +245,13 @@ pub fn settings_update_impl(
 
         let next_policy = runtime_effective.permissions.to_permission_policy();
         if next_policy != prev_policy {
-            runtime.update_permission_policy(
-                next_policy.auto_allow_workspace,
-                next_policy.ask_pathless_commands,
-                Some(next_policy.ask_all_writes),
-            );
+            runtime
+                .try_update_permission_policy(
+                    next_policy.auto_allow_workspace,
+                    next_policy.ask_pathless_commands,
+                    Some(next_policy.ask_all_writes),
+                )
+                .map_err(|_| Refusal::HostUnavailable)?;
         }
 
         let next_auto_fb = runtime_effective.fallback.auto_fallback_enabled;
@@ -410,6 +415,9 @@ pub fn diagnostics_snapshot_impl(
     runtime: &AcpRuntime,
     project_id: Option<&str>,
 ) -> Result<DiagnosticsSnapshotDto, Refusal> {
+    if runtime.is_state_poisoned() {
+        return Err(Refusal::HostUnavailable);
+    }
     let view = settings_get_impl(runtime, project_id)?;
     let statuses = provider_status_impl(runtime, project_id)?;
     let kc_status = runtime.keychain().probe_availability();

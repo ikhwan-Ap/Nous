@@ -1,6 +1,6 @@
 //! ACP JSON-RPC framing, path normalization, tool classification, and prompt updates.
 
-use super::{AcpRuntime, Message};
+use super::{AcpRuntime, Message, HOST_STATE_POISONED};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::Path;
@@ -38,44 +38,38 @@ impl AcpRuntime {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let id = {
-            let mut next = self.shared.next_id.lock().expect("acp id");
-            let id = *next;
-            *next += 1;
-            id
-        };
+        self.shared.check_not_poisoned().map_err(str::to_string)?;
         let (sender, receiver): (Sender<Value>, Receiver<Value>) = mpsc::channel();
-        self.shared
-            .pending
-            .lock()
-            .expect("acp pending")
-            .insert(id, sender);
-        if let Some(execution_id) = active_execution {
-            let mut threads = self.shared.threads.lock().expect("acp threads");
-            if let Some(thread) = threads
-                .iter_mut()
-                .find(|thread| thread.execution_id == execution_id)
-            {
-                thread.active_prompt_rpc_id = Some(id);
-            }
-        }
-        let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        if self.write_line(&line.to_string()).is_err() {
-            self.shared
-                .pending
-                .lock()
-                .expect("acp pending")
-                .remove(&id);
+        let id = {
+            let mut rt = self.shared.lock_runtime().map_err(str::to_string)?;
+            let id = rt.next_id;
+            rt.next_id += 1;
+            rt.pending.insert(id, sender);
             if let Some(execution_id) = active_execution {
-                let mut threads = self.shared.threads.lock().expect("acp threads");
-                if let Some(thread) = threads
+                if let Some(thread) = rt
+                    .threads
                     .iter_mut()
-                    .find(|thread| thread.execution_id == execution_id && thread.active_prompt_rpc_id == Some(id))
+                    .find(|thread| thread.execution_id == execution_id)
                 {
-                    thread.active_prompt_rpc_id = None;
+                    thread.active_prompt_rpc_id = Some(id);
                 }
             }
-            return Err("not_running".into());
+            id
+        };
+        let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        if let Err(reason) = self.write_line(&line.to_string()) {
+            if let Ok(mut rt) = self.shared.lock_runtime() {
+                rt.pending.remove(&id);
+                if let Some(execution_id) = active_execution {
+                    if let Some(thread) = rt.threads.iter_mut().find(|thread| {
+                        thread.execution_id == execution_id
+                            && thread.active_prompt_rpc_id == Some(id)
+                    }) {
+                        thread.active_prompt_rpc_id = None;
+                    }
+                }
+            }
+            return Err(reason.into());
         }
         let result = match receiver.recv_timeout(timeout) {
             Ok(value) => {
@@ -94,58 +88,68 @@ impl AcpRuntime {
                 }
             }
             Err(_) => {
-                self.shared
-                    .pending
-                    .lock()
-                    .expect("acp pending")
-                    .remove(&id);
-                Err("harness_timeout".into())
+                let poisoned = match self.shared.lock_runtime() {
+                    Ok(mut rt) => {
+                        rt.pending.remove(&id);
+                        false
+                    }
+                    Err(_) => true,
+                };
+                if poisoned || self.shared.is_poisoned() {
+                    Err(HOST_STATE_POISONED.into())
+                } else {
+                    Err("harness_timeout".into())
+                }
             }
         };
         if let Some(execution_id) = active_execution {
-            let mut threads = self.shared.threads.lock().expect("acp threads");
-            if let Some(thread) = threads
-                .iter_mut()
-                .find(|thread| thread.execution_id == execution_id && thread.active_prompt_rpc_id == Some(id))
-            {
+            let Ok(mut rt) = self.shared.lock_runtime() else {
+                return Err(HOST_STATE_POISONED.into());
+            };
+            if let Some(thread) = rt.threads.iter_mut().find(|thread| {
+                thread.execution_id == execution_id && thread.active_prompt_rpc_id == Some(id)
+            }) {
                 thread.active_prompt_rpc_id = None;
             }
         }
         result
     }
 
-    pub(in crate::acp) fn notify(&self, method: &str, params: Value) -> Result<(), ()> {
+    pub(in crate::acp) fn notify(&self, method: &str, params: Value) -> Result<(), &'static str> {
         let line = json!({ "jsonrpc": "2.0", "method": method, "params": params });
         self.write_line(&line.to_string())
     }
 
-    pub(in crate::acp) fn write_line(&self, line: &str) -> Result<(), ()> {
-        let mut stdin = self.shared.stdin.lock().expect("acp stdin");
-        let stdin = stdin.as_mut().ok_or(())?;
-        stdin.write_all(line.as_bytes()).map_err(|_| ())?;
-        stdin.write_all(b"\n").map_err(|_| ())?;
-        stdin.flush().map_err(|_| ())
+    pub(in crate::acp) fn write_line(&self, line: &str) -> Result<(), &'static str> {
+        let mut stdin = self.shared.lock_stdin()?;
+        let stdin = stdin.as_mut().ok_or("not_running")?;
+        stdin.write_all(line.as_bytes()).map_err(|_| "not_running")?;
+        stdin.write_all(b"\n").map_err(|_| "not_running")?;
+        stdin.flush().map_err(|_| "not_running")
     }
 
-    pub(in crate::acp) fn on_line(self: &Arc<Self>, line: &str) {
+    /// Process one incoming JSON-RPC stdout line. Returns `false` when host
+    /// runtime state is poisoned so the reader loop exits cleanly.
+    pub(in crate::acp) fn on_line(self: &Arc<Self>, line: &str) -> bool {
+        if self.shared.is_poisoned() {
+            return false;
+        }
         let Ok(message) = serde_json::from_str::<Value>(line) else {
-            return;
+            return true;
         };
         if message.get("method").is_some() && message.get("id").is_some() {
             self.answer_agent(&message);
-            return;
+            return !self.shared.is_poisoned();
         }
         if let Some(id) = message.get("id").and_then(|value| value.as_i64()) {
-            if let Some(sender) = self
-                .shared
-                .pending
-                .lock()
-                .expect("acp pending")
-                .remove(&id)
-            {
+            let Ok(mut rt) = self.shared.lock_runtime() else {
+                return false;
+            };
+            if let Some(sender) = rt.pending.remove(&id) {
+                drop(rt);
                 let _ = sender.send(message);
             }
-            return;
+            return true;
         }
         let method = message
             .get("method")
@@ -155,7 +159,7 @@ impl AcpRuntime {
         match method {
             "session/update" => {
                 let Some(update) = params.get("update") else {
-                    return;
+                    return true;
                 };
                 let session_id = params
                     .get("sessionId")
@@ -168,6 +172,7 @@ impl AcpRuntime {
             "_x.ai/sessions/changed" => self.handle_xai_sessions_changed(params),
             _ => {}
         }
+        !self.shared.is_poisoned()
     }
 
     fn answer_agent(self: &Arc<Self>, message: &Value) {

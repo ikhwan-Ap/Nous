@@ -39,7 +39,12 @@ pub async fn acp_context_status(
         return Err(Refusal::UnauthorizedWindow);
     }
     let runtime = Arc::clone(acp.inner());
-    tauri::async_runtime::spawn_blocking(move || runtime.context_status(execution_id.as_deref()))
-        .await
-        .map_err(|_| Refusal::HostUnavailable)
+    tauri::async_runtime::spawn_blocking(move || {
+        if runtime.is_state_poisoned() {
+            return Err(Refusal::HostUnavailable);
+        }
+        Ok(runtime.context_status(execution_id.as_deref()))
+    })
+    .await
+    .map_err(|_| Refusal::HostUnavailable)?
 }

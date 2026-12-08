@@ -42,14 +42,16 @@ pub async fn acp_permission_policy(
     }
     let runtime = Arc::clone(acp.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        runtime.update_permission_policy(
-            auto_allow_workspace,
-            ask_pathless_commands,
-            ask_all_writes,
-        )
+        runtime
+            .try_update_permission_policy(
+                auto_allow_workspace,
+                ask_pathless_commands,
+                ask_all_writes,
+            )
+            .map_err(|_| Refusal::HostUnavailable)
     })
     .await
-    .map_err(|_| Refusal::HostUnavailable)
+    .map_err(|_| Refusal::HostUnavailable)?
 }
 
 #[tauri::command]
