@@ -5,7 +5,104 @@ import React from 'react';
 import { Link, useInRouterContext } from 'react-router-dom';
 import { ChevronDown, ChevronRight, Database, ExternalLink, GitCommitHorizontal, Shield } from 'lucide-react';
 import type { AgentThread, RecordedActivity, ThreadRecordedFactCategory } from '@/lib/acp-desk';
+import { harnessDisplayLabel } from '@/lib/settings-logic';
 import { shortExecutionId } from '@/components/workspace/AgentThreadSidebar';
+
+export interface ContextCapsuleChipDescriptor {
+  readonly label: string;
+  readonly title: string;
+  readonly carried: boolean;
+  readonly statusAttr: 'carried' | 'attached' | 'none';
+}
+
+/**
+ * Plain-language description of whether prior/task context was carried into
+ * this thread, driven strictly by host-emitted `handoffContext` and K5 status.
+ * Keeps `k5CapsuleId` available in `title` (tooltip) without leaking jargon
+ * into the visible chip label.
+ */
+export function describeContextCapsuleChip(
+  thread: Pick<AgentThread, 'k5Attached' | 'k5CapsuleId' | 'handoffContext'>,
+): ContextCapsuleChipDescriptor {
+  const k5Attached = thread.k5Attached === true && Boolean(thread.k5CapsuleId);
+  const capsuleId = thread.k5CapsuleId ?? null;
+  const handoff = thread.handoffContext ?? null;
+
+  if (handoff) {
+    const parts: string[] = [];
+    if (handoff.includesTask) parts.push('task');
+    if (handoff.turnCount > 0) {
+      parts.push(`${handoff.turnCount} ${handoff.turnCount === 1 ? 'turn' : 'turns'}`);
+    }
+    if (handoff.activeDecisionCount > 0 && handoff.supersededDecisionCount > 0) {
+      parts.push(
+        `${handoff.activeDecisionCount} ${handoff.activeDecisionCount === 1 ? 'decision' : 'decisions'}, ${handoff.supersededDecisionCount} stale`,
+      );
+    } else if (handoff.activeDecisionCount > 0) {
+      parts.push(
+        `${handoff.activeDecisionCount} ${handoff.activeDecisionCount === 1 ? 'decision' : 'decisions'}`,
+      );
+    } else if (handoff.supersededDecisionCount > 0) {
+      parts.push(
+        `${handoff.supersededDecisionCount} stale ${handoff.supersededDecisionCount === 1 ? 'decision' : 'decisions'}`,
+      );
+    }
+    if (handoff.includesOpenItems) parts.push('open items');
+    if (handoff.touchedPathCount > 0) {
+      parts.push(`${handoff.touchedPathCount} ${handoff.touchedPathCount === 1 ? 'file' : 'files'}`);
+    }
+
+    const fromLabel = handoff.fromHarness ? harnessDisplayLabel(handoff.fromHarness) : '';
+    if (parts.length > 0) {
+      const label = fromLabel
+        ? `Context carried from ${fromLabel} (${parts.join(', ')})`
+        : `Context carried (${parts.join(', ')})`;
+      const baseTitle = fromLabel
+        ? `Context carried from ${fromLabel}`
+        : 'Context carried from prior thread';
+      return {
+        label,
+        title: capsuleId ? `${baseTitle} · Capsule: ${capsuleId}` : baseTitle,
+        carried: true,
+        statusAttr: 'carried',
+      };
+    }
+
+    if (k5Attached && capsuleId) {
+      return {
+        label: 'Task context attached (no prior turns carried)',
+        title: `Task context capsule: ${capsuleId}`,
+        carried: true,
+        statusAttr: 'attached',
+      };
+    }
+
+    return {
+      label: 'No prior context carried',
+      title: fromLabel
+        ? `Continued from ${fromLabel}; no prior turns, decisions, or files recorded`
+        : 'No prior context carried',
+      carried: false,
+      statusAttr: 'none',
+    };
+  }
+
+  if (k5Attached && capsuleId) {
+    return {
+      label: 'Task context attached',
+      title: `Task context capsule: ${capsuleId}`,
+      carried: true,
+      statusAttr: 'attached',
+    };
+  }
+
+  return {
+    label: 'No prior context carried',
+    title: 'No prior context carried',
+    carried: false,
+    statusAttr: 'none',
+  };
+}
 
 export const TWO_CHANNEL_EXPLAINER =
   'Live messages, thinking & diffs stay in this local window; Nous persists bounded SHAs, paths & digests for resumable proof.' as const;
@@ -69,8 +166,7 @@ export function AgentRecordedPanel({
   const [expanded, setExpanded] = React.useState(defaultExpanded);
   const bodyId = React.useId();
 
-  const k5Attached = thread.k5Attached === true && Boolean(thread.k5CapsuleId);
-  const capsulePrefix = thread.k5CapsuleId ? thread.k5CapsuleId.slice(0, 16) : null;
+  const capsuleChip = describeContextCapsuleChip(thread);
   const activeHeadSha = thread.gitSnapshot?.headSha ?? thread.headSha ?? null;
   const activeBaseSha = thread.gitSnapshot?.baseSha ?? thread.baseSha ?? null;
   const liveFacts = thread.recordedFacts ?? [];
@@ -106,17 +202,15 @@ export function AgentRecordedPanel({
           </button>
 
           <span
-            data-k5-status={k5Attached ? 'attached' : 'v1-only'}
+            data-k5-status={capsuleChip.statusAttr}
             className={
-              k5Attached
+              capsuleChip.carried
                 ? 'rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-px font-mono text-[10px] text-emerald-700 dark:text-emerald-300'
                 : 'rounded-full border border-border bg-background px-2 py-px font-mono text-[10px] text-muted-foreground'
             }
-            title={thread.k5CapsuleId ?? 'V1 identity admission only'}
+            title={capsuleChip.title}
           >
-            {k5Attached && capsulePrefix
-              ? `K5 Task Capsule Active · ${capsulePrefix}`
-              : 'V1 Identity Only'}
+            {capsuleChip.label}
           </span>
 
           {thread.activeSource ? (

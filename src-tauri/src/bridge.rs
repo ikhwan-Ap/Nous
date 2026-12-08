@@ -290,6 +290,43 @@ impl HttpAdmissionAuthority {
         self.read_start_context_with_timeout(execution_id, session, START_CONTEXT_DEADLINE)
     }
 
+    /// Read the bounded project-scoped ratified/superseded decision snapshot
+    /// (`GET /api/lifecycle/decisions`) within [`START_CONTEXT_DEADLINE`].
+    /// Fails closed on any non-2xx status, outage, timeout, malformed payload,
+    /// or non-`"ready"` state so stale/unverified decisions are never served.
+    pub fn read_lifecycle_decisions_with_timeout(
+        &self,
+        session: &str,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, Refusal> {
+        if !is_usable_session(session) {
+            return Err(Refusal::IdentityMismatch);
+        }
+        let bounded = timeout.min(START_CONTEXT_DEADLINE);
+        let step = bounded.min(STEP_DEADLINE);
+        let total = bounded.min(TOTAL_DEADLINE);
+        let raw = self.exchange_with_bounds(
+            "GET",
+            "/api/lifecycle/decisions",
+            "",
+            session,
+            step,
+            total,
+            MAX_RESPONSE_BYTES,
+        )?;
+        let (status, body) = Self::api_reply(&raw)?;
+        if !(200..300).contains(&status) {
+            return Err(refusal_for_status(status));
+        }
+        let parsed: serde_json::Value =
+            serde_json::from_str(body.trim()).map_err(|_| Refusal::AuthorityUnavailable)?;
+        let object = parsed.as_object().ok_or(Refusal::AuthorityUnavailable)?;
+        if object.get("state").and_then(|v| v.as_str()) != Some("ready") {
+            return Err(Refusal::AuthorityUnavailable);
+        }
+        Ok(parsed)
+    }
+
     /// Bounded [`HttpAdmissionAuthority::read_start_context`] variant parameterized
     /// by timeout (clamped never to exceed [`START_CONTEXT_DEADLINE`] / [`STEP_DEADLINE`]).
     pub fn read_start_context_with_timeout(

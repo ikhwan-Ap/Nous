@@ -287,8 +287,19 @@ export interface ResumableThreadRow {
   readonly updatedAt: string;
 }
 
+export interface HandoffContextSummaryDto {
+  readonly fromHarness: string;
+  readonly includesTask: boolean;
+  readonly turnCount: number;
+  readonly activeDecisionCount: number;
+  readonly supersededDecisionCount: number;
+  readonly includesOpenItems: boolean;
+  readonly touchedPathCount: number;
+}
+
 export interface ContextStatusDto {
   readonly executionId: string;
   readonly k5Attached: boolean;
   readonly capsuleId?: string;
+  readonly handoff?: HandoffContextSummaryDto;
 }

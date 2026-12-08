@@ -13,6 +13,7 @@
 
 pub mod commands;
 pub mod context_bridge;
+pub(crate) mod handoff_capsule;
 pub(crate) mod harnesses;
 pub mod permissions;
 pub(crate) mod protocol;
@@ -25,6 +26,7 @@ pub mod turn_watchdog;
 pub mod types;
 
 pub use fallback::FALLBACK_REPLAY_CONFIRM_TIMEOUT;
+pub use handoff_capsule::HandoffContextSummaryDto;
 pub use turn_watchdog::{
     SystemTurnClock, TurnClock, TurnWatchdogConfig, DEFAULT_CANCEL_WAIT_TIMEOUT,
     DEFAULT_TURN_IDLE_TIMEOUT, DEFAULT_WATCHDOG_POLL_INTERVAL, REASON_HARNESS_KILLED_AFTER_CANCEL,
@@ -338,6 +340,8 @@ pub(in crate::acp) struct RuntimeState {
     pub(in crate::acp) app: Option<AppHandle>,
     pub(in crate::acp) active_source: ActiveSource,
     pub(in crate::acp) thread_active_sources: HashMap<String, ActiveSource>,
+    pub(in crate::acp) thread_handoff_summaries: HashMap<String, HandoffContextSummaryDto>,
+    pub(in crate::acp) thread_task_ids: HashMap<String, String>,
     pub(in crate::acp) grok_watchdogs: HashMap<String, GrokWatchdogState>,
     pub(in crate::acp) next_watchdog_token: u64,
     pub(in crate::acp) grok_watchdog_timeout: Duration,
@@ -599,6 +603,8 @@ impl AcpRuntime {
                     app: None,
                     active_source: ActiveSource::None,
                     thread_active_sources: HashMap::new(),
+                    thread_handoff_summaries: HashMap::new(),
+                    thread_task_ids: HashMap::new(),
                     grok_watchdogs: HashMap::new(),
                     next_watchdog_token: 1,
                     grok_watchdog_timeout: Duration::from_secs(GROK_PERMISSION_WATCHDOG_SECS),
@@ -1347,6 +1353,12 @@ impl AcpRuntime {
         if !usable_id(&execution_id) {
             return AcpReply::failure("authority_unavailable");
         }
+        let admitted_task_id = parsed
+            .get("taskId")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|id| usable_id(id))
+            .map(str::to_string);
         if let Some(admitted_project_id) = parsed
             .get("projectId")
             .or_else(|| parsed.pointer("/identity/projectId"))
@@ -1483,6 +1495,9 @@ impl AcpRuntime {
             let source = rt.active_source;
             rt.thread_active_sources
                 .insert(execution_id.clone(), source);
+            if let Some(tid) = admitted_task_id {
+                rt.thread_task_ids.insert(execution_id.clone(), tid);
+            }
             source
         };
         {
@@ -1614,7 +1629,7 @@ impl AcpRuntime {
             let authority = self.k5_authority();
             let attachment =
                 fetch_first_prompt_k5_context(&authority, execution_id, &session_token, k5_timeout);
-            {
+            let handoff_summary = {
                 let Ok(mut rt) = self.shared.lock_runtime() else {
                     return AcpReply::failure(HOST_STATE_POISONED);
                 };
@@ -1626,8 +1641,14 @@ impl AcpRuntime {
                     thread.k5_attached = attachment.k5_attached;
                     thread.k5_capsule_id = attachment.capsule_id.clone();
                 }
-            }
-            self.emit(attachment.status_dto(execution_id).emit_payload());
+                rt.thread_handoff_summaries.get(execution_id).cloned()
+            };
+            self.emit(
+                attachment
+                    .status_dto(execution_id)
+                    .with_handoff(handoff_summary)
+                    .emit_payload(),
+            );
             if let Some(k5_block) = attachment.context_block {
                 current_k5_block = Some(k5_block.clone());
                 prompt_blocks.push(json!({ "type": "text", "text": k5_block }));
@@ -2531,6 +2552,7 @@ impl AcpRuntime {
                 } else {
                     None
                 },
+                handoff: rt.thread_handoff_summaries.get(&thread.execution_id).cloned(),
             },
             None => ContextStatusDto::absent(execution_id.unwrap_or("")),
         }

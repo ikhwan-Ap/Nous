@@ -10,6 +10,7 @@ mod claude_us25;
 mod fallback_and_continuity;
 mod fixtures;
 mod grok_harness;
+mod handoff_capsule;
 mod options_and_context;
 mod permissions;
 mod poison_fail_closed;

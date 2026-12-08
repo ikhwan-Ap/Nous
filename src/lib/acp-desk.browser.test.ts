@@ -874,7 +874,10 @@ describe('ACP desk US-08 dark & light browser matrix', () => {
         await page.getByText('Proposed Plan').waitFor({ state: 'visible' });
 
         const recordedPanel = page.locator('[data-recorded-panel="true"]');
-        await recordedPanel.getByText(/K5 Task Capsule Active · cap-us08-abcdef1/).waitFor({ state: 'visible' });
+        const contextChip = recordedPanel.locator('[data-k5-status="attached"]');
+        await contextChip.waitFor({ state: 'visible' });
+        assert.equal((await contextChip.innerText()).trim(), 'Task context attached');
+        assert.equal(await contextChip.getAttribute('title'), 'Task context capsule: cap-us08-abcdef1234');
         await recordedPanel.getByText('source: cli_login').waitFor({ state: 'visible' });
         assert.equal(await recordedPanel.locator('a[href="/evidence"]').count(), 1);
         assert.equal(await recordedPanel.locator('a[href="/checks"]').count(), 1);

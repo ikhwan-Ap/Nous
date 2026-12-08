@@ -478,10 +478,28 @@ test('applyAcpUpdate tracks context_status, thread_continued, provider_fallback 
     toHarness: 'agy',
     activeSource: 'keychain',
     status: 'waiting',
+    handoff: {
+      fromHarness: 'cursor-agent',
+      includesTask: true,
+      turnCount: 3,
+      activeDecisionCount: 2,
+      supersededDecisionCount: 1,
+      includesOpenItems: true,
+      touchedPathCount: 4,
+    },
   });
   assert.equal(threads[0]?.priorExecutionId, 'desktop.exec.prev0');
   assert.equal(threads[0]?.harness, 'agy');
   assert.equal(threads[0]?.activeSource, 'keychain');
+  assert.deepEqual(threads[0]?.handoffContext, {
+    fromHarness: 'cursor-agent',
+    includesTask: true,
+    turnCount: 3,
+    activeDecisionCount: 2,
+    supersededDecisionCount: 1,
+    includesOpenItems: true,
+    touchedPathCount: 4,
+  });
   assert.equal(threads[0]?.recordedFacts?.some((f) => f.category === 'session'), true);
 
   threads = applyAcpUpdate(threads, {
@@ -492,13 +510,31 @@ test('applyAcpUpdate tracks context_status, thread_continued, provider_fallback 
   });
   assert.equal(threads[0]?.k5Attached, true);
   assert.equal(threads[0]?.k5CapsuleId, 'capsule-xyz-99');
+  // Existing handoffContext stays preserved across K5-only status updates and snapshot refreshes.
+  assert.equal(threads[0]?.handoffContext?.turnCount, 3);
+  threads = replaceThreads(
+    [{ executionId: 'desktop.exec.ctx1', title: 'Continued', status: 'waiting', harness: 'agy' }],
+    threads,
+  );
+  assert.equal(threads[0]?.handoffContext?.activeDecisionCount, 2);
 
   threads = applyContextStatus(threads, {
     executionId: 'desktop.exec.ctx1',
     k5Attached: false,
+    handoff: {
+      fromHarness: 'cursor-agent',
+      includesTask: true,
+      turnCount: 2,
+      activeDecisionCount: 1,
+      supersededDecisionCount: 0,
+      includesOpenItems: false,
+      touchedPathCount: 1,
+    },
   });
   assert.equal(threads[0]?.k5Attached, false);
   assert.equal(threads[0]?.k5CapsuleId, null);
+  assert.equal(threads[0]?.handoffContext?.turnCount, 2);
+  assert.equal(threads[0]?.handoffContext?.activeDecisionCount, 1);
 
   threads = applyAcpUpdate(threads, {
     executionId: 'desktop.exec.ctx1',

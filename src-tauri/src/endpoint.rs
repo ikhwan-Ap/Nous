@@ -133,6 +133,17 @@ impl LocalAdmissionAuthority {
             .read_start_context_with_timeout(execution_id, session, timeout)
     }
 
+    /// Read project-scoped ratified/superseded decisions directly from the
+    /// local service (`GET /api/lifecycle/decisions`) within a bounded timeout.
+    pub fn read_lifecycle_decisions_with_timeout(
+        &self,
+        session: &str,
+        timeout: std::time::Duration,
+    ) -> Result<serde_json::Value, Refusal> {
+        self.connect()?
+            .read_lifecycle_decisions_with_timeout(session, timeout)
+    }
+
     fn connect(&self) -> Result<HttpAdmissionAuthority, Refusal> {
         // Re-read for each admission attempt: server restart rotates its token.
         self.path

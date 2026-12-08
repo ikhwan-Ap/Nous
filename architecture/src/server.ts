@@ -32,6 +32,7 @@ import { createPostgresCompiledContextCache } from './lib/context/compiled-conte
 import { resolveRegisteredLifecycleProjectId } from './lib/lifecycle/project-identity.js';
 import { requestGraphifyRebuild, resolveRegisteredProjectIdOrThrow } from './lib/lifecycle/graphify-rebuild-request.js';
 import { readLifecycleOverview } from './lib/lifecycle/overview.js';
+import { readLifecycleDecisions } from './lib/lifecycle/decision-ledger-read.js';
 import { readRecentWork } from './lib/lifecycle/recent-work.js';
 import { appendNousEvent, ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger, withNousEventClient } from './lib/events/index.js';
 import { ensureBrowserSelectionsTable, cleanupOldSelections } from './lib/browser/index.js';
@@ -282,6 +283,7 @@ const routeHandlers: readonly RouteHandler[] = [
     isKnownProject,
     readOverview: (input) => readLifecycleOverview(input, { databaseUrl: env.NOUS_DATABASE_URL }),
     readRecentWork: (input) => readRecentWork(input, { databaseUrl: env.NOUS_DATABASE_URL }),
+    readDecisions: (input) => readLifecycleDecisions(input, { databaseUrl: env.NOUS_DATABASE_URL }),
   }),
   (req, res, { requestSession, requestProject }) => routeHostControlDispatch(req, res, {
     env,

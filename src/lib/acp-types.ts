@@ -4,12 +4,14 @@
  * transient IPC payloads.
  */
 
+import type { HandoffContextSummaryDto } from './settings-types';
+
 export const ACP_HARNESS_KINDS = ['grok-build', 'cursor-agent', 'agy', 'claude-code'] as const;
 export type AcpHarnessKind = (typeof ACP_HARNESS_KINDS)[number];
 
 export const CONTINUITY_HANDOFF_HEADER = '[Nous Continuity Handoff v1]' as const;
 export const CONTINUITY_HANDOFF_FOOTER = '[/Nous Continuity Handoff]' as const;
-export const MAX_CONTINUITY_HANDOFF_BYTES = 2_048 as const;
+export const MAX_CONTINUITY_HANDOFF_BYTES = 12_288 as const;
 
 export type AcpRunStatus = 'idle' | 'running' | 'waiting' | 'done' | 'interrupted';
 
@@ -220,6 +222,7 @@ export type AcpUpdatePayload =
       readonly kind: 'context_status';
       readonly k5Attached: boolean;
       readonly capsuleId?: string;
+      readonly handoff?: HandoffContextSummaryDto;
     }
   | {
       readonly executionId: string;
@@ -229,4 +232,5 @@ export type AcpUpdatePayload =
       readonly toHarness: AcpHarnessKind | string;
       readonly activeSource: string;
       readonly status: AcpRunStatus | string;
+      readonly handoff?: HandoffContextSummaryDto;
     };

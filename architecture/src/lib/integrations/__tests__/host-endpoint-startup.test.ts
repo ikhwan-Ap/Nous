@@ -20,6 +20,7 @@ const startPath = '/api/host-control/admission/start';
  */
 test('the desktop read allow-list admits only exact GET read paths', () => {
   for (const allowed of ['/api/project', '/api/session', '/api/lifecycle/recent-work',
+    '/api/lifecycle/decisions',
     // The canonical acceptance read. Same guard shape as recent-work: GET,
     // validated slug, known project, and a 403 unless it matches the active
     // project. It is one exact bounded read, never a family or a proxy.
@@ -43,6 +44,7 @@ test('the desktop read allow-list admits only exact GET read paths', () => {
     // and no lifecycle prefix that would sweep in every route beneath it.
     '/api/lifecycle/workspace-projections', '/api/lifecycle/workspace-projection/',
     '/api/lifecycle/workspace', '/api/lifecycle/workspace-projection/write',
+    '/api/lifecycle/decisions/', '/api/lifecycle/decision',
   ]) {
     assert.equal(isDesktopReadPath(denied), false, denied);
   }

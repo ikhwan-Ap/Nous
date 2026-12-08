@@ -959,15 +959,17 @@ fn run_golden_path_sessions(scratch: &Path, is_live_server: bool) -> GoldenMetri
     assert!(handoff_text.contains(&format!("headSha={head_sha}")));
     assert!(handoff_text.contains("src/edit-me.txt"));
     assert!(handoff_text.contains("src/sample.txt"));
+    // US-27: prior user prompts and final assistant replies ARE carried in the bounded
+    // local handoff capsule, while thoughts, raw tool diffs, and raw pathless commands never leak.
+    assert!(handoff_text.contains(TURN1_MARKER));
+    assert!(handoff_text.contains(TURN2_MARKER));
+    assert!(handoff_text.contains(CURSOR_PROSE_1));
+    assert!(handoff_text.contains(CURSOR_PROSE_2));
     for forbidden in [
-        TURN1_MARKER,
-        TURN2_MARKER,
         THOUGHT_SENTINEL,
         DIFF_OLD_SENTINEL,
         DIFF_NEW_SENTINEL,
         PATHLESS_CMD_SENTINEL,
-        CURSOR_PROSE_1,
-        CURSOR_PROSE_2,
     ] {
         assert!(
             !handoff_text.contains(forbidden),

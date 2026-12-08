@@ -3,6 +3,7 @@
 
 //! Public DTOs and internal runtime/state structs for the ACP desk.
 
+use super::handoff_capsule::{HandoffDecisionsSnapshot, HandoffTurn};
 use super::protocol::clip;
 use serde::Serialize;
 use serde_json::Value;
@@ -260,7 +261,7 @@ pub(in crate::acp) struct BoundedToolFact {
     pub(in crate::acp) target: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::acp) struct ContinuityHandoffMetadata {
     pub(in crate::acp) prior_execution_id: String,
     pub(in crate::acp) from_harness: String,
@@ -270,6 +271,12 @@ pub(in crate::acp) struct ContinuityHandoffMetadata {
     pub(in crate::acp) touched_paths: Vec<(String, String)>,
     pub(in crate::acp) edited_paths_count: usize,
     pub(in crate::acp) recent_tools: Vec<BoundedToolFact>,
+    pub(in crate::acp) task_id: Option<String>,
+    pub(in crate::acp) task_title: Option<String>,
+    pub(in crate::acp) task_description: Option<String>,
+    pub(in crate::acp) turns: Vec<HandoffTurn>,
+    pub(in crate::acp) plan_items: Vec<PlanRow>,
+    pub(in crate::acp) decisions: Option<HandoffDecisionsSnapshot>,
 }
 
 #[derive(Clone, Debug, Default)]

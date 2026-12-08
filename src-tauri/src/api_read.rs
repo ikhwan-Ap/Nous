@@ -24,10 +24,14 @@
 /// Exact paths, deliberately. A prefix match on `/api/project` would also admit
 /// `/api/project/switch`, turning a read into the power to re-scope the
 /// operator's active project. Every entry here must be a GET that only reads.
-const DESKTOP_READ_PATHS: [&str; 14] = [
+const DESKTOP_READ_PATHS: [&str; 15] = [
     "/api/project",
     "/api/session",
     "/api/lifecycle/recent-work",
+    // Direct read of ratified/superseded decision events from nous_events so
+    // cross-harness handoff capsules carry accurate active/stale decisions even
+    // when the background invalidation worker is not running.
+    "/api/lifecycle/decisions",
     // The canonical acceptance projection. Without it the packaged desktop
     // cannot read what the lifecycle model records as accepted, so the Checks
     // page is left with smoke diagnostics and hand-edited operator claims.
@@ -125,6 +129,8 @@ mod tests {
             "/api/lifecycle/workspace-projections",
             "/api/lifecycle/workspace-projection/",
             "/api/lifecycle/workspace",
+            "/api/lifecycle/decisions/",
+            "/api/lifecycle/decision",
         ] {
             assert!(!is_desktop_read_path(path), "{path}");
         }
