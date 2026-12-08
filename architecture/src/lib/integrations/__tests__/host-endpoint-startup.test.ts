@@ -25,7 +25,8 @@ test('the desktop read allow-list admits only exact GET read paths', () => {
     // validated slug, known project, and a 403 unless it matches the active
     // project. It is one exact bounded read, never a family or a proxy.
     '/api/lifecycle/workspace-projection',
-    '/api/host-control/admission-status', '/api/host-control/start-context']) {
+    '/api/host-control/admission-status', '/api/health', '/api/governance/gates',
+    '/api/host-control/start-context']) {
     assert.equal(isDesktopReadPath(allowed), true, allowed);
     assert.equal(isDesktopReadPath(`${allowed}?projectSlug=nous`), true, `${allowed} with a query`);
   }
@@ -45,6 +46,9 @@ test('the desktop read allow-list admits only exact GET read paths', () => {
     '/api/lifecycle/workspace-projections', '/api/lifecycle/workspace-projection/',
     '/api/lifecycle/workspace', '/api/lifecycle/workspace-projection/write',
     '/api/lifecycle/decisions/', '/api/lifecycle/decision',
+    // CUT-5 removed routes stay absent from the desktop read allow-list.
+    '/api/artifacts', '/api/projects', '/api/graphify/status', '/api/graphify/view',
+    '/api/alerts', '/api/smoke/summary', '/api/smoke/checklist/v2',
   ]) {
     assert.equal(isDesktopReadPath(denied), false, denied);
   }

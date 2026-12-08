@@ -544,6 +544,9 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
           setRefusalReason(typeof status.reason === 'string' ? status.reason : null);
           setNotice(describeAcpRefusal(status.reason ?? null, reported, {
             idleTimeoutSecs: status.idleTimeoutSecs,
+            resetAt: status.resetAt,
+            errorMessage: status.errorMessage,
+            errorCode: status.errorCode,
           }));
         } else {
           setRefusalReason(null);

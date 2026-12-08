@@ -491,3 +491,81 @@ fn finding3_non_empty_invalid_binary_path_returns_none_without_path_fallback() {
     assert!(runtime.select("agy").ok);
     assert_eq!(runtime.ensure().unwrap_err(), "harness_missing");
 }
+
+#[test]
+fn secret_mutation_clears_observed_auth_for_stopped_non_active_harness() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dummy_agy = dir.path().join("mock-agy-bin");
+    std::fs::write(&dummy_agy, b"#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dummy_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let store = SettingsStore::new(dir.path().join("settings.json"));
+    let mut initial = GlobalSettings::default();
+    initial.providers.get_mut("agy").unwrap().binary_path =
+        dummy_agy.to_string_lossy().into_owned();
+    store.save(&initial).unwrap();
+
+    let runtime = AcpRuntime::with_stores(
+        store,
+        ThreadIndexStore::new(dir.path().join("acp-thread-index.json")),
+        Arc::new(crate::keychain::InMemoryKeychain::new()),
+    );
+    {
+        // Active harness is cursor-agent (stopped); agy is non-active and stopped,
+        // with a cached observed_auth entry from an earlier session.
+        let mut rt = runtime.shared.runtime.lock().unwrap();
+        rt.meta.harness = "cursor-agent".into();
+        rt.meta.ready = false;
+        rt.observed_auth.insert("agy".into(), true);
+        rt.observed_auth.insert("cursor-agent".into(), true);
+    }
+    runtime
+        .shared
+        .signed_in_overrides_for_test
+        .lock()
+        .unwrap()
+        .insert("agy".into(), None);
+
+    let before =
+        crate::acp::commands::settings::provider_status_impl(&runtime, None).unwrap();
+    assert_eq!(
+        before.iter().find(|r| r.provider == "agy").unwrap().signed_in,
+        Some(true),
+        "cached observed_auth should be visible before mutation"
+    );
+
+    // Deleting agy's credential clears cached observed_auth for agy without touching cursor-agent.
+    let after_delete =
+        crate::acp::commands::settings::secret_delete_impl(&runtime, "agy").unwrap();
+    assert_eq!(after_delete.signed_in, None);
+    {
+        let rt = runtime.shared.runtime.lock().unwrap();
+        assert!(!rt.observed_auth.contains_key("agy"));
+        assert_eq!(rt.observed_auth.get("cursor-agent"), Some(&true));
+    }
+
+    // Setting agy's credential also clears stale observed_auth (e.g. prior auth_required = false).
+    runtime
+        .shared
+        .runtime
+        .lock()
+        .unwrap()
+        .observed_auth
+        .insert("agy".into(), false);
+    let after_set = crate::acp::commands::settings::secret_set_impl(
+        &runtime,
+        "agy",
+        "test-secret-for-clear-observed-auth",
+    )
+    .unwrap();
+    assert_eq!(after_set.signed_in, Some(true));
+    {
+        let rt = runtime.shared.runtime.lock().unwrap();
+        assert!(!rt.observed_auth.contains_key("agy"));
+        assert_eq!(rt.observed_auth.get("cursor-agent"), Some(&true));
+    }
+}

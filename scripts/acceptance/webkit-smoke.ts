@@ -44,11 +44,9 @@ export type WebkitSmokeRunResult =
 const STUB_ROUTES: Record<string, unknown> = {
   '/api/host-control/session/bootstrap': { projectSlug: 'nous', sessionToken: 'webkit-smoke-session' },
   '/api/project': { activeProject: 'nous', known: [{ slug: 'nous', label: 'nous' }] },
-  '/api/projects': { activeProject: 'nous', projects: [{ slug: 'nous', label: 'nous' }] },
   '/api/session': { projectSlug: 'nous', sessionToken: 'webkit-smoke-session' },
   '/api/lifecycle/recent-work': { state: 'ready', projectSlug: 'nous', projectId: '00000000-0000-4000-8000-000000000001', entries: [], count: 0 },
   '/api/lifecycle/workspace-projection': { state: 'unavailable', reason: 'smoke_stub' },
-  '/api/artifacts': { artifacts: [], count: 0 },
 };
 
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

@@ -236,14 +236,35 @@ describe('scripts/affected-gate.mjs (--dry-run)', () => {
   });
 
   test('I2: zero-match Node seeds, acceptance-only production modules without DB URL, and 0-test Rust modules widen', () => {
-    for (const path of [
-      'src/hooks/use-mobile.ts',
-      'src/lib/__fixtures__/acp-wire/agy-init-new.jsonl',
-      'src/components/workspace/AgentDesk.tsx,src/hooks/use-mobile.ts',
-    ]) {
-      const res = runDry(['--files', path, '--dry-run']);
-      assert.equal(res.status, 0, `${path} should exit 0`);
-      assert.match(res.lines[0]!, /^\[gate\] mode=PK-Node files=\d+$/, `${path} must widen to PK-Node`);
+    const fixtureRes = runDry(['--files', 'src/lib/__fixtures__/acp-wire/agy-init-new.jsonl', '--dry-run']);
+    assert.equal(fixtureRes.status, 0);
+    assert.equal(fixtureRes.lines[0], '[gate] mode=PK-Node files=1');
+
+    const zeroTmp = mkdtempSync(join(tmpdir(), 'nous-gate-zero-node-'));
+    try {
+      mkdirSync(join(zeroTmp, 'src/hooks'), { recursive: true });
+      mkdirSync(join(zeroTmp, 'src/lib'), { recursive: true });
+      writeFileSync(join(zeroTmp, 'src/hooks/untested-leaf.ts'), 'export const leaf = 1;\n');
+      writeFileSync(join(zeroTmp, 'src/lib/tested-leaf.ts'), 'export const ok = 1;\n');
+      writeFileSync(
+        join(zeroTmp, 'src/lib/tested-leaf.test.ts'),
+        "import { ok } from './tested-leaf';\nvoid ok;\n",
+      );
+
+      const testedOnly = runDry(['--files', 'src/lib/tested-leaf.ts', '--dry-run'], {}, zeroTmp);
+      assert.equal(testedOnly.status, 0);
+      assert.equal(testedOnly.lines[0], '[gate] mode=FK files=1');
+
+      for (const path of [
+        'src/hooks/untested-leaf.ts',
+        'src/lib/tested-leaf.ts,src/hooks/untested-leaf.ts',
+      ]) {
+        const res = runDry(['--files', path, '--dry-run'], {}, zeroTmp);
+        assert.equal(res.status, 0, `${path} should exit 0`);
+        assert.match(res.lines[0]!, /^\[gate\] mode=PK-Node files=\d+$/, `${path} must widen to PK-Node`);
+      }
+    } finally {
+      rmSync(zeroTmp, { recursive: true, force: true });
     }
 
     const accTmp = mkdtempSync(join(tmpdir(), 'nous-gate-acc-only-'));

@@ -2214,6 +2214,15 @@ impl AcpRuntime {
         self.stop_child(Duration::from_secs(2));
     }
 
+    pub(in crate::acp) fn clear_observed_auth(&self, harness: &str) {
+        if self.shared.is_poisoned() {
+            return;
+        }
+        if let Ok(mut rt) = self.shared.lock_runtime() {
+            rt.observed_auth.remove(harness);
+        }
+    }
+
     pub(in crate::acp) fn ensure(self: &Arc<Self>) -> Result<(), RpcError> {
         self.shared
             .check_not_poisoned()
