@@ -217,10 +217,20 @@ test('ProviderSettingsSection and AgentDesk visibly render CLAUDE_LOGIN_NOTE and
     unescapeHtml(settingsHtml).includes(EXPECTED_CLAUDE_LOGIN_NOTE),
     'ProviderSettingsSection must render CLAUDE_LOGIN_NOTE verbatim',
   );
-  assert.match(settingsHtml, /id="claude-api-key-only"/);
+  assert.equal(
+    settingsHtml.match(/data-claude-login-note="true"/g)?.length,
+    1,
+    'ProviderSettingsSection must render CLAUDE_LOGIN_NOTE exactly once',
+  );
+  assert.equal(
+    settingsHtml.match(/id="claude-api-key-only"/g)?.length,
+    1,
+    'ProviderSettingsSection must render the API key only switch exactly once',
+  );
   assert.match(settingsHtml, /API key only/);
   assert.match(settingsHtml, /--hide-claude-auth/);
   assert.match(settingsHtml, /acceptance held \(live unproven\)/);
+  assert.match(settingsHtml, /signed in/);
 
   const deskClaudeNoteHtml = renderToStaticMarkup(
     createElement(ClaudeLoginNotice, { harness: 'claude-code' }),
