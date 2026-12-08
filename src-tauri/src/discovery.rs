@@ -30,9 +30,10 @@ const MAX_PATH_ENTRIES: usize = 128;
 
 /// ACP desk CLI binary names checked alongside the legacy PTY CLI when
 /// deciding whether any coding CLI resolves on PATH.
-pub const ACP_CLI_NAMES: &[&str] = &["cursor-agent", "agy"];
+pub const ACP_CLI_NAMES: &[&str] = &["cursor-agent", "agy", "claude-agent-acp"];
 
-/// Whether at least one ACP desk CLI (`cursor-agent` or `agy`) resolves on PATH.
+/// Whether at least one ACP desk CLI (`cursor-agent`, `agy`, or
+/// `claude-agent-acp`) resolves on PATH.
 ///
 /// Bounded to [`MAX_PATH_ENTRIES`] like [`resolve_from_path`]. `is_runnable` is
 /// injected so search order and extension handling can be tested without a real
@@ -370,12 +371,23 @@ mod tests {
             "cursor-agent"
         };
         let agy_name = if cfg!(windows) { "agy.cmd" } else { "agy" };
+        let claude_acp_name = if cfg!(windows) {
+            "claude-agent-acp.cmd"
+        } else {
+            "claude-agent-acp"
+        };
 
         let only_cursor = fs(&[dir.join(cursor_name)]);
         assert!(has_acp_cli_on_path(&dir.to_string_lossy(), &only_cursor));
 
         let only_agy = fs(&[dir.join(agy_name)]);
         assert!(has_acp_cli_on_path(&dir.to_string_lossy(), &only_agy));
+
+        let only_claude_acp = fs(&[dir.join(claude_acp_name)]);
+        assert!(has_acp_cli_on_path(
+            &dir.to_string_lossy(),
+            &only_claude_acp
+        ));
 
         let empty = fs(&[]);
         assert!(!has_acp_cli_on_path(&dir.to_string_lossy(), &empty));

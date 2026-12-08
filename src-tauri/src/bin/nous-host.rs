@@ -425,17 +425,19 @@ fn main() {
             Err(DiscoveryError::NotOnPath) => {
                 if !has_acp_cli_on_path(&path_var, &is_runnable) {
                     eprintln!(
-                        "nous: no coding CLI (cursor-agent, agy, or claude) found on PATH; \
-                         start will be refused"
+                        "nous: no coding CLI (cursor-agent, agy, claude-agent-acp, or claude) \
+                         found on PATH; start will be refused"
                     );
                 }
                 std::path::PathBuf::new()
             }
             Err(DiscoveryError::ShimWithoutBinary) => {
-                eprintln!(
-                    "nous: a CLI shim is on PATH but its package binary is missing; \
-                     start will be refused"
-                );
+                if !has_acp_cli_on_path(&path_var, &is_runnable) {
+                    eprintln!(
+                        "nous: a CLI shim is on PATH but its package binary is missing; \
+                         start will be refused"
+                    );
+                }
                 std::path::PathBuf::new()
             }
         }

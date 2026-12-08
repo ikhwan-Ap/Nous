@@ -2,7 +2,13 @@
 /** Read-only local setup diagnostics. Does not load .env, connect to PostgreSQL,
  * run migrations, start services, certify acceptance/runtime readiness, or probe
  * harness login. */
-import { execFile, type ExecFileOptions } from 'node:child_process';
+import {
+  execFile,
+  spawn as childSpawn,
+  spawnSync,
+  type ChildProcess,
+  type ExecFileOptions,
+} from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createConnection, type Socket } from 'node:net';
@@ -27,7 +33,8 @@ export const ACP_PROBE_MAX_BUFFER = 4096;
 const MAX_PATH_ENTRIES = 128;
 const DEFAULT_PATHEXT = ['.COM', '.EXE', '.BAT', '.CMD'];
 const SAFE_WINDOWS_EXTENSIONS = new Set(DEFAULT_PATHEXT);
-const WINDOWS_SHELL_META = /([()\][%!^"`<>&|;, *?])/g;
+const WINDOWS_SHELL_META = /([()\][%!^"`<>&|;,= \t*?])/g;
+const UNSAFE_WINDOWS_SHIM_PATH = /[\0\r\n"%]/;
 const PRESENT_HARNESS_CODES = new Set(['acp_capable', 'acp_probe_failed', 'version_probe_failed']);
 
 type PortResult = 'reachable' | 'unreachable' | 'timeout';
@@ -185,16 +192,19 @@ function normalizeDir(entry: string): string {
   if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1).trim();
   if (!value || /[\0\r\n]/.test(value)) return '';
   const stripped = value.replace(/[\\/]+$/, '');
-  return stripped.length > 0 ? stripped : value;
+  if (stripped.length === 0) return value;
+  if (/^[A-Za-z]:$/.test(stripped) && /[\\/]$/.test(value)) return `${stripped}\\`;
+  return stripped;
 }
 
 function pathList(env: Readonly<NodeJS.ProcessEnv>, platform: NodeJS.Platform): string[] {
+  const api = pathApi(platform);
   const raw = platform === 'win32' ? (readEnvLast(env, 'PATH') ?? '') : (env.PATH ?? '');
   const delimiter = platform === 'win32' ? ';' : ':';
   const dirs: string[] = [];
   for (const part of raw.split(delimiter)) {
     const dir = normalizeDir(part);
-    if (!dir) continue;
+    if (!dir || !api.isAbsolute(dir)) continue;
     dirs.push(dir);
     if (dirs.length >= MAX_PATH_ENTRIES) break;
   }
@@ -278,7 +288,7 @@ function knownInstallDirs(name: AcpHarnessName, env: Readonly<NodeJS.ProcessEnv>
     const home = (env.HOME ?? '').trim() || safeHome();
     if (home) dirs.push(api.join(home, '.local', 'bin'));
   }
-  return dirs.map(normalizeDir).filter((dir) => dir.length > 0);
+  return dirs.map(normalizeDir).filter((dir) => dir.length > 0 && api.isAbsolute(dir));
 }
 
 /** PATH order first. A non-file or non-executable candidate falls through to the next entry,
@@ -301,6 +311,10 @@ export function resolveAcpHarness(name: AcpHarnessName, input: {
   return null;
 }
 
+function escapeWindowsCommand(binary: string): string {
+  return path.win32.normalize(binary).replace(WINDOWS_SHELL_META, '^$1');
+}
+
 function escapeWindowsShellArg(arg: string): string {
   let escaped = arg.replace(/(\\*)"/g, '$1$1\\"');
   escaped = escaped.replace(/(\\*)$/, '$1$1');
@@ -308,25 +322,167 @@ function escapeWindowsShellArg(arg: string): string {
   return escaped.replace(WINDOWS_SHELL_META, '^$1');
 }
 
-function commandInterpreter(): string {
-  const comSpec = process.env.ComSpec;
-  if (comSpec && /(?:^|[\\/])cmd\.exe$/i.test(comSpec)) return comSpec;
-  return 'cmd.exe';
+function isAbsoluteWindowsPath(candidate: string): boolean {
+  return !/[\0\r\n]/.test(candidate)
+    && path.win32.isAbsolute(candidate)
+    && /^[A-Za-z]:[\\/]/.test(candidate);
+}
+
+function windowsSystemRoot(env: Readonly<NodeJS.ProcessEnv>): string {
+  const raw = readEnvLast(env, 'SYSTEMROOT')?.trim();
+  if (raw && isAbsoluteWindowsPath(raw)) return raw;
+  return 'C:\\Windows';
+}
+
+function commandInterpreter(env: Readonly<NodeJS.ProcessEnv>): string {
+  const comSpec = readEnvLast(env, 'COMSPEC')?.trim();
+  if (comSpec && isAbsoluteWindowsPath(comSpec) && /[\\/]cmd\.exe$/i.test(comSpec)) {
+    return comSpec;
+  }
+  return path.win32.join(windowsSystemRoot(env), 'System32', 'cmd.exe');
+}
+
+function windowsTaskkill(env: Readonly<NodeJS.ProcessEnv>): string {
+  return path.win32.join(windowsSystemRoot(env), 'System32', 'taskkill.exe');
+}
+
+export function killProbeProcessTree(
+  pid: number | undefined,
+  child: Pick<ChildProcess, 'kill'> | undefined,
+  env: Readonly<NodeJS.ProcessEnv>,
+  platform: NodeJS.Platform,
+  runSync: typeof spawnSync = spawnSync,
+  killPid: typeof process.kill = process.kill,
+): void {
+  if (typeof pid === 'number' && pid > 0) {
+    if (platform === 'win32') {
+      try {
+        runSync(windowsTaskkill(env), ['/PID', String(pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+      } catch {
+        // Fall through to direct kill below.
+      }
+    } else {
+      try {
+        killPid(-pid, 'SIGKILL');
+      } catch {
+        // Process group may already have exited.
+      }
+    }
+  }
+  try {
+    child?.kill('SIGKILL');
+  } catch {
+    // Process may already have exited.
+  }
 }
 
 type ProbeArgv = readonly ['--version'] | readonly ['acp', '--help'];
 
+function runDetachedProbe(
+  command: string,
+  commandArgs: readonly string[],
+  options: ExecFileOptions,
+  env: Readonly<NodeJS.ProcessEnv>,
+  platform: NodeJS.Platform,
+): Promise<{ ok: boolean; stdout: string }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let aborted = false;
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    const chunks: Buffer[] = [];
+    let child: ChildProcess | undefined;
+    let killFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killFallbackTimer) clearTimeout(killFallbackTimer);
+      resolve({
+        ok,
+        stdout: ok ? Buffer.concat(chunks).toString('utf8') : '',
+      });
+    };
+
+    const abortAndKill = () => {
+      if (settled || aborted) return;
+      aborted = true;
+      clearTimeout(timer);
+      killProbeProcessTree(child?.pid, child, env, platform);
+      killFallbackTimer = setTimeout(() => {
+        child?.stdout?.destroy();
+        child?.stderr?.destroy();
+        finish(false);
+      }, 150);
+      killFallbackTimer.unref?.();
+    };
+
+    const timer = setTimeout(abortAndKill, ACP_PROBE_TIMEOUT_MS);
+
+    try {
+      child = childSpawn(command, commandArgs, {
+        env: options.env,
+        shell: false,
+        windowsHide: true,
+        detached: platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        ...(options.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      });
+    } catch {
+      finish(false);
+      return;
+    }
+
+    child.stdout?.on('error', () => {});
+    child.stderr?.on('error', () => {});
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      if (settled || aborted) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stdoutBytes += buf.length;
+      if (stdoutBytes > ACP_PROBE_MAX_BUFFER) {
+        abortAndKill();
+        return;
+      }
+      chunks.push(buf);
+    });
+
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      if (settled || aborted) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stderrBytes += buf.length;
+      if (stderrBytes > ACP_PROBE_MAX_BUFFER) {
+        abortAndKill();
+      }
+    });
+
+    child.once('error', () => finish(false));
+    child.once('close', (code, signal) => {
+      finish(!aborted && code === 0 && signal === null);
+    });
+  });
+}
+
 function invokeProbe(
   binary: string,
   args: ProbeArgv,
-  spawn: typeof execFile,
+  env: Readonly<NodeJS.ProcessEnv>,
+  spawn: typeof execFile | undefined,
   platform: NodeJS.Platform,
 ): Promise<{ ok: boolean; stdout: string }> {
   const script = platform === 'win32' && ['.cmd', '.bat'].includes(path.win32.extname(binary).toLowerCase());
-  const command = script ? commandInterpreter() : binary;
-  const commandArgs = script
-    ? ['/d', '/s', '/c', [binary, ...args].map(escapeWindowsShellArg).join(' ')]
-    : [...args];
+  if (script && UNSAFE_WINDOWS_SHIM_PATH.test(binary)) {
+    return Promise.resolve({ ok: false, stdout: '' });
+  }
+  const command = script ? commandInterpreter(env) : binary;
+  const shellCommand = script
+    ? [escapeWindowsCommand(binary), ...args.map(escapeWindowsShellArg)].join(' ')
+    : '';
+  const commandArgs = script ? ['/d', '/s', '/c', `"${shellCommand}"`] : [...args];
   const options: ExecFileOptions = {
     timeout: ACP_PROBE_TIMEOUT_MS,
     killSignal: 'SIGKILL',
@@ -334,11 +490,19 @@ function invokeProbe(
     windowsHide: true,
     shell: false,
     encoding: 'utf8',
+    env: { ...env },
     ...(script ? { windowsVerbatimArguments: true } : {}),
   };
+  if (!spawn || spawn === execFile) {
+    return runDetachedProbe(command, commandArgs, options, env, platform);
+  }
   return new Promise((resolve) => {
+    let child: ChildProcess | undefined;
     try {
-      spawn(command, commandArgs, options, (error, stdout) => {
+      child = spawn(command, commandArgs, options, (error, stdout) => {
+        if (error && (error.killed || error.signal === 'SIGKILL')) {
+          killProbeProcessTree(child?.pid, child, env, platform);
+        }
         resolve({ ok: !error, stdout: typeof stdout === 'string' ? stdout : '' });
       });
     } catch {
@@ -354,13 +518,14 @@ function versionFrom(stdout: string): string | null {
 
 async function probeBinary(
   binary: string,
-  spawn: typeof execFile,
+  env: Readonly<NodeJS.ProcessEnv>,
+  spawn: typeof execFile | undefined,
   platform: NodeJS.Platform,
 ): Promise<{ version: string | null; acp: boolean }> {
-  const version = await invokeProbe(binary, ['--version'], spawn, platform);
+  const version = await invokeProbe(binary, ['--version'], env, spawn, platform);
   const parsed = version.ok ? versionFrom(version.stdout) : null;
   if (!parsed) return { version: null, acp: false };
-  const acp = await invokeProbe(binary, ['acp', '--help'], spawn, platform);
+  const acp = await invokeProbe(binary, ['acp', '--help'], env, spawn, platform);
   return { version: parsed, acp: acp.ok };
 }
 
@@ -368,13 +533,13 @@ async function observeHarness(
   name: AcpHarnessName,
   env: Readonly<NodeJS.ProcessEnv>,
   fs: DoctorFs,
-  spawn: typeof execFile,
+  spawn: typeof execFile | undefined,
   platform: NodeJS.Platform,
 ): Promise<AcpHarnessObservation> {
   try {
     const binary = resolveAcpHarness(name, { env, fs, platform });
     if (!binary) return { name, found: false, acp: false };
-    const probed = await probeBinary(binary, spawn, platform);
+    const probed = await probeBinary(binary, env, spawn, platform);
     return {
       name,
       found: true,
@@ -395,9 +560,8 @@ export function probeAcpHarnesses(options: {
 } = {}): Promise<AcpHarnessObservation[]> {
   const env = options.env ?? process.env;
   const fs = options.fs ?? defaultFs;
-  const spawn = options.spawn ?? execFile;
   const platform = options.platform ?? process.platform;
-  return Promise.all(ACP_HARNESS_NAMES.map((name) => observeHarness(name, env, fs, spawn, platform)));
+  return Promise.all(ACP_HARNESS_NAMES.map((name) => observeHarness(name, env, fs, options.spawn, platform)));
 }
 
 function sanitizeVersion(value: string | undefined): string | undefined {
@@ -447,17 +611,18 @@ function harnessChecks(observations: readonly AcpHarnessObservation[]): Check[] 
   const byName = new Map(observations.map((item) => [item.name, item]));
   const reported = ACP_HARNESS_NAMES.map((name) => harnessReport(name, byName.get(name)));
   const present = reported.some((item) => PRESENT_HARNESS_CODES.has(item.code));
-  const probeError = reported.some((item) => item.code === 'probe_failed');
-  if (present || probeError) {
+  if (present) {
     return reported.map((item) => item.code === 'not_found'
       ? { ...item, status: 'info', hint: 'Not on PATH or in known install directories.' }
       : item);
   }
-  return reported.map((item) => ({
-    ...item,
-    status: 'fail',
-    hint: 'Not on PATH or in known install directories. The ACP desk needs cursor-agent or agy.',
-  }));
+  return reported.map((item) => item.code === 'probe_failed'
+    ? { ...item, status: 'fail' }
+    : {
+      ...item,
+      status: 'fail',
+      hint: 'Not on PATH or in known install directories. The ACP desk needs cursor-agent or agy.',
+    });
 }
 
 function defaults(): DoctorDependencies {
