@@ -36,7 +36,10 @@ import {
   describeAcpRefusal,
   describeConfigOptionChoice,
   describeHarnessLoginHint,
+  describeHarnessReadinessBadge,
   dismissFallbackNotice,
+  ensureOpenedThread,
+  filterCompactTopBarHarnesses,
   filterVisibleConfigOption,
   isThirdPartyAgyModelOption,
   mergeResumableThreads,
@@ -47,7 +50,10 @@ import {
   replaceThreads,
   resolveConfigOptionDisplayValue,
   resolveLegacyModelDisplayValue,
+  restoreDraftIfEmpty,
+  shouldShowHarnessLoginHint,
   type AgentThread,
+  type CompactTopBarSettingsInput,
   type GitFileDiff,
   type RecentWorkEntry,
 } from '@/lib/acp-desk';
@@ -104,28 +110,71 @@ function replyOf(value: unknown): DeskReply {
   return value && typeof value === 'object' ? value as DeskReply : {};
 }
 
-export const NO_THREAD_COMPOSER_PLACEHOLDER = 'Open a thread to start a session';
+export function draftComposerPlaceholder(harness: string): string {
+  if (harness === 'cursor-agent') return 'Message Cursor…';
+  if (harness === 'agy') return 'Message Antigravity…';
+  if (harness === 'claude-code') return 'Message Claude…';
+  if (harness === 'grok-build') return 'Message Grok Build…';
+  return 'Message the agent…';
+}
+
+export const NO_THREAD_COMPOSER_PLACEHOLDER = draftComposerPlaceholder(DEFAULT_HARNESS);
+
+export function shouldShowResumeAction(
+  selected: Pick<AgentThread, 'historical' | 'resumable' | 'status'> | null,
+): boolean {
+  if (!selected) return false;
+  if (selected.historical) return selected.resumable === true;
+  return selected.status === 'interrupted';
+}
 
 export interface AgentComposerState {
   readonly disabled: boolean;
+  readonly mode: 'send' | 'stop';
   readonly canSubmit: boolean;
+  readonly canStop: boolean;
+  readonly stopping: boolean;
   readonly placeholder: string;
 }
 
 export function describeAgentComposer(input: {
-  selected: Pick<AgentThread, 'historical'> | null;
-  busy: boolean;
+  selected: Pick<AgentThread, 'executionId' | 'historical' | 'status'> | null;
+  harness?: string;
+  controlBusy?: boolean;
+  sending?: boolean;
+  interruptingId?: string | null;
   draft: string;
 }): AgentComposerState {
-  const disabled = !input.selected || input.selected.historical === true;
+  const isHistorical = input.selected?.historical === true;
+  const isRunning = Boolean(
+    input.selected && !isHistorical && input.selected.status === 'running',
+  );
+  const stopping = Boolean(
+    isRunning
+    && input.selected
+    && input.interruptingId !== undefined
+    && input.interruptingId !== null
+    && input.interruptingId === input.selected.executionId,
+  );
+  const disabled = isHistorical;
   const placeholder = !input.selected
-    ? NO_THREAD_COMPOSER_PLACEHOLDER
-    : input.selected.historical
+    ? draftComposerPlaceholder(input.harness ?? DEFAULT_HARNESS)
+    : isHistorical
       ? HISTORY_RESUME_NOTE
       : 'Tell the agent what to do';
+  const mode: 'send' | 'stop' = isRunning ? 'stop' : 'send';
+  const canStop = isRunning && !stopping;
+  const canSubmit = !isRunning
+    && !disabled
+    && !input.controlBusy
+    && !input.sending
+    && input.draft.trim().length > 0;
   return {
     disabled,
-    canSubmit: !input.busy && !disabled && input.draft.trim().length > 0,
+    mode,
+    canSubmit,
+    canStop,
+    stopping,
     placeholder,
   };
 }
@@ -145,14 +194,82 @@ export async function submitAgentPrompt(input: {
   selected: Pick<AgentThread, 'executionId' | 'historical'> | null;
   draft: string;
   harness: string;
+  ensureSession?: () => Promise<string | null>;
+  onThreadOpened?: (opened: {
+    readonly executionId: string;
+    readonly harness: string;
+    readonly status: string | null;
+  }) => void;
 }): Promise<SubmitPromptOutcome> {
   const text = input.draft.trim();
-  if (!text || !input.selected || input.selected.historical) {
+  if (!text || input.selected?.historical) {
     return { kind: 'blocked', clearDraft: false };
   }
+
+  let executionId = input.selected?.executionId ?? null;
+  let effectiveHarness = input.harness;
+
+  if (!executionId) {
+    let session: string | null = null;
+    try {
+      if (input.ensureSession) {
+        session = await input.ensureSession();
+      } else {
+        if (!desktopSessionToken()) await bootstrapDesktopSession();
+        session = desktopSessionToken();
+      }
+    } catch {
+      session = null;
+    }
+    if (!session) {
+      return {
+        kind: 'error',
+        clearDraft: false,
+        notice: 'Nous did not issue a desktop session. Check the backend.',
+      };
+    }
+
+    try {
+      const openResult = await invoke('acp_open', { session });
+      const openReply = replyOf(openResult);
+      if (
+        openReply.ok !== true
+        || typeof openReply.executionId !== 'string'
+        || !openReply.executionId
+      ) {
+        const refusalHarness = typeof openReply.harness === 'string' && openReply.harness
+          ? openReply.harness
+          : input.harness;
+        return {
+          kind: 'refused',
+          clearDraft: false,
+          refusalReason: typeof openReply.reason === 'string' ? openReply.reason : null,
+          notice: describeAcpRefusal(openReply.reason ?? null, refusalHarness, {
+            idleTimeoutSecs: openReply.idleTimeoutSecs,
+          }) ?? 'The host could not open a thread.',
+        };
+      }
+      executionId = openReply.executionId;
+      effectiveHarness = typeof openReply.harness === 'string' && openReply.harness
+        ? openReply.harness
+        : input.harness;
+      input.onThreadOpened?.({
+        executionId,
+        harness: effectiveHarness,
+        status: typeof openReply.status === 'string' ? openReply.status : 'waiting',
+      });
+    } catch {
+      return {
+        kind: 'error',
+        clearDraft: false,
+        notice: 'The host could not open a thread.',
+      };
+    }
+  }
+
   try {
     const result = await invoke('acp_prompt', {
-      executionId: input.selected.executionId,
+      executionId,
       text,
     });
     const reply = replyOf(result);
@@ -163,13 +280,20 @@ export async function submitAgentPrompt(input: {
         refusalReason: typeof reply.reason === 'string' ? reply.reason : null,
         notice: describeAcpRefusal(
           reply.reason ?? null,
-          reply.harness ?? input.harness,
+          reply.harness ?? effectiveHarness,
           { idleTimeoutSecs: reply.idleTimeoutSecs },
-        )
-          ?? 'The prompt did not reach the harness.',
+        ) ?? 'The prompt did not reach the harness.',
       };
     }
-    return { kind: 'accepted', clearDraft: true, reply };
+    return {
+      kind: 'accepted',
+      clearDraft: true,
+      reply: {
+        ...reply,
+        executionId: reply.executionId ?? executionId,
+        harness: reply.harness ?? effectiveHarness,
+      },
+    };
   } catch {
     return {
       kind: 'error',
@@ -309,11 +433,14 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
   const [threads, setThreads] = React.useState<AgentThread[]>([]);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState('');
-  const [busy, setBusy] = React.useState(false);
+  const [controlBusy, setControlBusy] = React.useState(false);
+  const [interruptingId, setInterruptingId] = React.useState<string | null>(null);
+  const [sendingTargets, setSendingTargets] = React.useState<readonly string[]>([]);
   const [notice, setNotice] = React.useState<string | null>(null);
   const [refusalReason, setRefusalReason] = React.useState<string | null>(null);
   const [harness, setHarness] = React.useState(DEFAULT_HARNESS);
   const [catalog, setCatalog] = React.useState<HarnessCard[]>([]);
+  const [effectiveSettings, setEffectiveSettings] = React.useState<CompactTopBarSettingsInput | null>(null);
   const [model, setModel] = React.useState('default');
   const [modelOptions, setModelOptions] = React.useState<Array<{ id: string; label: string }>>([
     { id: 'default', label: 'Provider default' },
@@ -329,6 +456,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
   const [diffLoading, setDiffLoading] = React.useState(false);
   const [diffError, setDiffError] = React.useState<string | null>(null);
   const [copiedSha, setCopiedSha] = React.useState(false);
+  const [copiedLoginHint, setCopiedLoginHint] = React.useState(false);
   const [commitsOpen, setCommitsOpen] = React.useState(false);
   const [recordingSha, setRecordingSha] = React.useState(false);
   const [shaRecorded, setShaRecorded] = React.useState(false);
@@ -338,7 +466,24 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
   const [continuingHarness, setContinuingHarness] = React.useState<string | null>(null);
 
   const composingRef = React.useRef(false);
-  const sendingRef = React.useRef(false);
+  const sendingTargetsRef = React.useRef<Set<string>>(new Set());
+  const interruptingRef = React.useRef<string | null>(null);
+  const copiedShaTimerRef = React.useRef<number | null>(null);
+  const copiedLoginHintTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    setCopiedLoginHint(false);
+    if (copiedLoginHintTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(copiedLoginHintTimerRef.current);
+      copiedLoginHintTimerRef.current = null;
+    }
+  }, [harness]);
+
+  React.useEffect(() => () => {
+    if (typeof window === 'undefined') return;
+    if (copiedShaTimerRef.current !== null) window.clearTimeout(copiedShaTimerRef.current);
+    if (copiedLoginHintTimerRef.current !== null) window.clearTimeout(copiedLoginHintTimerRef.current);
+  }, []);
 
   const refreshContextStatus = React.useCallback(async (executionId: string) => {
     try {
@@ -374,19 +519,23 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
     }
   }, []);
 
-  const refresh = React.useCallback(async () => {
+  const refresh = React.useCallback(async (options?: { preserveNotice?: boolean }) => {
     try {
       const status = replyOf(await invoke('acp_status'));
       const reported = typeof status.harness === 'string' && status.harness
         ? status.harness
         : DEFAULT_HARNESS;
       if (typeof status.harness === 'string' && status.harness) setHarness(status.harness);
-      if (status.ok === false) {
-        setRefusalReason(typeof status.reason === 'string' ? status.reason : null);
-        setNotice(describeAcpRefusal(status.reason ?? null, reported));
-      } else {
-        setRefusalReason(null);
-        setNotice(null);
+      if (!options?.preserveNotice) {
+        if (status.ok === false) {
+          setRefusalReason(typeof status.reason === 'string' ? status.reason : null);
+          setNotice(describeAcpRefusal(status.reason ?? null, reported, {
+            idleTimeoutSecs: status.idleTimeoutSecs,
+          }));
+        } else {
+          setRefusalReason(null);
+          setNotice(null);
+        }
       }
       const cards = await invoke('acp_catalog');
       if (Array.isArray(cards)) setCatalog(cards as HarnessCard[]);
@@ -409,10 +558,13 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
       }
       try {
         const settingsView = await invoke('acp_settings_get') as {
-          effective?: { hideThirdPartyAgyModels?: unknown };
+          effective?: CompactTopBarSettingsInput & { hideThirdPartyAgyModels?: unknown };
         };
-        if (typeof settingsView?.effective?.hideThirdPartyAgyModels === 'boolean') {
-          setHideThirdPartyAgyModels(settingsView.effective.hideThirdPartyAgyModels);
+        if (settingsView?.effective && typeof settingsView.effective === 'object') {
+          setEffectiveSettings(settingsView.effective);
+          if (typeof settingsView.effective.hideThirdPartyAgyModels === 'boolean') {
+            setHideThirdPartyAgyModels(settingsView.effective.hideThirdPartyAgyModels);
+          }
         }
       } catch {
         // Default hideThirdPartyAgyModels stays false per OQ-2.
@@ -483,10 +635,26 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
     void refreshContextStatus(selected.executionId);
   }, [selected?.executionId, selected?.historical, refreshGitSnapshot, refreshContextStatus]);
 
-  const composer = describeAgentComposer({ selected, busy, draft });
+  const selectedSending = selected
+    ? sendingTargets.includes(selected.executionId)
+    : sendingTargets.includes('__new__');
+  const composer = describeAgentComposer({
+    selected,
+    harness,
+    controlBusy,
+    sending: selectedSending,
+    interruptingId,
+    draft,
+  });
   const evidence = recordedForExecution(recorded, selected?.executionId ?? null);
+  const selectedHarnessCard = catalog.find((card) => card.kind === harness) ?? null;
   const loginHint = describeHarnessLoginHint(harness);
-  const showLoginHint = catalog.length === 0 || visibleThreads.length === 0 || refusalReason === 'auth_required';
+  const showLoginHint = shouldShowHarnessLoginHint({
+    harnessCard: selectedHarnessCard,
+    catalogLoaded: catalog.length > 0,
+    threadCount: visibleThreads.length,
+    refusalReason,
+  });
 
   const activeHarness = selected && !selected.historical && selected.harness
     ? selected.harness
@@ -500,77 +668,23 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
     ?? selected?.files.filter((file) => file.status !== 'opened').length
     ?? 0;
 
-  const after = async (result: unknown) => {
+  const after = async (result: unknown, options?: { selectExecution?: boolean }) => {
     const reply = replyOf(result);
     if (typeof reply.harness === 'string') setHarness(reply.harness);
-    setRefusalReason(reply.ok === false && typeof reply.reason === 'string' ? reply.reason : null);
+    const failed = reply.ok === false;
+    setRefusalReason(failed && typeof reply.reason === 'string' ? reply.reason : null);
     setNotice(
-      reply.ok === false
+      failed
         ? describeAcpRefusal(reply.reason ?? null, reply.harness ?? harness, {
             idleTimeoutSecs: reply.idleTimeoutSecs,
           })
         : null,
     );
-    if (reply.executionId) setSelectedId(reply.executionId);
+    if (options?.selectExecution !== false && reply.executionId) {
+      setSelectedId(reply.executionId);
+    }
     await queryClient.invalidateQueries({ queryKey: ['lifecycle-work'] });
-    await refresh();
-  };
-
-  const openThread = async () => {
-    setBusy(true);
-    try {
-      if (!desktopSessionToken()) await bootstrapDesktopSession();
-      const session = desktopSessionToken();
-      if (!session) {
-        setNotice('Nous did not issue a desktop session. Check the backend.');
-        return;
-      }
-      await after(await invoke('acp_open', { session }));
-    } catch {
-      setNotice('The host could not open a thread.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const send = async () => {
-    const text = draft.trim();
-    if (sendingRef.current || !text || !selected || selected.historical) return;
-    sendingRef.current = true;
-    setBusy(true);
-    try {
-      const outcome = await submitAgentPrompt({ selected, draft, harness });
-      if (outcome.kind === 'blocked') return;
-      if (outcome.kind === 'refused') {
-        setRefusalReason(outcome.refusalReason);
-        setNotice(outcome.notice);
-        return;
-      }
-      if (outcome.kind === 'error') {
-        setNotice(outcome.notice);
-        return;
-      }
-      setDraft('');
-      setRefusalReason(null);
-      setNotice(null);
-      if (typeof outcome.reply.harness === 'string') setHarness(outcome.reply.harness);
-      if (outcome.reply.executionId) setSelectedId(outcome.reply.executionId);
-      await queryClient.invalidateQueries({ queryKey: ['lifecycle-work'] });
-      await refresh();
-    } finally {
-      sendingRef.current = false;
-      setBusy(false);
-    }
-  };
-
-  const interrupt = async () => {
-    if (!selected || selected.historical) return;
-    setBusy(true);
-    try {
-      await after(await invoke('acp_interrupt', { executionId: selected.executionId }));
-    } finally {
-      setBusy(false);
-    }
+    await refresh({ preserveNotice: failed });
   };
 
   const ensureDesktopSession = async (): Promise<string | null> => {
@@ -582,11 +696,145 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
     return desktopSessionToken();
   };
 
+  const selectHarness = async (kind: string) => {
+    if (controlBusy) return;
+    setControlBusy(true);
+    try {
+      const reply = replyOf(await invoke('acp_select', { kind }));
+      if (reply.ok === false) {
+        setRefusalReason(typeof reply.reason === 'string' ? reply.reason : null);
+        setNotice(describeAcpRefusal(reply.reason ?? null, kind, {
+          idleTimeoutSecs: reply.idleTimeoutSecs,
+        }));
+      } else {
+        setHarness(kind);
+        setRefusalReason(null);
+        setNotice(null);
+        setExplicitLegacyModelPick(null);
+        await refresh();
+      }
+    } catch {
+      setNotice('This window cannot reach the desktop host.');
+    } finally {
+      setControlBusy(false);
+    }
+  };
+
+  const openThread = async () => {
+    if (controlBusy) return;
+    setControlBusy(true);
+    try {
+      const session = await ensureDesktopSession();
+      if (!session) {
+        setNotice('Nous did not issue a desktop session. Check the backend.');
+        return;
+      }
+      await after(await invoke('acp_open', { session }));
+    } catch {
+      setNotice('The host could not open a thread.');
+    } finally {
+      setControlBusy(false);
+    }
+  };
+
+  const send = async () => {
+    const submittedDraft = draft;
+    const text = submittedDraft.trim();
+    if (!text || selected?.historical) return;
+    if (selected && selected.status === 'running') return;
+    if (!selected && controlBusy) return;
+
+    let activeTargetKey = selected ? selected.executionId : '__new__';
+    if (sendingTargetsRef.current.has(activeTargetKey)) return;
+
+    const addSendingTarget = (key: string) => {
+      sendingTargetsRef.current.add(key);
+      setSendingTargets([...sendingTargetsRef.current]);
+    };
+    const removeSendingTarget = (key: string) => {
+      sendingTargetsRef.current.delete(key);
+      setSendingTargets([...sendingTargetsRef.current]);
+    };
+
+    let openingControl = !selected;
+    addSendingTarget(activeTargetKey);
+    if (openingControl) setControlBusy(true);
+    setDraft('');
+
+    try {
+      const outcome = await submitAgentPrompt({
+        selected,
+        draft: submittedDraft,
+        harness,
+        ensureSession: ensureDesktopSession,
+        onThreadOpened: (opened) => {
+          if (openingControl) {
+            openingControl = false;
+            setControlBusy(false);
+          }
+          removeSendingTarget(activeTargetKey);
+          activeTargetKey = opened.executionId;
+          addSendingTarget(activeTargetKey);
+          setHarness(opened.harness);
+          setThreads((current) => ensureOpenedThread(current, opened));
+          setSelectedId(opened.executionId);
+        },
+      });
+      if (outcome.kind === 'blocked') {
+        setDraft((current) => restoreDraftIfEmpty(current, submittedDraft));
+        return;
+      }
+      if (outcome.kind === 'refused') {
+        setDraft((current) => restoreDraftIfEmpty(current, submittedDraft));
+        setRefusalReason(outcome.refusalReason);
+        setNotice(outcome.notice);
+        await queryClient.invalidateQueries({ queryKey: ['lifecycle-work'] });
+        await refresh({ preserveNotice: true });
+        return;
+      }
+      if (outcome.kind === 'error') {
+        setDraft((current) => restoreDraftIfEmpty(current, submittedDraft));
+        setNotice(outcome.notice);
+        return;
+      }
+      setRefusalReason(null);
+      setNotice(null);
+      if (typeof outcome.reply.harness === 'string') setHarness(outcome.reply.harness);
+      if (outcome.reply.executionId) setSelectedId(outcome.reply.executionId);
+      await queryClient.invalidateQueries({ queryKey: ['lifecycle-work'] });
+      await refresh();
+    } finally {
+      if (openingControl) setControlBusy(false);
+      removeSendingTarget(activeTargetKey);
+    }
+  };
+
+  const interrupt = async () => {
+    if (!selected || selected.historical || selected.status !== 'running') return;
+    const execId = selected.executionId;
+    if (interruptingRef.current === execId) return;
+    interruptingRef.current = execId;
+    setInterruptingId(execId);
+    try {
+      await after(
+        await invoke('acp_interrupt', { executionId: execId }),
+        { selectExecution: false },
+      );
+    } catch {
+      setNotice('This window cannot reach the desktop host.');
+    } finally {
+      if (interruptingRef.current === execId) {
+        interruptingRef.current = null;
+      }
+      setInterruptingId((current) => (current === execId ? null : current));
+    }
+  };
+
   const resume = async (targetExecutionId?: string, targetHarness?: string) => {
     const execId = targetExecutionId ?? selected?.executionId;
     const isHistoryNonResumable = !targetExecutionId && selected?.historical && !selected?.resumable;
-    if (!execId || isHistoryNonResumable) return;
-    setBusy(true);
+    if (!execId || isHistoryNonResumable || controlBusy) return;
+    setControlBusy(true);
     try {
       const session = await ensureDesktopSession();
       const outcome = await resumeThreadViaHost({
@@ -606,13 +854,13 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
       await queryClient.invalidateQueries({ queryKey: ['lifecycle-work'] });
       await refresh();
     } finally {
-      setBusy(false);
+      setControlBusy(false);
     }
   };
 
   const continueInHarness = async (priorExecutionId: string, targetHarness: AcpHarnessKind) => {
-    if (!priorExecutionId) return;
-    setBusy(true);
+    if (!priorExecutionId || controlBusy) return;
+    setControlBusy(true);
     setContinuingHarness(targetHarness);
     try {
       const session = await ensureDesktopSession();
@@ -637,7 +885,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
       await refresh();
     } finally {
       setContinuingHarness(null);
-      setBusy(false);
+      setControlBusy(false);
     }
   };
 
@@ -681,7 +929,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
 
   const openHistory = async (executionId: string) => {
     setSelectedId(executionId);
-    setBusy(true);
+    setControlBusy(true);
     try {
       const outcome = await requestHistoryResume(executionId);
       if (outcome.kind === 'readonly_history') return;
@@ -691,7 +939,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
       }
       await after(outcome.result);
     } finally {
-      setBusy(false);
+      setControlBusy(false);
     }
   };
 
@@ -806,11 +1054,32 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
     if (!sha || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
     void navigator.clipboard.writeText(sha).then(() => {
       setCopiedSha(true);
-      window.setTimeout(() => setCopiedSha(false), 1800);
+      if (copiedShaTimerRef.current !== null) window.clearTimeout(copiedShaTimerRef.current);
+      copiedShaTimerRef.current = window.setTimeout(() => {
+        setCopiedSha(false);
+        copiedShaTimerRef.current = null;
+      }, 1800);
+    }).catch(() => undefined);
+  };
+
+  const copyLoginHint = () => {
+    if (!loginHint || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard.writeText(loginHint).then(() => {
+      setCopiedLoginHint(true);
+      if (copiedLoginHintTimerRef.current !== null) window.clearTimeout(copiedLoginHintTimerRef.current);
+      copiedLoginHintTimerRef.current = window.setTimeout(() => {
+        setCopiedLoginHint(false);
+        copiedLoginHintTimerRef.current = null;
+      }, 1800);
     }).catch(() => undefined);
   };
 
   const harnesses = catalog.length > 0 ? catalog : FALLBACK_HARNESSES;
+  const topBarHarnesses = filterCompactTopBarHarnesses(harnesses, {
+    selectedHarness: harness,
+    activeThreadHarness: selected && !selected.historical ? selected.harness : null,
+    effectiveSettings,
+  });
   const threadConfigOptions = selected && !selected.historical ? (selected.configOptions ?? []) : [];
   const continueTargets = selected && (!selected.historical || selected.resumable)
     ? listContinueTargets(selected.harness || harness, harnesses)
@@ -869,35 +1138,35 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
           </p>
         </div>
         <div className="flex items-center gap-1" role="group" aria-label="Harness">
-          {harnesses.map((card) => (
-            <button
-              key={card.kind}
-              type="button"
-              aria-pressed={harness === card.kind}
-              title={[card.installed ? 'installed' : 'not installed', card.signedIn === true ? 'signed in' : card.signedIn === false ? 'signed out' : 'sign-in not checked', card.version].filter(Boolean).join(', ')}
-              onClick={() => {
-                void invoke('acp_select', { kind: card.kind }).then((value) => {
-                  const reply = replyOf(value);
-                  if (reply.ok === false) {
-                    setRefusalReason(typeof reply.reason === 'string' ? reply.reason : null);
-                    setNotice(describeAcpRefusal(reply.reason ?? null, card.kind));
-                  } else {
-                    setHarness(card.kind);
-                    setExplicitLegacyModelPick(null);
-                    void refresh();
-                  }
-                }).catch(() => setNotice('This window cannot reach the desktop host.'));
-              }}
-              className={harness === card.kind
-                ? 'h-7 rounded-[var(--radius)] border border-border bg-accent px-2 text-[12px] text-foreground'
-                : 'h-7 rounded-[var(--radius)] border border-border px-2 text-[12px] text-muted-foreground'}
-            >
-              {card.label}
-              <span className="ml-1 text-[10px] uppercase text-muted-foreground">
-                {card.installed ? (card.signedIn === false ? 'signed out' : card.version || 'installed') : 'missing'}
-              </span>
-            </button>
-          ))}
+          {topBarHarnesses.map((card) => {
+            const badge = describeHarnessReadinessBadge(card);
+            const badgeClass = badge.tone === 'unverified'
+              ? 'ml-1 text-[10px] uppercase text-amber-700 dark:text-amber-300'
+              : badge.tone === 'signed_out'
+                ? 'ml-1 text-[10px] uppercase text-destructive'
+                : 'ml-1 text-[10px] uppercase text-muted-foreground';
+            return (
+              <button
+                key={card.kind}
+                type="button"
+                aria-pressed={harness === card.kind}
+                disabled={controlBusy}
+                data-harness-kind={card.kind}
+                title={[card.installed ? 'installed' : 'not installed', card.signedIn === true ? 'signed in' : card.signedIn === false ? 'signed out' : 'unverified (sign-in not checked)', card.version].filter(Boolean).join(', ')}
+                onClick={() => {
+                  void selectHarness(card.kind);
+                }}
+                className={harness === card.kind
+                  ? 'h-7 rounded-[var(--radius)] border border-border bg-accent px-2 text-[12px] text-foreground disabled:opacity-60'
+                  : 'h-7 rounded-[var(--radius)] border border-border px-2 text-[12px] text-muted-foreground hover:bg-accent/50 disabled:opacity-60'}
+              >
+                {card.label}
+                <span data-harness-status={badge.tone} className={badgeClass}>
+                  {badge.label}
+                </span>
+              </button>
+            );
+          })}
           <button
             type="button"
             aria-label="Open settings"
@@ -918,20 +1187,44 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
         harness={harness === 'claude-code' || activeHarness === 'claude-code' ? 'claude-code' : harness}
       />
       {showLoginHint && loginHint ? (
-        <div className="border-b border-border px-4 py-2">
+        <div data-login-hint="true" className="border-b border-border px-4 py-2">
           <p className="text-[12px] text-muted-foreground">
             {refusalReason === 'auth_required'
               ? 'Authentication required.'
               : catalog.length === 0
                 ? 'Checking the harness.'
-                : 'No thread yet.'}
+                : selectedHarnessCard?.signedIn === false
+                  ? `${selectedHarnessCard.label} is signed out.`
+                  : selectedHarnessCard?.signedIn === null
+                    ? `${selectedHarnessCard.label} sign-in is unverified.`
+                    : 'No thread yet.'}
           </p>
-          <input
-            readOnly
-            value={loginHint}
-            aria-label="Sign-in hint"
-            className="mt-1 w-full bg-transparent font-mono text-[12px] text-foreground focus-visible:outline-none"
-          />
+          <div className="mt-1 flex items-center gap-2">
+            <input
+              readOnly
+              value={loginHint}
+              aria-label="Sign-in hint"
+              className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-foreground focus-visible:outline-none"
+            />
+            <button
+              type="button"
+              onClick={copyLoginHint}
+              aria-label="Copy sign-in command"
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius)] border border-border bg-background px-2 text-[11px] text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {copiedLoginHint ? (
+                <>
+                  <Check aria-hidden="true" className="h-3 w-3 text-emerald-500" />
+                  Copied
+                </>
+              ) : (
+                <>
+                  <Copy aria-hidden="true" className="h-3 w-3 text-muted-foreground" />
+                  Copy
+                </>
+              )}
+            </button>
+          </div>
         </div>
       ) : null}
       <div className="flex min-h-0 flex-1">
@@ -948,7 +1241,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
             setSelectedId(executionId);
             setCommitsOpen(false);
           }}
-          creating={busy}
+          creating={controlBusy}
         />
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {selected ? (
@@ -1059,7 +1352,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
                   configOptions={threadConfigOptions}
                   hideThirdPartyAgyModels={hideThirdPartyAgyModels}
                   explicitSelections={selectedExplicitPicks}
-                  disabled={busy}
+                  disabled={controlBusy || selected.status === 'running'}
                   onSelectOption={(configId, value) => {
                     void handleSelectConfigOption(configId, value);
                   }}
@@ -1121,26 +1414,30 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
                 <div className="ml-auto flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
+                    data-toolbar-action="interrupt"
                     onClick={() => { void interrupt(); }}
-                    disabled={busy || selected.historical || selected.status !== 'running'}
-                    className="flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border px-2 text-[12px] disabled:opacity-50"
+                    disabled={interruptingId === selected.executionId || selected.historical || selected.status !== 'running'}
+                    className="flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border px-2 text-[12px] hover:bg-accent disabled:opacity-50"
                   >
-                    <Square className="h-3 w-3" /> Interrupt
+                    <Square aria-hidden="true" className="h-3 w-3" />
+                    {interruptingId === selected.executionId ? 'Stopping…' : 'Interrupt'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => { void resume(selected.executionId, selected.harness); }}
-                    disabled={busy || selected.historical}
-                    className="inline-flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border px-2 text-[12px] hover:bg-accent disabled:opacity-50"
-                  >
-                    <RotateCcw aria-hidden="true" className="h-3 w-3" />
-                    Resume
-                  </button>
+                  {shouldShowResumeAction(selected) ? (
+                    <button
+                      type="button"
+                      onClick={() => { void resume(selected.executionId, selected.harness); }}
+                      disabled={controlBusy || selected.historical}
+                      className="inline-flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border px-2 text-[12px] hover:bg-accent disabled:opacity-50"
+                    >
+                      <RotateCcw aria-hidden="true" className="h-3 w-3" />
+                      Resume
+                    </button>
+                  ) : null}
                   {continueTargets.map((target) => (
                     <button
                       key={target.harness}
                       type="button"
-                      disabled={busy || (!selected.historical && selected.status === 'running')}
+                      disabled={controlBusy || (!selected.historical && selected.status === 'running')}
                       onClick={() => { void continueInHarness(selected.executionId, target.harness); }}
                       className="inline-flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border bg-card px-2 text-[12px] text-foreground hover:bg-accent disabled:opacity-50"
                     >
@@ -1170,7 +1467,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={controlBusy}
                   onClick={() => { void resume(selected.executionId, selected.harness); }}
                   className="inline-flex h-7 items-center gap-1 rounded-[var(--radius)] border border-primary/50 bg-primary px-2.5 text-[12px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
                 >
@@ -1181,7 +1478,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
                   <button
                     key={`banner-${target.harness}`}
                     type="button"
-                    disabled={busy}
+                    disabled={controlBusy}
                     onClick={() => { void continueInHarness(selected.executionId, target.harness); }}
                     className="inline-flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border bg-background px-2.5 text-[12px] text-foreground hover:bg-accent disabled:opacity-50"
                   >
@@ -1223,7 +1520,9 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
 
           {!selected ? (
             <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-              <p className="text-[13px] text-muted-foreground">Open a thread to start a session.</p>
+              <p className="text-[13px] text-muted-foreground">
+                Send a message below to start a new thread, or click New thread.
+              </p>
               {resumableRows.length > 0 ? (
                 <p className="mt-1 text-[12px] text-muted-foreground">
                   Or select a resumable session in the sidebar to resume or continue it in another harness.
@@ -1309,7 +1608,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
             className="flex flex-none items-end gap-2 border-t border-border px-4 py-3"
             onSubmit={(event) => {
               event.preventDefault();
-              void send();
+              if (composer.canSubmit) void send();
             }}
           >
             <label htmlFor="agent-prompt" className="sr-only">Prompt</label>
@@ -1326,14 +1625,33 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
                 if (event.key !== 'Enter' || event.shiftKey) return;
                 if (event.nativeEvent.isComposing || composingRef.current) return;
                 event.preventDefault();
-                void send();
+                if (composer.canSubmit) void send();
               }}
               placeholder={composer.placeholder}
               className="min-w-0 flex-1 resize-none bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
             />
-            <button type="submit" disabled={!composer.canSubmit} className="h-7 rounded-[var(--radius)] border border-border px-2 text-[12px] disabled:opacity-50">
-              Send
-            </button>
+            {composer.mode === 'stop' ? (
+              <button
+                type="button"
+                data-composer-action="stop"
+                disabled={!composer.canStop}
+                title={composer.stopping ? 'Stopping current turn' : 'Stop current turn'}
+                onClick={() => { void interrupt(); }}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--radius)] border border-destructive/60 bg-destructive px-3 text-[12px] font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Square aria-hidden="true" className="h-3 w-3 fill-current" />
+                {composer.stopping ? 'Stopping…' : 'Stop'}
+              </button>
+            ) : (
+              <button
+                type="submit"
+                data-composer-action="send"
+                disabled={!composer.canSubmit}
+                className="h-8 shrink-0 rounded-[var(--radius)] border border-border px-3 text-[12px] font-medium text-foreground hover:bg-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Send
+              </button>
+            )}
           </form>
         </div>
 
@@ -1367,6 +1685,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
         onClose={() => setSettingsOpen(false)}
         advertisedModelsByHarness={advertisedModelsByHarness}
         onSettingsUpdated={(updatedView) => {
+          setEffectiveSettings(updatedView.effective);
           setHideThirdPartyAgyModels(updatedView.effective.hideThirdPartyAgyModels);
           void refresh();
         }}

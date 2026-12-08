@@ -14,7 +14,9 @@ import {
   AgentDesk,
   NO_THREAD_COMPOSER_PLACEHOLDER,
   describeAgentComposer,
+  draftComposerPlaceholder,
   requestHistoryResume,
+  shouldShowResumeAction,
   submitAgentPrompt,
 } from '../components/workspace/AgentDesk';
 import { HISTORY_RESUME_NOTE, mergeHistoricalThreads, type AgentThread } from '../lib/acp-desk';
@@ -280,7 +282,7 @@ test('shortExecutionId strips desktop.exec. before truncating and preserves full
   assert.match(html, /title="desktop\.exec\.2222bbbb"/);
 });
 
-test('the desk derives history from recent work, preselects cursor, and disables composer with no selected thread', () => {
+test('the desk derives history from recent work, preselects cursor, enables draft-first composer, and hides held harnesses by default', () => {
   const html = renderToStaticMarkup(providers(createElement(AgentDesk, {
     recorded: [{
       id: 'hist',
@@ -295,9 +297,15 @@ test('the desk derives history from recent work, preselects cursor, and disables
   assert.match(html, /aria-label="Agent desk"/);
   assert.match(html, /Audit the auth flow/);
   assert.match(html, /aria-pressed="true"[^>]*>Cursor/);
-  assert.match(html, /<textarea[^>]*id="agent-prompt"[^>]*disabled=""/);
+  assert.match(html, /data-harness-kind="agy"/);
+  assert.doesNotMatch(html, /data-harness-kind="grok-build"/);
+  assert.doesNotMatch(html, /data-harness-kind="claude-code"/);
+  // Draft-first composer is enabled with no selected thread, carrying the Cursor placeholder.
+  assert.match(html, /<textarea[^>]*id="agent-prompt"/);
+  assert.doesNotMatch(html, /<textarea[^>]*id="agent-prompt"[^>]*disabled/);
   assert.match(html, new RegExp(`placeholder="${NO_THREAD_COMPOSER_PLACEHOLDER}"`));
-  assert.match(html, /<button type="submit" disabled=""[^>]*>Send<\/button>/);
+  assert.match(html, /<button type="submit"[^>]*data-composer-action="send"[^>]*disabled=""[^>]*>Send<\/button>/);
+  assert.match(html, /aria-label="Copy sign-in command"/);
   assert.doesNotMatch(html, /max-h-64/);
   assert.match(html, /Checking the harness/);
 });
@@ -329,9 +337,12 @@ test('openHistory calls acp_resume and stays read-only on unknown_thread', async
   const selected = merged.find((item) => item.executionId === 'desktop.exec.hist1') ?? null;
   assert.equal(selected?.historical, true);
   assert.equal(selected?.status, 'history');
-  assert.deepEqual(describeAgentComposer({ selected, busy: false, draft: 'Follow up' }), {
+  assert.deepEqual(describeAgentComposer({ selected, controlBusy: false, draft: 'Follow up' }), {
     disabled: true,
+    mode: 'send',
     canSubmit: false,
+    canStop: false,
+    stopping: false,
     placeholder: HISTORY_RESUME_NOTE,
   });
 
@@ -345,11 +356,25 @@ test('openHistory calls acp_resume and stays read-only on unknown_thread', async
   );
 });
 
-test('composer disables no-thread submission and preserves draft on refusal or IPC failure', async () => {
-  assert.deepEqual(describeAgentComposer({ selected: null, busy: false, draft: 'Audit auth' }), {
-    disabled: true,
+test('composer supports draft-first send, keeps Stop enabled during running turns, gates Resume, and preserves draft on failure', async () => {
+  // Draft-first composer stays enabled when selected === null with harness-specific placeholder.
+  assert.equal(draftComposerPlaceholder('cursor-agent'), 'Message Cursor…');
+  assert.equal(draftComposerPlaceholder('agy'), 'Message Antigravity…');
+  assert.deepEqual(describeAgentComposer({ selected: null, harness: 'cursor-agent', controlBusy: false, draft: 'Audit auth' }), {
+    disabled: false,
+    mode: 'send',
+    canSubmit: true,
+    canStop: false,
+    stopping: false,
+    placeholder: 'Message Cursor…',
+  });
+  assert.deepEqual(describeAgentComposer({ selected: null, harness: 'agy', controlBusy: false, draft: '' }), {
+    disabled: false,
+    mode: 'send',
     canSubmit: false,
-    placeholder: NO_THREAD_COMPOSER_PLACEHOLDER,
+    canStop: false,
+    stopping: false,
+    placeholder: 'Message Antigravity…',
   });
 
   const live = thread({
@@ -358,45 +383,169 @@ test('composer disables no-thread submission and preserves draft on refusal or I
     status: 'waiting',
     harness: 'cursor-agent',
   });
-  assert.deepEqual(describeAgentComposer({ selected: live, busy: false, draft: '   ' }), {
+  assert.deepEqual(describeAgentComposer({ selected: live, controlBusy: false, draft: '   ' }), {
     disabled: false,
+    mode: 'send',
     canSubmit: false,
+    canStop: false,
+    stopping: false,
     placeholder: 'Tell the agent what to do',
   });
-  assert.deepEqual(describeAgentComposer({ selected: live, busy: false, draft: 'Audit auth' }), {
+  assert.deepEqual(describeAgentComposer({ selected: live, controlBusy: false, draft: 'Audit auth' }), {
     disabled: false,
+    mode: 'send',
     canSubmit: true,
+    canStop: false,
+    stopping: false,
     placeholder: 'Tell the agent what to do',
   });
 
-  // No selected thread: blocked with zero IPC calls and draft preserved.
-  const noThreadCalls: Array<{ command: string; args: unknown }> = [];
+  // While acp_prompt is pending (sending: true) and status === 'running', Stop is enabled and never blocked by sending/controlBusy.
+  const running = thread({
+    executionId: 'desktop.exec.run1',
+    title: 'Running thread',
+    status: 'running',
+    harness: 'cursor-agent',
+  });
+  assert.deepEqual(
+    describeAgentComposer({
+      selected: running,
+      controlBusy: true,
+      sending: true,
+      interruptingId: null,
+      draft: '',
+    }),
+    {
+      disabled: false,
+      mode: 'stop',
+      canSubmit: false,
+      canStop: true,
+      stopping: false,
+      placeholder: 'Tell the agent what to do',
+    },
+  );
+  // While interruptingId matches the running thread, composer enters Stopping… state and disables repeat clicks.
+  assert.deepEqual(
+    describeAgentComposer({
+      selected: running,
+      controlBusy: false,
+      sending: true,
+      interruptingId: 'desktop.exec.run1',
+      draft: '',
+    }),
+    {
+      disabled: false,
+      mode: 'stop',
+      canSubmit: false,
+      canStop: false,
+      stopping: true,
+      placeholder: 'Tell the agent what to do',
+    },
+  );
+
+  // Resume is shown only on historical && resumable or live status === 'interrupted'.
+  assert.equal(shouldShowResumeAction(null), false);
+  assert.equal(shouldShowResumeAction(live), false);
+  assert.equal(shouldShowResumeAction(running), false);
+  assert.equal(shouldShowResumeAction({ ...live, status: 'done' }), false);
+  assert.equal(shouldShowResumeAction({ ...live, status: 'interrupted' }), true);
+  assert.equal(shouldShowResumeAction({ ...live, historical: true, resumable: false, status: 'history' }), false);
+  assert.equal(shouldShowResumeAction({ ...live, historical: true, resumable: true, status: 'history' }), true);
+
+  // Blank draft with selected === null: blocked with zero IPC calls.
+  const blankCalls: Array<{ command: string; args: unknown }> = [];
   await withMockTauriInvoke(
     (command, args) => {
-      noThreadCalls.push({ command, args });
+      blankCalls.push({ command, args });
       return { ok: true };
     },
     async () => {
-      const outcome = await submitAgentPrompt({ selected: null, draft: 'Audit auth', harness: 'cursor-agent' });
+      const outcome = await submitAgentPrompt({
+        selected: null,
+        draft: '   ',
+        harness: 'cursor-agent',
+        ensureSession: async () => 'sess-1',
+      });
       assert.deepEqual(outcome, { kind: 'blocked', clearDraft: false });
     },
   );
-  assert.equal(noThreadCalls.length, 0);
+  assert.equal(blankCalls.length, 0);
 
-  // Refused prompt: preserves draft and surfaces refusal reason + notice.
+  // Draft-first send with selected === null: calls acp_open, reports opened executionId, then calls acp_prompt.
+  const draftFirstCalls: Array<{ command: string; args: unknown }> = [];
+  const openedEvents: Array<{ executionId: string; harness: string; status: string | null }> = [];
+  await withMockTauriInvoke(
+    (command, args) => {
+      draftFirstCalls.push({ command, args });
+      if (command === 'acp_open') {
+        return { ok: true, reason: null, executionId: 'desktop.exec.opened1', harness: 'agy', status: 'waiting' };
+      }
+      if (command === 'acp_prompt') {
+        return { ok: true, reason: null, executionId: 'desktop.exec.opened1', harness: 'agy', status: 'waiting' };
+      }
+      return { ok: false };
+    },
+    async () => {
+      const outcome = await submitAgentPrompt({
+        selected: null,
+        draft: '  Audit auth  ',
+        harness: 'agy',
+        ensureSession: async () => 'sess-draft-1',
+        onThreadOpened: (opened) => openedEvents.push(opened),
+      });
+      assert.equal(outcome.kind, 'accepted');
+      assert.equal(outcome.clearDraft, true);
+      if (outcome.kind === 'accepted') {
+        assert.equal(outcome.reply.executionId, 'desktop.exec.opened1');
+      }
+    },
+  );
+  assert.deepEqual(draftFirstCalls, [
+    { command: 'acp_open', args: { session: 'sess-draft-1' } },
+    { command: 'acp_prompt', args: { executionId: 'desktop.exec.opened1', text: 'Audit auth' } },
+  ]);
+  assert.deepEqual(openedEvents, [
+    { executionId: 'desktop.exec.opened1', harness: 'agy', status: 'waiting' },
+  ]);
+
+  // Draft-first send when acp_open fails: preserves draft (clearDraft: false) and never calls acp_prompt.
+  const failedOpenCalls: Array<{ command: string; args: unknown }> = [];
+  await withMockTauriInvoke(
+    (command, args) => {
+      failedOpenCalls.push({ command, args });
+      return { ok: false, reason: 'auth_required', executionId: null, harness: 'agy', status: null };
+    },
+    async () => {
+      const outcome = await submitAgentPrompt({
+        selected: null,
+        draft: 'Audit auth',
+        harness: 'agy',
+        ensureSession: async () => 'sess-draft-2',
+      });
+      assert.equal(outcome.kind, 'refused');
+      assert.equal(outcome.clearDraft, false);
+      if (outcome.kind === 'refused') {
+        assert.equal(outcome.refusalReason, 'auth_required');
+        assert.match(outcome.notice, /agy acp --login/);
+      }
+    },
+  );
+  assert.deepEqual(failedOpenCalls, [{ command: 'acp_open', args: { session: 'sess-draft-2' } }]);
+
+  // Refused prompt: preserves draft and surfaces refusal reason + plain-English notice (incl. US-26 reasons).
   const refusedCalls: Array<{ command: string; args: unknown }> = [];
   await withMockTauriInvoke(
     (command, args) => {
       refusedCalls.push({ command, args });
-      return { ok: false, reason: 'busy', executionId: null, harness: 'cursor-agent', status: null };
+      return { ok: false, reason: 'turn_idle_timeout', idleTimeoutSecs: 300, executionId: null, harness: 'cursor-agent', status: 'interrupted' };
     },
     async () => {
       const outcome = await submitAgentPrompt({ selected: live, draft: 'Audit auth', harness: 'cursor-agent' });
       assert.deepEqual(outcome, {
         kind: 'refused',
         clearDraft: false,
-        refusalReason: 'busy',
-        notice: 'This thread is already running.',
+        refusalReason: 'turn_idle_timeout',
+        notice: 'Cursor stopped responding for 5 minutes; the turn was cancelled.',
       });
     },
   );

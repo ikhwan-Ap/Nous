@@ -27,6 +27,7 @@ import {
 import {
   describeAcpRefusal,
   describeHarnessLoginHint,
+  filterCompactTopBarHarnesses,
   filterVisibleConfigOption,
   pickPermissionOptionId,
 } from './acp-desk';
@@ -254,10 +255,23 @@ test('ProviderSettingsSection and AgentDesk visibly render CLAUDE_LOGIN_NOTE and
       createElement(AgentDesk, { recorded: [] }),
     ),
   );
-  assert.match(deskDefaultHtml, />Claude</);
+  // Held Claude stays hidden from the compact top bar by default (first release is Cursor + Agy)
+  // and reappears when explicitly selected or enabled.
+  assert.doesNotMatch(deskDefaultHtml, /data-harness-kind="claude-code"/);
   assert.equal(
     unescapeHtml(deskDefaultHtml).includes(EXPECTED_CLAUDE_LOGIN_NOTE),
     false,
     'AgentDesk must not render CLAUDE_LOGIN_NOTE when another harness is selected',
+  );
+  assert.deepEqual(
+    filterCompactTopBarHarnesses(
+      [
+        { kind: 'cursor-agent', label: 'Cursor' },
+        { kind: 'agy', label: 'Agy' },
+        { kind: 'claude-code', label: 'Claude' },
+      ],
+      { selectedHarness: 'claude-code' },
+    ).map((card) => card.kind),
+    ['cursor-agent', 'agy', 'claude-code'],
   );
 });

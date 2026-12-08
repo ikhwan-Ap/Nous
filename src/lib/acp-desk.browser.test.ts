@@ -186,7 +186,21 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
   let nextEventId = 1;
   const listeners = new Map();
 
-  let activeHarness = 'cursor-agent';
+  const cfg = window.__acpTestConfig || {};
+  const copiedTexts = [];
+  window.__copiedTexts = copiedTexts;
+  if (cfg.mockClipboard) {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text) => {
+          copiedTexts.push(text);
+        },
+      },
+    });
+  }
+
+  let activeHarness = cfg.initialHarness || 'cursor-agent';
   let hideThirdPartyAgyModels = false;
   let autoFallbackEnabled = true;
   let jevConfigured = false;
@@ -195,8 +209,22 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
   let jevModel = 'grok-3-mini';
   let agySelectedModel = '';
   let pendingPermissions = [];
+  let pendingPromptResolver = null;
+  let pendingInterruptResolver = null;
+  let nextOpenIndex = 1;
 
-  const liveThreads = [
+  window.__resolvePrompt = (reply) => {
+    const fn = pendingPromptResolver;
+    pendingPromptResolver = null;
+    if (fn) fn(reply);
+  };
+  window.__resolveInterrupt = (reply) => {
+    const fn = pendingInterruptResolver;
+    pendingInterruptResolver = null;
+    if (fn) fn(reply);
+  };
+
+  const defaultLiveThreads = [
     {
       executionId: 'desktop.exec.live1',
       title: 'Inspect adapter <img src=x onerror=window.__xssTriggered=1>',
@@ -269,8 +297,9 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
       ],
     },
   ];
+  const liveThreads = cfg.emptyInitialState ? [] : defaultLiveThreads;
 
-  const resumableRows = [
+  const defaultResumableRows = [
     {
       executionId: 'desktop.exec.live1',
       harness: 'cursor-agent',
@@ -308,6 +337,7 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
       updatedAt: '2026-12-07T11:00:00.000Z',
     },
   ];
+  const resumableRows = cfg.emptyInitialState ? [] : defaultResumableRows;
 
   function buildSettingsView() {
     const providers = {
@@ -557,13 +587,9 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
           };
         }
         if (p.startsWith('/api/lifecycle/recent-work')) {
-          return {
-            status: 200,
-            body: JSON.stringify({
-              state: 'ready',
-              projectSlug: 'nous',
-              projectId: 'nous-nous',
-              entries: [
+          const entries = cfg.emptyInitialState
+            ? []
+            : [
                 {
                   id: 'rec-live-1',
                   label: 'Session started <img src=x onerror=window.__xssTriggered=1>',
@@ -572,8 +598,15 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
                   time: '2026-12-07T12:00:00.000Z',
                   executionId: 'desktop.exec.live1',
                 },
-              ],
-              count: 1,
+              ];
+          return {
+            status: 200,
+            body: JSON.stringify({
+              state: 'ready',
+              projectSlug: 'nous',
+              projectId: 'nous-nous',
+              entries,
+              count: entries.length,
             }),
           };
         }
@@ -586,6 +619,9 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
         return { ok: true, reason: null, executionId: null, harness: activeHarness, status: 'ready' };
       }
       if (command === 'acp_catalog') {
+        if (Array.isArray(cfg.catalogOverride)) {
+          return cfg.catalogOverride;
+        }
         return [
           { kind: 'cursor-agent', label: 'Cursor', installed: true, version: '1.2', signedIn: true, authHint: '' },
           { kind: 'agy', label: 'Agy', installed: true, version: '2.0', signedIn: true, authHint: '' },
@@ -787,6 +823,88 @@ const MOCK_TAURI_INIT_SCRIPT = String.raw`
           status: 'waiting',
         };
       }
+      if (command === 'acp_open') {
+        if (cfg.openFailNext) {
+          const failure = cfg.openFailNext;
+          cfg.openFailNext = null;
+          return failure;
+        }
+        const execId = 'desktop.exec.draft' + nextOpenIndex++;
+        liveThreads.push({
+          executionId: execId,
+          title: 'New thread',
+          status: 'waiting',
+          harness: activeHarness,
+          messages: [],
+          tools: [],
+          plan: [],
+          files: [],
+          openedFiles: [],
+          editedFiles: [],
+          usage: '',
+          baseSha: null,
+          headSha: null,
+          thinkingActive: false,
+          thinkingMs: 0,
+          configOptions: [],
+        });
+        return { ok: true, reason: null, executionId: execId, harness: activeHarness, status: 'waiting' };
+      }
+      if (command === 'acp_prompt') {
+        const execId = args && typeof args.executionId === 'string' ? args.executionId : '';
+        const text = args && typeof args.text === 'string' ? args.text : '';
+        const target = liveThreads.find((t) => t.executionId === execId);
+        if (target) {
+          target.status = 'running';
+          target.messages.push({ role: 'user', text });
+          if (target.title === 'New thread' && text) target.title = text.slice(0, 48);
+        }
+        window.__emitNousAcp({
+          executionId: execId,
+          kind: 'message',
+          role: 'user',
+          text,
+          status: 'running',
+        });
+        if (cfg.holdPrompt) {
+          return await new Promise((resolve) => {
+            pendingPromptResolver = (reply) => {
+              if (target) {
+                target.status = (reply && reply.status) || 'waiting';
+              }
+              window.__emitNousAcp({
+                executionId: execId,
+                kind: 'status',
+                status: (reply && reply.status) || 'waiting',
+              });
+              resolve(reply);
+            };
+          });
+        }
+        if (target) target.status = 'waiting';
+        window.__emitNousAcp({ executionId: execId, kind: 'status', status: 'waiting' });
+        return { ok: true, reason: null, executionId: execId, harness: target ? target.harness : activeHarness, status: 'waiting' };
+      }
+      if (command === 'acp_interrupt') {
+        const execId = args && typeof args.executionId === 'string' ? args.executionId : '';
+        const target = liveThreads.find((t) => t.executionId === execId);
+        if (cfg.holdInterrupt) {
+          return await new Promise((resolve) => {
+            pendingInterruptResolver = (reply) => {
+              if (target) target.status = (reply && reply.status) || 'interrupted';
+              window.__emitNousAcp({
+                executionId: execId,
+                kind: 'status',
+                status: (reply && reply.status) || 'interrupted',
+              });
+              resolve(reply);
+            };
+          });
+        }
+        if (target) target.status = 'interrupted';
+        window.__emitNousAcp({ executionId: execId, kind: 'status', status: 'interrupted' });
+        return { ok: true, reason: null, executionId: execId, harness: target ? target.harness : activeHarness, status: 'interrupted' };
+      }
       return { ok: true, reason: null };
     },
   };
@@ -820,14 +938,20 @@ describe('ACP desk US-08 dark & light browser matrix', () => {
     await shutdown?.();
   });
 
-  async function openDeskPage(theme: (typeof THEMES)[number]) {
+  async function openDeskPage(
+    theme: (typeof THEMES)[number],
+    testConfig?: Record<string, unknown>,
+  ) {
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       colorScheme: theme,
     });
-    await context.addInitScript((t) => {
-      localStorage.setItem('nous-app', JSON.stringify({ state: { theme: t, autoRefresh: true }, version: 0 }));
-    }, theme);
+    await context.addInitScript((args) => {
+      localStorage.setItem('nous-app', JSON.stringify({ state: { theme: args.theme, autoRefresh: true }, version: 0 }));
+      if (args.testConfig) {
+        (window as unknown as { __acpTestConfig: Record<string, unknown> }).__acpTestConfig = args.testConfig;
+      }
+    }, { theme, testConfig: testConfig ?? null });
     await context.addInitScript({ content: MOCK_TAURI_INIT_SCRIPT });
 
     const page = await context.newPage();
@@ -843,7 +967,9 @@ describe('ACP desk US-08 dark & light browser matrix', () => {
     await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
     try {
       await page.locator('section[aria-label="Agent desk"]').waitFor({ state: 'visible', timeout: 10_000 });
-      await page.locator('[data-recorded-panel="true"]').waitFor({ state: 'visible', timeout: 10_000 });
+      if (!testConfig?.emptyInitialState) {
+        await page.locator('[data-recorded-panel="true"]').waitFor({ state: 'visible', timeout: 10_000 });
+      }
     } catch (err) {
       const bodyPreview = await page.locator('body').innerText().catch(() => '');
       throw new Error(
@@ -1106,6 +1232,189 @@ describe('ACP desk US-08 dark & light browser matrix', () => {
           ),
           'expected acp_resume call for resumable thread',
         );
+
+        assert.deepEqual(consoleErrors, [], `${theme} console errors: ${JSON.stringify(consoleErrors)}`);
+        assert.deepEqual(pageErrors, [], `${theme} page errors: ${JSON.stringify(pageErrors)}`);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`${theme}: US-17 Stop/Interrupt enabled during pending acp_prompt, Stopping state, optimistic draft clear/restore, and Resume gating`, async () => {
+      const { context, page, consoleErrors, pageErrors } = await openDeskPage(theme, {
+        holdPrompt: true,
+        holdInterrupt: true,
+      });
+      try {
+        const promptInput = page.locator('#agent-prompt');
+        const sendBtn = page.locator('button[data-composer-action="send"]');
+        const stopBtn = page.locator('button[data-composer-action="stop"]');
+        const toolbarInterrupt = page.locator('button[data-toolbar-action="interrupt"]');
+
+        // Active waiting thread must NOT display a Resume button.
+        assert.equal(await page.getByRole('button', { name: 'Resume', exact: true }).count(), 0);
+
+        // Submit while acp_prompt stays pending and status transitions to running.
+        await promptInput.fill('Run full verification suite');
+        await sendBtn.click();
+
+        await stopBtn.waitFor({ state: 'visible' });
+        assert.equal(await promptInput.inputValue(), '', 'draft must clear optimistically on submit');
+        assert.equal(await stopBtn.isDisabled(), false, 'Stop button must stay enabled while acp_prompt is pending');
+        assert.equal((await stopBtn.innerText()).trim(), 'Stop');
+        assert.equal(await toolbarInterrupt.isDisabled(), false, 'toolbar Interrupt must stay enabled while acp_prompt is pending');
+
+        // Clicking Stop invokes acp_interrupt and enters Stopping… state while in flight.
+        await stopBtn.click();
+        await page.waitForFunction(
+          () => (document.querySelector('button[data-composer-action="stop"]')?.textContent ?? '').includes('Stopping'),
+        );
+        assert.equal(await stopBtn.isDisabled(), true, 'Stop button must disable while Stopping…');
+
+        // Resolve acp_interrupt and acp_prompt as interrupted.
+        await page.evaluate(() => {
+          const w = window as unknown as {
+            __resolveInterrupt: (r: unknown) => void;
+            __resolvePrompt: (r: unknown) => void;
+          };
+          const reply = { ok: true, reason: null, executionId: 'desktop.exec.live1', harness: 'cursor-agent', status: 'interrupted' };
+          w.__resolveInterrupt(reply);
+          w.__resolvePrompt(reply);
+        });
+
+        await sendBtn.waitFor({ state: 'visible' });
+        assert.equal(await promptInput.inputValue(), '', 'accepted interrupted turn must not restore submitted draft');
+        // Interrupted live thread exposes Resume button.
+        await page.getByRole('button', { name: 'Resume', exact: true }).waitFor({ state: 'visible' });
+
+        // Refused turn restores draft when user typed nothing meanwhile and renders US-26 plain-English sentence.
+        await promptInput.fill('Turn that times out idle');
+        await sendBtn.click();
+        await stopBtn.waitFor({ state: 'visible' });
+        assert.equal(await promptInput.inputValue(), '');
+
+        await page.evaluate(() => {
+          const w = window as unknown as { __resolvePrompt: (r: unknown) => void };
+          w.__resolvePrompt({
+            ok: false,
+            reason: 'turn_idle_timeout',
+            idleTimeoutSecs: 300,
+            executionId: 'desktop.exec.live1',
+            harness: 'cursor-agent',
+            status: 'interrupted',
+          });
+        });
+
+        await page.locator('p[role="alert"]').getByText('Cursor stopped responding for 5 minutes; the turn was cancelled.').waitFor({ state: 'visible' });
+        assert.equal(await promptInput.inputValue(), 'Turn that times out idle', 'refused prompt must restore draft if user typed nothing');
+
+        // Refused turn MUST NOT clobber new text typed by the user while acp_prompt was in flight.
+        await promptInput.fill('Turn killed after cancel');
+        await sendBtn.click();
+        await stopBtn.waitFor({ state: 'visible' });
+        await promptInput.fill('User typed next prompt meanwhile');
+
+        await page.evaluate(() => {
+          const w = window as unknown as { __resolvePrompt: (r: unknown) => void };
+          w.__resolvePrompt({
+            ok: false,
+            reason: 'harness_killed_after_cancel',
+            executionId: 'desktop.exec.live1',
+            harness: 'cursor-agent',
+            status: 'interrupted',
+          });
+        });
+
+        await page.locator('p[role="alert"]').getByText('Cursor did not finish cancelling and its process was stopped. Send another message to continue.').waitFor({ state: 'visible' });
+        assert.equal(await promptInput.inputValue(), 'User typed next prompt meanwhile', 'draft restore must never clobber text typed meanwhile');
+
+        const interruptCalls = await page.evaluate(() =>
+          ((window as unknown as { __tauriCalls: Array<{ command: string; args: unknown }> }).__tauriCalls)
+            .filter((c) => c.command === 'acp_interrupt'),
+        );
+        assert.deepEqual(interruptCalls, [{ command: 'acp_interrupt', args: { executionId: 'desktop.exec.live1' } }]);
+
+        assert.deepEqual(consoleErrors, [], `${theme} console errors: ${JSON.stringify(consoleErrors)}`);
+        assert.deepEqual(pageErrors, [], `${theme} page errors: ${JSON.stringify(pageErrors)}`);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`${theme}: US-17 draft-first thread creation, unverified Agy badge, hidden held harnesses, and loginHint copy/hide`, async () => {
+      const { context, page, consoleErrors, pageErrors } = await openDeskPage(theme, {
+        emptyInitialState: true,
+        mockClipboard: true,
+        openFailNext: { ok: false, reason: 'auth_required', executionId: null, harness: 'agy', status: null },
+        catalogOverride: [
+          { kind: 'cursor-agent', label: 'Cursor', installed: true, version: '2026.12.04', signedIn: true, authHint: 'NO_OPEN_BROWSER=1 cursor-agent login' },
+          { kind: 'agy', label: 'Antigravity', installed: true, version: '1.5.26', signedIn: null, authHint: 'agy acp --login' },
+          { kind: 'grok-build', label: 'Grok Build', installed: true, version: '0.9', signedIn: null, authHint: 'grok login --device-auth' },
+          { kind: 'claude-code', label: 'Claude', installed: true, version: '1.0', signedIn: true, authHint: 'Run `claude` in a terminal to sign in.' },
+        ],
+      });
+      try {
+        const harnessGroup = page.locator('[role="group"][aria-label="Harness"]');
+        await harnessGroup.locator('button[data-harness-kind="cursor-agent"]').waitFor({ state: 'visible' });
+        await harnessGroup.locator('button[data-harness-kind="agy"]').waitFor({ state: 'visible' });
+
+        // Held grok-build and held Claude stay hidden from the compact top bar by default.
+        assert.equal(await harnessGroup.locator('button[data-harness-kind="grok-build"]').count(), 0);
+        assert.equal(await harnessGroup.locator('button[data-harness-kind="claude-code"]').count(), 0);
+
+        // Agy with signedIn: null renders "unverified" (never "installed" or masked by version).
+        const agyBadge = harnessGroup.locator('button[data-harness-kind="agy"] [data-harness-status]');
+        assert.equal((await agyBadge.innerText()).trim().toLowerCase(), 'unverified');
+        assert.equal(await agyBadge.getAttribute('data-harness-status'), 'unverified');
+
+        // Cursor is signed in -> loginHint stays hidden even with 0 threads.
+        assert.equal(await page.locator('[data-login-hint="true"]').count(), 0);
+
+        // Draft-first composer is enabled with selected === null.
+        const promptInput = page.locator('#agent-prompt');
+        assert.equal(await promptInput.isDisabled(), false);
+        assert.equal(await promptInput.getAttribute('placeholder'), 'Message Cursor…');
+
+        // Switching to Agy updates placeholder to "Message Antigravity…" and shows unverified loginHint + Copy button.
+        await harnessGroup.locator('button[data-harness-kind="agy"]').click();
+        await page.waitForFunction(
+          () => document.querySelector('#agent-prompt')?.getAttribute('placeholder') === 'Message Antigravity…',
+        );
+        const loginHintBox = page.locator('[data-login-hint="true"]');
+        await loginHintBox.waitFor({ state: 'visible' });
+        assert.equal(await loginHintBox.locator('input[aria-label="Sign-in hint"]').inputValue(), 'agy acp --login');
+        await loginHintBox.getByRole('button', { name: 'Copy sign-in command' }).click();
+        await loginHintBox.getByText('Copied').waitFor({ state: 'visible' });
+        const copied = await page.evaluate(() => (window as unknown as { __copiedTexts: string[] }).__copiedTexts);
+        assert.deepEqual(copied, ['agy acp --login']);
+
+        // Draft-first submit when acp_open fails preserves draft and does not call acp_prompt.
+        const sendBtn = page.locator('button[data-composer-action="send"]');
+        await promptInput.fill('Start a new Antigravity task');
+        await sendBtn.click();
+        await page.locator('p[role="alert"]').getByText(/agy acp --login/).waitFor({ state: 'visible' });
+        assert.equal(await promptInput.inputValue(), 'Start a new Antigravity task', 'draft must be preserved when acp_open fails');
+
+        const callsAfterFailedOpen = await page.evaluate(() =>
+          ((window as unknown as { __tauriCalls: Array<{ command: string; args: unknown }> }).__tauriCalls)
+            .filter((c) => c.command === 'acp_open' || c.command === 'acp_prompt'),
+        );
+        assert.equal(callsAfterFailedOpen.filter((c) => c.command === 'acp_open').length, 1);
+        assert.equal(callsAfterFailedOpen.filter((c) => c.command === 'acp_prompt').length, 0);
+
+        // Next submit succeeds: calls acp_open, selects the new executionId, then calls acp_prompt.
+        await sendBtn.click();
+        await page.locator('button[data-execution-id="desktop.exec.draft1"]').waitFor({ state: 'visible' });
+        assert.equal(await promptInput.inputValue(), '', 'draft clears after draft-first send succeeds');
+
+        const openAndPromptCalls = await page.evaluate(() =>
+          ((window as unknown as { __tauriCalls: Array<{ command: string; args: unknown }> }).__tauriCalls)
+            .filter((c) => c.command === 'acp_open' || c.command === 'acp_prompt'),
+        );
+        assert.deepEqual(openAndPromptCalls.slice(-2), [
+          { command: 'acp_open', args: { session: 'browser-desk-session' } },
+          { command: 'acp_prompt', args: { executionId: 'desktop.exec.draft1', text: 'Start a new Antigravity task' } },
+        ]);
 
         assert.deepEqual(consoleErrors, [], `${theme} console errors: ${JSON.stringify(consoleErrors)}`);
         assert.deepEqual(pageErrors, [], `${theme} page errors: ${JSON.stringify(pageErrors)}`);

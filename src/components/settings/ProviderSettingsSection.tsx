@@ -335,7 +335,7 @@ function ProviderCard({
                   ? 'signed in'
                   : status.signedIn === false
                     ? 'signed out'
-                    : 'installed'
+                    : 'unverified'
                 : 'not installed'}
             </span>
           ) : null}

@@ -17,6 +17,7 @@ import type {
 } from './acp-types';
 import {
   ACTIVE_CREDENTIAL_SOURCES,
+  HELD_FALLBACK_HARNESSES,
   THIRD_PARTY_AGY_BADGE,
   type ActiveCredentialSource,
   type ContextStatusDto,
@@ -275,6 +276,177 @@ function statusOf(value: unknown, fallback: AgentRunStatus): AgentRunStatus {
 const HOST_CHATTER_LABEL = /^(?:tool|host):/;
 const RAW_EXECUTION_ID = /^desktop\.exec\./;
 const ACTIVE_SOURCE_SET = new Set<string>(ACTIVE_CREDENTIAL_SOURCES);
+const HELD_HARNESS_SET = new Set<string>(HELD_FALLBACK_HARNESSES);
+
+export interface HarnessReadinessBadge {
+  readonly label: string;
+  readonly tone: 'ready' | 'unverified' | 'signed_out' | 'missing';
+}
+
+/**
+ * Honest compact status badge for a harness card.
+ * `signedIn === null` always renders `'unverified'` (never `'installed'` or
+ * masked behind a version number).
+ */
+export function describeHarnessReadinessBadge(card: {
+  readonly installed: boolean;
+  readonly signedIn: boolean | null;
+  readonly version?: string;
+}): HarnessReadinessBadge {
+  if (!card.installed) {
+    return { label: 'missing', tone: 'missing' };
+  }
+  if (card.signedIn === false) {
+    return { label: 'signed out', tone: 'signed_out' };
+  }
+  if (card.signedIn === null) {
+    return { label: 'unverified', tone: 'unverified' };
+  }
+  const version = card.version?.trim();
+  return { label: version || 'signed in', tone: 'ready' };
+}
+
+export interface CompactTopBarSettingsInput {
+  readonly providers?: Readonly<Partial<Record<string, {
+    readonly enabled?: boolean;
+    readonly binaryPath?: string;
+    readonly launchArgs?: readonly string[];
+    readonly authMode?: string;
+    readonly apiKey?: {
+      readonly kind: string;
+      readonly configured?: boolean;
+      readonly envVarName?: string;
+    };
+    readonly claudeApiKeyOnly?: boolean;
+    readonly selectedModel?: string;
+  }>>>;
+  readonly fallback?: { readonly fallbackOrder?: readonly string[] };
+  readonly provenance?: Readonly<Record<string, string>>;
+}
+
+/**
+ * True when a held harness (`grok-build`, `claude-code`) has been explicitly
+ * enabled or configured by the operator beyond untouched defaults.
+ *
+ * Rust `ProviderSettings::default_for` defaults `enabled` to `true` with
+ * `provenance = 'default'`, so untouched defaults do not opt a held harness
+ * into the compact top bar.
+ */
+export function isHeldHarnessExplicitlyEnabled(
+  kind: string,
+  effectiveSettings?: CompactTopBarSettingsInput | null,
+): boolean {
+  if (!HELD_HARNESS_SET.has(kind)) return true;
+  if (!effectiveSettings) return false;
+  const provider = effectiveSettings.providers?.[kind];
+  if (!provider || provider.enabled === false) return false;
+
+  const enabledProvenance = effectiveSettings.provenance?.[`providers.${kind}.enabled`];
+  if (enabledProvenance && enabledProvenance !== 'default') return true;
+  if (provider.binaryPath && provider.binaryPath.trim().length > 0) return true;
+  if (Array.isArray(provider.launchArgs) && provider.launchArgs.length > 0) return true;
+  if (provider.authMode === 'api_key') return true;
+  if (provider.apiKey?.kind === 'keychain' && provider.apiKey.configured === true) return true;
+  if (provider.apiKey?.kind === 'env_ref' && Boolean(provider.apiKey.envVarName?.trim())) return true;
+  if (provider.claudeApiKeyOnly === true) return true;
+  if (provider.selectedModel && provider.selectedModel.trim().length > 0) return true;
+  if (effectiveSettings.fallback?.fallbackOrder?.includes(kind)) return true;
+  return false;
+}
+
+/**
+ * Filter harnesses for the compact top bar: first release shows Cursor + Agy;
+ * held harnesses (`grok-build`, `claude-code`) are hidden unless selected,
+ * active on the current thread, or explicitly enabled/configured.
+ */
+export function filterCompactTopBarHarnesses<T extends { readonly kind: string }>(
+  cards: readonly T[],
+  options: {
+    readonly selectedHarness: string;
+    readonly activeThreadHarness?: string | null;
+    readonly effectiveSettings?: CompactTopBarSettingsInput | null;
+    readonly enabledHeldHarnesses?: readonly string[];
+  },
+): T[] {
+  const explicitSet = new Set(options.enabledHeldHarnesses ?? []);
+  return cards.filter((card) => {
+    if (!HELD_HARNESS_SET.has(card.kind)) return true;
+    if (card.kind === options.selectedHarness) return true;
+    if (options.activeThreadHarness && card.kind === options.activeThreadHarness) return true;
+    if (explicitSet.has(card.kind)) return true;
+    return isHeldHarnessExplicitlyEnabled(card.kind, options.effectiveSettings);
+  });
+}
+
+/**
+ * Decide whether the sign-in hint banner should be shown for the active harness.
+ * Always hidden when the harness is verified signed in (unless an `auth_required`
+ * refusal was just observed).
+ */
+export function shouldShowHarnessLoginHint(input: {
+  readonly harnessCard: { readonly installed: boolean; readonly signedIn: boolean | null } | null;
+  readonly catalogLoaded: boolean;
+  readonly threadCount: number;
+  readonly refusalReason: string | null;
+}): boolean {
+  if (input.refusalReason === 'auth_required') return true;
+  if (input.harnessCard?.signedIn === true) return false;
+  if (input.harnessCard?.signedIn === false) return true;
+  return !input.catalogLoaded || input.threadCount === 0;
+}
+
+/**
+ * Restore an optimistically cleared draft on failure without clobbering any
+ * text the user typed in the meantime.
+ */
+export function restoreDraftIfEmpty(currentDraft: string, submittedDraft: string): string {
+  return currentDraft.length > 0 ? currentDraft : submittedDraft;
+}
+
+/**
+ * Seed a newly opened thread from `acp_open` into the live list if no
+ * `nous://acp` event has created it yet, so draft-first sends select it
+ * immediately while `acp_prompt` is in flight.
+ */
+export function ensureOpenedThread(
+  threads: readonly AgentThread[],
+  opened: {
+    readonly executionId: string;
+    readonly harness: string;
+    readonly status?: string | null;
+  },
+): AgentThread[] {
+  const execId = opened.executionId.trim();
+  if (!execId) return [...threads];
+  const nextStatus = statusOf(opened.status, 'waiting');
+  const existingIdx = threads.findIndex((thread) => thread.executionId === execId);
+  if (existingIdx >= 0) {
+    const existing = threads[existingIdx];
+    if (!existing) return [...threads];
+    const updated: AgentThread = {
+      ...existing,
+      harness: existing.harness || opened.harness,
+      historical: false,
+    };
+    return threads.map((thread, idx) => (idx === existingIdx ? updated : thread));
+  }
+  return [
+    ...threads,
+    {
+      executionId: execId,
+      title: 'New thread',
+      status: nextStatus,
+      harness: opened.harness,
+      messages: [],
+      tools: [],
+      plan: [],
+      files: [],
+      permissions: [],
+      step: '',
+      historical: false,
+    },
+  ];
+}
 
 function parseActiveSource(value: unknown): ActiveCredentialSource | undefined {
   if (typeof value !== 'string') return undefined;
@@ -1739,6 +1911,12 @@ export function describeAcpRefusal(
   }
   if (reason === 'cancel_pending') {
     return `${refusalHarnessLabel(harness)} is still cancelling the current turn.`;
+  }
+  if (reason === 'thread_running') {
+    return 'Stop the running turn before switching harnesses.';
+  }
+  if (reason === 'harness_exited') {
+    return `${refusalHarnessLabel(harness)} exited unexpectedly. Send another message to restart it.`;
   }
   if (reason === 'harness_refused') return 'The harness refused to open or resume the session.';
   if (reason === 'host_unavailable' || reason === 'not_running') return 'This window cannot reach the desktop host.';
