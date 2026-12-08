@@ -82,7 +82,7 @@ The Tauri host is the operator app. It shows the React workspace and, on the Wor
 # Antigravity CLI (`agy acp`). Shows `claude-*` badged "third-party via agy" (never defaulted, OQ-2).
 # Sign in manually outside Nous; Nous never spawns `login`.
 
-# Grok Build CLI (`grok agent stdio`; WP-05 acceptance held — `mock-proven only` / live CLI `UNPROVEN` per OQ-7).
+# Grok Build CLI (`grok agent stdio`; `mock-proven only` / live CLI `UNPROVEN`; OQ-7 waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](docs/carbon-plan/inputs/adit-oq7-waiver.md)).
 # curl -fsSL https://x.ai/cli/install.sh | bash
 # On a machine with a browser: grok login
 # On SSH or a remote VM: grok login --device-auth
@@ -133,7 +133,7 @@ Open the window. The Agent desk has a harness picker with installed, signed-in, 
 
 | Variable | Values | Effect |
 |---|---|---|
-| `NOUS_HARNESS` | `cursor-agent` (desk default), `agy`, `grok-build` | Starting harness. `cursor-agent` uses `cursor-agent acp`. `agy` uses `agy acp` (shows `claude-*` badged `"third-party via agy"`, never default or fallback per `OQ-2`). `grok-build` uses `grok agent stdio` (no `--always-approve`; `20s` watchdog; `WP-05` acceptance held — **`mock-proven only`** / live `grok` CLI **`UNPROVEN`** per `OQ-7`; `docs/carbon-plan/inputs/adit-grok-deferral.md` is a deferral and not a waiver). `claude-code` is refused by this desk. Never auto-invokes `login` / `--login`. The picker can change this while no thread is running. |
+| `NOUS_HARNESS` | `cursor-agent` (desk default), `agy`, `grok-build` | Starting harness. `cursor-agent` uses `cursor-agent acp`. `agy` uses `agy acp` (shows `claude-*` badged `"third-party via agy"`, never default or fallback per `OQ-2`). `grok-build` uses `grok agent stdio` (no `--always-approve`; `20s` watchdog; **`mock-proven only`** / live `grok` CLI **`UNPROVEN`**; `OQ-7` waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred), see [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](docs/carbon-plan/inputs/adit-oq7-waiver.md)). `claude-code` is refused by this desk. Never auto-invokes `login` / `--login`. The picker can change this while no thread is running. |
 | `NOUS_CURSOR_MODEL` | one model id | Cursor only. Sent with `session/set_config_option` after the CLI advertises it. Unset leaves the provider default. An id the session did not list is not sent. |
 | `NOUS_K2_ADAPTER` | unset, `grok-build`, `cursor-agent`, `jev` | Unset leaves K2 unavailable (`agy`, empty, and unknown values fail closed). `grok-build` (`grok agent stdio`) and `cursor-agent` (`cursor-agent acp`) drive the local CLI through `architecture/src/lib/knowledge/k2-acp-adapter.ts` without `--always-approve`; the live `grok-build` run is deferred by the owner. `jev` is the System One HTTP seam. |
 | `NOUS_K2_JEV_ENDPOINT` | one `http(s)` URL | Used only when the adapter is `jev`. A list is refused. |
