@@ -4,7 +4,7 @@
 
 //! Antigravity (`agy`) turn-outcome error classifier (US-23 / G1).
 
-use super::protocol::sanitize_visible_error_text;
+use crate::acp::protocol::sanitize_visible_error_text;
 use serde_json::Value;
 
 const MAX_PAYLOAD: usize = 16_384;

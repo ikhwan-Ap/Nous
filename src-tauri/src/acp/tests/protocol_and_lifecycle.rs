@@ -3,8 +3,8 @@
 
 #[cfg(test)]
 use super::fixtures::spawn_wp12_admission_server;
-use super::super::harnesses::cursor::{accept_model, read_model_options};
-use super::super::harnesses::choose_auth_method;
+use super::super::integrations::cursor::{accept_model, read_model_options};
+use super::super::integrations::choose_auth_method;
 use super::super::protocol::{relative_location, tool_diff, tool_sha};
 use super::super::*;
 

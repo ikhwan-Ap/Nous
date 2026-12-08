@@ -8,7 +8,7 @@
 //! - G5: Client-side follow-up queue while a turn runs (DTO visibility, FIFO drain, clear on Stop, capacity bound)
 
 use super::*;
-use crate::acp::agy_turn_outcome::{classify_agy_turn_outcome, AgyTurnEvidence};
+use crate::acp::integrations::antigravity::turn_outcome::{classify_agy_turn_outcome, AgyTurnEvidence};
 use crate::acp::protocol::{sanitize_visible_error_text, MAX_VISIBLE_ERROR_CHARS};
 use crate::acp::resume::merge_resumed_config_options;
 #[cfg(unix)]

@@ -299,7 +299,7 @@ describe('scripts/affected-gate.mjs (--dry-run)', () => {
       rmSync(accTmp, { recursive: true, force: true });
     }
 
-    const claudeRes = runDry(['--files', 'src-tauri/src/acp/harnesses/claude.rs', '--dry-run']);
+    const claudeRes = runDry(['--files', 'src-tauri/src/acp/integrations/claude/mod.rs', '--dry-run']);
     assert.equal(claudeRes.status, 0);
     assert.equal(claudeRes.lines[0], '[gate] mode=FK files=1');
     assert.ok(

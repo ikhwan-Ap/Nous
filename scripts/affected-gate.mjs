@@ -9,11 +9,11 @@ const SKIP = new Set(['node_modules', '.git', 'dist', 'target', '.review-scratch
 const IMP_RE = /(?:(?:^|[\n;])\s*(?:import|export)\s+(?:[^'"`]*?\s+from\s+)?|import\s*\(\s*)['"]([^'"]+)['"]/g;
 const PK_GLOBAL = /^(?:package(?:-lock)?\.json|\.nvmrc|\.github\/.+|src-tauri\/(?:Cargo\.(?:toml|lock)|build\.rs|tauri\.conf\.json|capabilities\/.+|src\/(?:lib|brand|contract|ipc)\.rs|src\/bin\/nous-host\.rs)|src\/lib\/brand-identity\.ts|architecture\/src\/lib\/brand\/brand-identity\.ts)$/;
 const PK_NODE = /^(?:tsconfig[^/]*\.json|vite\.config\.ts|postcss\.config\.js|index\.html|src\/(?:index\.css|main\.tsx|App\.tsx|types\.ts|config\.ts|stores\/authStore\.ts|lib\/(?:build-freshness|browser-executable|utils|acp-types|settings-types|acp-desk|api|desktop-api-transport|shell-design)\.ts)|scripts\/(?:desktop\/.+\.ts|__tests__\/run-test-tier\.mjs|stamp-build\.ts|acceptance\/(?:guard|run-acceptance|applied-schema|local-pg)\.ts)|architecture\/(?:db\/.+|src\/(?:server|mcp-server)\.ts|src\/lib\/(?:security\/redaction|events\/(?:index|types|redact|store|bus)|lifecycle\/(?:contracts|invalidation|decision-authority|ledger-watermark)|knowledge\/(?:contracts[^/]*|canonical-identity[^/]*|resolution[^/]*|freshness|truth-resolution|knowledge-overview|eligibility)|persistence\/(?:executor-persistence-internal|project-slug|project-ensure|artifact-content-identity|orchestration-[^/]*|coordinator-leases)|context\/(?:orientation-[^/]*|mandatory-context-[^/]*|submission-mandatory-attestations)|orchestration\/(?:task-started-emit|host-dispatch-receipt|submit-result)|core\/runtime-(?:state|config)|server\/(?:http-app|route-handlers))\.ts))$/;
-const PK_RUST = /^src-tauri\/src\/(?:acp\/(?:(?:mod|types|protocol|permissions|resume|turn_watchdog|context_bridge|fallback|provider_env|thread_index)\.rs|(?:harnesses|commands)\/mod\.rs|tests\/(?:mod|fixtures)\.rs)|(?:settings_store|bridge|endpoint|api_read|keychain)\.rs)$/;
+const PK_RUST = /^src-tauri\/src\/(?:acp\/(?:(?:mod|types|protocol|permissions|resume|turn_watchdog|context_bridge|fallback|provider_env|thread_index)\.rs|(?:integrations|commands)\/mod\.rs|tests\/(?:mod|fixtures)\.rs)|(?:settings_store(?:\.rs|\/.+\.rs)|(?:bridge|endpoint|api_read|keychain)\.rs))$/;
 const DOCS_RE = /^(?:.*\.(?:md|mdx)|NOTICE|LICENSE)$/;
-const RUST_EXTRA = { 'acp/handoff_capsule': [['acp::tests::handoff_capsule'], ['acp_us05b']], 'acp/harnesses/claude': [['acp::tests::claude_us25'], ['acp_claude_us25']],
-  'acp/harnesses/grok': [['acp::tests::grok_harness'], []], 'acp/commands/settings': [['acp::tests::settings_and_secrets'], []], 'acp/commands/options': [['acp::tests::options_and_context'], []],
-  'acp/commands/permissions': [['acp::tests::permissions'], []] };
+const RUST_EXTRA = { 'acp/handoff_capsule': [['acp::tests::handoff_capsule'], ['acp_us05b']], 'acp/integrations/claude/mod': [['acp::integrations::claude::tests'], ['acp_claude_us25']],
+  'acp/integrations/grok/mod': [['acp::integrations::grok::tests'], []], 'acp/integrations/antigravity/mod': [[], ['acp_us05b']],
+  'acp/commands/settings': [['acp::tests::settings_and_secrets'], []], 'acp/commands/options': [['acp::tests::options_and_context'], []], 'acp/commands/permissions': [['acp::tests::permissions'], []] };
 let baseRef = null, filesCsv = null, dryRun = false;
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i], next = process.argv[i + 1];
@@ -68,8 +68,8 @@ for (const f of changed) if (!PK_GLOBAL.test(f) && !PK_NODE.test(f) && !PK_RUST.
   const p = join(ROOT, f), miss = !existsSync(p);
   if (f.startsWith('src-tauri/')) {
     const m = f.match(/^src-tauri\/src\/(?!bin\/)(.+)\.rs$/), t = f.match(/^src-tauri\/tests\/([^/]+)\.rs$/);
-    if (m && !miss && !m[1].endsWith('/mod') && (RUST_EXTRA[m[1]] || HAS_RT.test(readFileSync(p, 'utf8')))) {
-      rLibs.add(m[1].replaceAll('/', '::')); (RUST_EXTRA[m[1]]?.[0] ?? []).forEach((l) => rLibs.add(l)); (RUST_EXTRA[m[1]]?.[1] ?? []).forEach((b) => rBins.add(b));
+    if (m && !miss && (!m[1].endsWith('/mod') || m[1].startsWith('acp/integrations/')) && (RUST_EXTRA[m[1]] || HAS_RT.test(readFileSync(p, 'utf8')))) {
+      rLibs.add(m[1].replace(/\/mod$/, '').replaceAll('/', '::')); (RUST_EXTRA[m[1]]?.[0] ?? []).forEach((l) => rLibs.add(l)); (RUST_EXTRA[m[1]]?.[1] ?? []).forEach((b) => rBins.add(b));
     } else if (t && !miss && HAS_RT.test(readFileSync(p, 'utf8'))) rBins.add(t[1]);
     else f.endsWith('.rs') ? (pkRust = true) : (pkGlobal = true);
   } else if (/^(?:src|architecture|scripts)\//.test(f)) miss ? (pkNode = true) : fkNode.push(f);

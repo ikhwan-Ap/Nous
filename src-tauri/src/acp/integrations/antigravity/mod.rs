@@ -10,6 +10,8 @@
 //! Strictly an interactive ACP desk harness (never a K2 adapter) and never
 //! spawns interactive login or touches private CLI auth files.
 
+pub(in crate::acp) mod turn_outcome;
+
 use super::super::protocol::clip;
 use super::super::provider_env::{
     agy_auth_mode_from_env, apply_agy_third_party_model_policy, badge_agy_third_party_label,

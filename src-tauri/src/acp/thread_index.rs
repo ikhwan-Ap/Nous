@@ -8,7 +8,7 @@
 //! strictly as a lowercase SHA-256 hex digest). Never written to PostgreSQL
 //! `nous_events`.
 
-use crate::acp::harnesses::claude::is_forbidden_claude_mode;
+use crate::acp::integrations::claude::is_forbidden_claude_mode;
 use crate::acp::protocol::is_forbidden_control_or_format_char;
 use crate::acp::provider_env::ActiveSource;
 use crate::acp::{config_option_value_ok, usable_id};

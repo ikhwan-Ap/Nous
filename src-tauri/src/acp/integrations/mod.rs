@@ -4,7 +4,7 @@
 //! `claude-code`) lives in its own submodule so harness-specific work stays
 //! file-disjoint.
 
-pub(crate) mod agy;
+pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod cursor;
 pub(crate) mod grok;
@@ -118,7 +118,7 @@ pub(crate) trait HarnessDriver: Send + Sync {
 pub(crate) const ALL_HARNESSES: &[&'static dyn HarnessDriver] = &[
     &grok::GrokDriver,
     &cursor::CursorDriver,
-    &agy::AgyDriver,
+    &antigravity::AgyDriver,
     &claude::ClaudeDriver,
 ];
 
@@ -126,7 +126,7 @@ pub(crate) fn driver_named(kind: &str) -> Result<&'static dyn HarnessDriver, &'s
     match kind {
         "grok-build" => Ok(&grok::GrokDriver),
         "cursor-agent" => Ok(&cursor::CursorDriver),
-        "agy" => Ok(&agy::AgyDriver),
+        "agy" => Ok(&antigravity::AgyDriver),
         "claude-code" => Ok(&claude::ClaudeDriver),
         _ => Err("harness_unsupported"),
     }
@@ -168,7 +168,7 @@ pub(crate) fn choose_auth_method(methods: &[String], api_key_present: bool) -> A
     if matches!(cursor_choice, AuthChoice::Use(_)) {
         return cursor_choice;
     }
-    agy::AgyDriver.choose_auth(methods, api_key_present)
+    antigravity::AgyDriver.choose_auth(methods, api_key_present)
 }
 
 #[cfg(test)]
@@ -272,9 +272,9 @@ mod tests {
     fn default_replay_predicate_uses_load_window_or_meta_replay() {
         let plain = json!({ "sessionUpdate": "tool_call_update" });
         assert!(!grok::GrokDriver.is_replay_update(&plain, false));
-        assert!(agy::AgyDriver.is_replay_update(&plain, true));
+        assert!(antigravity::AgyDriver.is_replay_update(&plain, true));
         let flagged = json!({ "_meta": { "replay": true }, "sessionUpdate": "plan" });
         assert!(grok::GrokDriver.is_replay_update(&flagged, false));
-        assert!(!agy::AgyDriver.is_replay_update(&json!({ "_meta": { "isReplay": true } }), false));
+        assert!(!antigravity::AgyDriver.is_replay_update(&json!({ "_meta": { "isReplay": true } }), false));
     }
 }

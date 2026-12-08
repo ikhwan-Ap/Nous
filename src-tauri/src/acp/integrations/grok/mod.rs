@@ -398,7 +398,10 @@ impl HarnessDriver for GrokDriver {
 }
 
 #[cfg(test)]
-mod tests {
+mod tests;
+
+#[cfg(test)]
+mod driver_tests {
     use super::*;
     use serde_json::{json, Value};
 

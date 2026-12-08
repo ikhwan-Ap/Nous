@@ -7,11 +7,11 @@
 //! keyfile fallback), and Item 11b (zero `login` / `--login` / `--always-approve`
 //! tokens in child spawn arguments).
 
-use crate::acp::harnesses::claude::{
+use crate::acp::integrations::claude::{
     resolve_claude_executable, CLAUDE_AGENT_ACP_PROTOCOL_ENV, CLAUDE_AGENT_ACP_PROTOCOL_V1,
     CLAUDE_CODE_EXECUTABLE_ENV,
 };
-use crate::acp::harnesses::driver_named;
+use crate::acp::integrations::driver_named;
 use crate::acp::thread_index::sha256_hex;
 use crate::acp::ConfigOptionDto;
 use crate::keychain::{KeychainBackend, KeychainError, SecretString, KEYRING_UNAVAILABLE_REASON};

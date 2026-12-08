@@ -34,10 +34,10 @@ const ALLOWED_HARNESS_KEY_TS = new Set([
   'lib/knowledge/k2-acp-adapter.ts',
 ]);
 const ALLOWED_HARNESS_KEY_RUST = new Set([
-  'acp/harnesses/grok.rs',
-  'acp/harnesses/cursor.rs',
-  'acp/harnesses/agy.rs',
-  'acp/harnesses/claude.rs',
+  'acp/integrations/grok/mod.rs',
+  'acp/integrations/cursor/mod.rs',
+  'acp/integrations/antigravity/mod.rs',
+  'acp/integrations/claude/mod.rs',
   'acp/provider_env.rs',
 ]);
 

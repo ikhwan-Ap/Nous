@@ -5,7 +5,7 @@
 //! Auto-discovered and registered by `src-tauri/build.rs` (`discover_acp_command_modules`).
 
 use crate::acp::commands::operator_window;
-use crate::acp::harnesses::driver_named;
+use crate::acp::integrations::driver_named;
 use crate::acp::provider_env::{
     build_k2_worker_spawn_spec, resolve_provider_credential, ActiveSource,
 };
