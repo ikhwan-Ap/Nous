@@ -1,7 +1,8 @@
 //! OS credential store abstraction owned by the Rust Tauri host.
 //!
-//! Uses per-OS native `keyring` v3 backends (`sync-secret-service` + `crypto-rust`
-//! on Linux, `apple-native` on macOS, `windows-native` on Windows). Never falls
+//! Uses per-OS native `keyring` v4 backends (default `v1` feature:
+//! `zbus-secret-service-keyring-store` on Linux, `apple-native-keyring-store`
+//! on macOS, `windows-native-keyring-store` on Windows). Never falls
 //! back to plaintext files on disk: when the OS credential daemon or D-Bus
 //! Secret Service session is absent or locked, operations fail closed with
 //! `keyring_unavailable`.

@@ -87,11 +87,10 @@ where
 /// whitespace-only variables so aliases are never shadowed.
 pub fn read_brand_env(suffix: &str, fallback_aliases: &[&str]) -> Option<String> {
     for key in candidate_env_keys(suffix, fallback_aliases)? {
-        if let Ok(raw) = std::env::var(&key) {
-            if let Some(val) = clean_env_value(&raw) {
+        if let Ok(raw) = std::env::var(&key)
+            && let Some(val) = clean_env_value(&raw) {
                 return Some(val);
             }
-        }
     }
     None
 }

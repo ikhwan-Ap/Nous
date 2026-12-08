@@ -4,7 +4,7 @@
 // present another feed as healthy, and unknown values render as an em dash.
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useOutletContext } from 'react-router-dom';
+import { useOutletContext } from 'react-router';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useLayoutStore } from '@/stores/layoutStore';

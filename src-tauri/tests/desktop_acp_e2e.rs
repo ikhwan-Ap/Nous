@@ -744,8 +744,7 @@ fn run_golden_path_sessions(scratch: &Path, is_live_server: bool) -> GoldenMetri
         while Instant::now() < rw_deadline {
             if let Ok((200, body)) = LocalAdmissionAuthority::default()
                 .read("/api/lifecycle/recent-work?projectSlug=nous&limit=50", &session_token_1)
-            {
-                if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+                && let Ok(parsed) = serde_json::from_str::<Value>(&body) {
                     let has_exec1 = parsed["entries"]
                         .as_array()
                         .is_some_and(|rows| rows.iter().any(|r| r["executionId"] == exec1));
@@ -754,7 +753,6 @@ fn run_golden_path_sessions(scratch: &Path, is_live_server: bool) -> GoldenMetri
                         break;
                     }
                 }
-            }
             std::thread::sleep(Duration::from_millis(150));
         }
         assert!(

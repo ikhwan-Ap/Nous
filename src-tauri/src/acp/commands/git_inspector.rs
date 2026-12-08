@@ -623,11 +623,10 @@ fn validate_single_file_diff_output(
             continue;
         }
         for prefix in ["rename from ", "rename to ", "copy from ", "copy to "] {
-            if let Some(rest) = line.strip_prefix(prefix) {
-                if rest.trim() != expected_rel {
+            if let Some(rest) = line.strip_prefix(prefix)
+                && rest.trim() != expected_rel {
                     return Err(header_path_error(cwd, rest, expected_rel));
                 }
-            }
         }
     }
     Ok(())
@@ -970,12 +969,12 @@ pub fn inspect_file_diff(cwd: &Path, relative_path: &str) -> Result<GitFileDiffD
     // synthetic unified diff without executing any external diff program.
     if diff.is_empty() {
         let full = canon_cwd.join(&safe_path);
-        if let Ok(meta) = std::fs::symlink_metadata(&full) {
-            if meta.file_type().is_file() {
-                if let Ok(file) = std::fs::File::open(&full) {
+        if let Ok(meta) = std::fs::symlink_metadata(&full)
+            && meta.file_type().is_file()
+                && let Ok(file) = std::fs::File::open(&full) {
                     let (bytes, file_truncated) = read_bounded(file, MAX_DIFF_BYTES / 2);
-                    if !bytes.contains(&0) {
-                        if let Ok(text) = std::str::from_utf8(&bytes) {
+                    if !bytes.contains(&0)
+                        && let Ok(text) = std::str::from_utf8(&bytes) {
                             let lines: Vec<&str> = text.lines().collect();
                             let mut synthetic = format!(
                                 "--- /dev/null\n+++ b/{safe_path}\n@@ -0,0 +1,{} @@\n",
@@ -993,10 +992,7 @@ pub fn inspect_file_diff(cwd: &Path, relative_path: &str) -> Result<GitFileDiffD
                             diff = synthetic;
                             truncated = truncated || file_truncated;
                         }
-                    }
                 }
-            }
-        }
     }
 
     let (additions, deletions) = count_diff_stats(&diff);

@@ -155,13 +155,12 @@ impl OwnershipRegistry {
         pid: u32,
         start_token: u64,
     ) -> Result<Uuid, Refusal> {
-        if let Some(existing) = self.processes.get(&key(&identity)) {
-            if occupies_slot(existing.state) {
+        if let Some(existing) = self.processes.get(&key(&identity))
+            && occupies_slot(existing.state) {
                 // The state matrix decides what to answer; the registry only
                 // refuses to double-own.
                 return Err(Refusal::NotOwned);
             }
-        }
         if self.occupied_slots() >= limits::MAX_OWNED_PROCESSES {
             return Err(Refusal::ProcessLimit);
         }

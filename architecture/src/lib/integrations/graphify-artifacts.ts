@@ -119,6 +119,9 @@ export function resolveWorkspacePath(nousRoot: string, inputPath: string): strin
 function graphifyBin(): string {
   if (process.env.GRAPHIFY_BIN) return process.env.GRAPHIFY_BIN;
   const nousRoot = process.env.NOUS_ROOT || process.cwd();
+  const engramBinName = process.platform === 'win32' ? 'engram.cmd' : 'engram';
+  const localEngramBin = join(nousRoot, 'node_modules', '.bin', engramBinName);
+  if (existsSync(localEngramBin)) return localEngramBin;
   const localBinName = process.platform === 'win32' ? 'graphify.cmd' : 'graphify';
   const localBin = join(nousRoot, 'node_modules', '.bin', localBinName);
   if (existsSync(localBin)) return localBin;
@@ -128,7 +131,7 @@ function graphifyBin(): string {
 function graphifyInvocation(): { cmd: string; baseArgs: string[] } {
   if (process.env.GRAPHIFY_BIN) return { cmd: process.env.GRAPHIFY_BIN, baseArgs: [] };
   const nousRoot = process.env.NOUS_ROOT || process.cwd();
-  const cliJs = join(nousRoot, 'node_modules', '@sentropic', 'graphify', 'dist', 'cli.js');
+  const cliJs = join(nousRoot, 'node_modules', '@sentropic', 'engram', 'dist', 'cli.js');
   if (existsSync(cliJs)) return { cmd: process.execPath, baseArgs: [cliJs] };
   return { cmd: graphifyBin(), baseArgs: [] };
 }

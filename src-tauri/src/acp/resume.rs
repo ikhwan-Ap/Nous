@@ -868,13 +868,13 @@ impl AcpRuntime {
             .read_lifecycle_decisions_with_timeout(&session_token, k5_timeout)
             .ok()
             .and_then(|val| {
-                if admitted_project_id.is_none() {
-                    if let Some(ref bound) = bound_project_id {
-                        let pid = val.get("projectId").and_then(Value::as_str);
-                        let pslug = val.get("projectSlug").and_then(Value::as_str);
-                        if pid != Some(bound.as_str()) && pslug != Some(bound.as_str()) {
-                            return None;
-                        }
+                if admitted_project_id.is_none()
+                    && let Some(ref bound) = bound_project_id
+                {
+                    let pid = val.get("projectId").and_then(Value::as_str);
+                    let pslug = val.get("projectSlug").and_then(Value::as_str);
+                    if pid != Some(bound.as_str()) && pslug != Some(bound.as_str()) {
+                        return None;
                     }
                 }
                 parse_lifecycle_decisions_json(&val, admitted_project_id.as_deref())
@@ -962,16 +962,14 @@ impl AcpRuntime {
             "toHarness": harness,
             "activeSource": active_source.as_str(),
         });
-        if let Some(ref base) = handoff_meta.base_sha {
-            if is_sha40(base) {
+        if let Some(ref base) = handoff_meta.base_sha
+            && is_sha40(base) {
                 record_body["baseSha"] = json!(base.trim().to_ascii_lowercase());
             }
-        }
-        if let Some(ref head) = handoff_meta.head_sha {
-            if is_sha40(head) {
+        if let Some(ref head) = handoff_meta.head_sha
+            && is_sha40(head) {
                 record_body["headSha"] = json!(head.trim().to_ascii_lowercase());
             }
-        }
         if handoff_meta.edited_paths_count > 0 {
             record_body["filesChangedCount"] =
                 json!(handoff_meta.edited_paths_count.min(10_000));

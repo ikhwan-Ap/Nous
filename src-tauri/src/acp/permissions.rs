@@ -360,11 +360,10 @@ fn has_windows_drive_prefix(s: &str) -> bool {
 
 fn strip_windows_verbatim_pathbuf(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        if parse_windows_drive_abs(rest).is_some() {
+    if let Some(rest) = text.strip_prefix(r"\\?\")
+        && parse_windows_drive_abs(rest).is_some() {
             return PathBuf::from(rest);
         }
-    }
     path
 }
 

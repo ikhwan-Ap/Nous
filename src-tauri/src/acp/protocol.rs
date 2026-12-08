@@ -93,29 +93,27 @@ impl AcpRuntime {
             let id = rt.next_id;
             rt.next_id += 1;
             rt.pending.insert(id, sender);
-            if let Some(execution_id) = active_execution {
-                if let Some(thread) = rt
+            if let Some(execution_id) = active_execution
+                && let Some(thread) = rt
                     .threads
                     .iter_mut()
                     .find(|thread| thread.execution_id == execution_id)
                 {
                     thread.active_prompt_rpc_id = Some(id);
                 }
-            }
             id
         };
         let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         if let Err(reason) = self.write_line(&line.to_string()) {
             if let Ok(mut rt) = self.shared.lock_runtime() {
                 rt.pending.remove(&id);
-                if let Some(execution_id) = active_execution {
-                    if let Some(thread) = rt.threads.iter_mut().find(|thread| {
+                if let Some(execution_id) = active_execution
+                    && let Some(thread) = rt.threads.iter_mut().find(|thread| {
                         thread.execution_id == execution_id
                             && thread.active_prompt_rpc_id == Some(id)
                     }) {
                         thread.active_prompt_rpc_id = None;
                     }
-                }
             }
             return Err(reason.into());
         }
@@ -304,12 +302,11 @@ pub(in crate::acp) fn push_message_with_id(
                 return;
             }
         }
-    } else if let Some(last) = messages.last_mut() {
-        if last.role == role && last.message_id.is_none() && last.text.len() < TEXT_LIMIT {
+    } else if let Some(last) = messages.last_mut()
+        && last.role == role && last.message_id.is_none() && last.text.len() < TEXT_LIMIT {
             append_bounded(&mut last.text, text, TEXT_LIMIT);
             return;
         }
-    }
     messages.push(Message {
         role: role.to_string(),
         text: clip(text, TEXT_LIMIT),

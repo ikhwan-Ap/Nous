@@ -104,28 +104,24 @@ fn host_control(
 
     // An accepted close starts its reap deadline. The supervisor reports a
     // missed deadline; it never escalates into a kill.
-    if request.operation == Operation::Close && response.status == Status::Accepted {
-        if let Ok(mut supervisor) = state.supervisor.lock() {
+    if request.operation == Operation::Close && response.status == Status::Accepted
+        && let Ok(mut supervisor) = state.supervisor.lock() {
             supervisor.close_requested(&request.identity, Instant::now());
         }
-    }
     // An accepted start or resume opens the startup deadline: silence past the
     // contract ceiling is reported as startup_timeout, never escalated.
     if matches!(request.operation, Operation::Start | Operation::Resume)
         && response.status == Status::Accepted
-    {
-        if let Ok(mut supervisor) = state.supervisor.lock() {
+        && let Ok(mut supervisor) = state.supervisor.lock() {
             supervisor.launch_requested(&request.identity, Instant::now());
         }
-    }
     // An accepted interrupt opens its confirmation deadline. Expiry reports
     // interrupt_unconfirmed and stops there: the host never upgrades a
     // stubborn turn into a kill on the user's behalf.
-    if request.operation == Operation::Interrupt && response.status == Status::Accepted {
-        if let Ok(mut supervisor) = state.supervisor.lock() {
+    if request.operation == Operation::Interrupt && response.status == Status::Accepted
+        && let Ok(mut supervisor) = state.supervisor.lock() {
             supervisor.interrupt_requested(&request.identity, Instant::now());
         }
-    }
     response
 }
 

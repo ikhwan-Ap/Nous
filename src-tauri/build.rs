@@ -133,11 +133,11 @@ fn extract_tauri_commands(src: &str) -> Vec<String> {
         loop {
             let trimmed = cleaned[cursor..].trim_start();
             cursor = cleaned.len() - trimmed.len();
-            if trimmed.starts_with("#[") {
-                if let Some(end) = trimmed.find(']') {
-                    cursor += end + 1;
-                    continue;
-                }
+            if trimmed.starts_with("#[")
+                && let Some(end) = trimmed.find(']')
+            {
+                cursor += end + 1;
+                continue;
             }
             break;
         }

@@ -5,7 +5,7 @@ Thanks for helping improve Nous. Keep changes focused, verifiable, and grounded 
 ## Prerequisites
 
 - **Node.js** `>=26.14.0`, the current Active LTS (with `npm`); `.nvmrc` pins `26.14.0`, so `nvm use` / `fnm use` picks it up
-- **Rust** (stable toolchain with `clippy`)
+- **Rust** `>=1.100.1` (Rust 2024 edition, with `clippy`; `rust-version` is set in `src-tauri/Cargo.toml`)
 - **PostgreSQL 17** (PostgreSQL 16–18 server binaries: `initdb`, `pg_ctl`, `createdb`, `postgres` — `npm run desktop` starts and manages a local cluster automatically when binaries are present, or uses `DATABASE_URL` / `NOUS_DATABASE_URL`)
 - **Linux system libraries** (for Tauri / WebKitGTK and D-Bus keyring):
   ```bash
@@ -67,12 +67,11 @@ Rust host checks (`src-tauri/`):
 
 ```bash
 # TAURI_CONFIG avoids requiring a prebuilt dist/ directory.
-# `-- --skip discovery::tests` skips Windows-path discovery unit tests on Linux/macOS until US-20 lands.
 TAURI_CONFIG='{"build":{"frontendDist":"icons"}}' \
   cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
 TAURI_CONFIG='{"build":{"frontendDist":"icons"}}' \
-  cargo test --manifest-path src-tauri/Cargo.toml -- --skip discovery::tests
+  cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 Optional guarded PostgreSQL acceptance suites run only against a disposable loopback cluster on `127.0.0.1:55433`; see [`scripts/acceptance/README.md`](scripts/acceptance/README.md) before running them.

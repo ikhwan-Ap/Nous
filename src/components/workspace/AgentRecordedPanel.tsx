@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Ikhwan Aditya Putra
 
 import React from 'react';
-import { Link, useInRouterContext } from 'react-router-dom';
+import { Link, useInRouterContext } from 'react-router';
 import { ChevronDown, ChevronRight, Database, ExternalLink, GitCommitHorizontal, Shield } from 'lucide-react';
 import type { AgentThread, RecordedActivity, ThreadRecordedFactCategory } from '@/lib/acp-desk';
 import { harnessDisplayLabel } from '@/lib/settings-logic';

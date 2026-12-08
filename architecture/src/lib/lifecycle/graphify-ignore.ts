@@ -20,7 +20,7 @@ import { resolveGraphifyIgnore } from '../integrations/graphify-stack-detect.js'
  * worktree is excluded on the same rule as the top-level one.
  */
 const SNAPSHOT_EXCLUDES = new Set([
-  'node_modules', '.git', 'vendor', 'dist', 'build', '.graphify', 'graphify-out',
+  'node_modules', '.git', 'vendor', 'dist', 'build', '.graphify', '.engram', 'graphify-out',
   '.claude', 'projects',
 ]);
 

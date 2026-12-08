@@ -89,7 +89,7 @@ export interface GraphifyQueryResult {
 }
 
 export async function checkGraphifyStatus(nousRoot?: string, projectSlug?: string): Promise<GraphifyStatus> {
-  const installHint = 'npm install --save-dev @sentropic/graphify@0.17.1';
+  const installHint = 'npm install --save-dev @sentropic/engram@0.29.1';
   if (!graphifyAvailable()) {
     return { available: false, version: null, installHint, error: 'Graphify CLI not resolvable. Run: ' + installHint };
   }
@@ -230,10 +230,10 @@ export async function runGraphifyBuild(
   });
   const ignore = writeStagingGraphifyIgnore(nousRoot, resolvedProjectPath, stagingRoot, slug, buildOpts?.profileStack ?? null, buildOpts?.extraIgnore ?? []);
   const extraIgnoreApplied = ignore.extraIgnoreApplied;
-  const outDir = join(stagingRoot, '.graphify');
+  const outDir = join(stagingRoot, '.engram');
   mkdirSync(outDir, { recursive: true });
   const { stdout } = await runGraphify(
-    ['update', stagingRoot],
+    ['update', stagingRoot, '--no-description', '--no-label'],
     { timeout: timeoutMs, cwd: stagingRoot, maxBuffer: 10 * 1024 * 1024 },
   );
   const nodesMatch = stdout.match(/(\d+)\s+nodes/);
@@ -274,7 +274,7 @@ export async function runGraphifyBuild(
 // Patterns are appended under a clearly marked Nous block so user-authored rules are
 // preserved; existing patterns inside the block are deduped on each run.
 function copySourceSnapshot(source: string, dest: string): void {
-  const excluded = new Set(['node_modules', '.git', 'vendor', 'dist', 'build', '.graphify', 'graphify-out']);
+  const excluded = new Set(['node_modules', '.git', 'vendor', 'dist', 'build', '.graphify', '.engram', 'graphify-out']);
   mkdirSync(dest, { recursive: true });
   for (const entry of readdirSync(source, { withFileTypes: true })) {
     if (excluded.has(entry.name)) continue;

@@ -308,11 +308,10 @@ impl ThreadIndexStore {
 
     pub fn upsert(&self, row: ResumableThreadRow) -> Result<(), &'static str> {
         let clean = sanitize_row(row).ok_or("invalid_thread_index_row")?;
-        if let Ok(meta) = symlink_metadata(&self.path) {
-            if meta.file_type().is_symlink() {
+        if let Ok(meta) = symlink_metadata(&self.path)
+            && meta.file_type().is_symlink() {
                 return Err("symlink_rejected");
             }
-        }
         let mut entries = self.load_all();
         entries.retain(|existing| existing.execution_id != clean.execution_id);
         entries.insert(0, clean);

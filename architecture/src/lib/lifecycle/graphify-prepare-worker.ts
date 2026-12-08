@@ -122,7 +122,7 @@ export function deriveTrustedRoots(anchorDir: string): string[] {
 /** First trusted root directly providing the Graphify package, else null. */
 export function resolveGraphifyPackageDirIn(trustedRoots: readonly string[]): string | null {
   for (const root of trustedRoots) {
-    const candidate = join(root, 'node_modules', '@sentropic', 'graphify');
+    const candidate = join(root, 'node_modules', '@sentropic', 'engram');
     if (existsSync(join(candidate, 'package.json'))) return candidate;
   }
   return null;
@@ -162,7 +162,7 @@ async function run(): Promise<Msg> {
   } catch {
     return { ok: false, error: 'graphify_package_unreadable' };
   }
-  if (version !== '0.17.1') return { ok: false, error: 'graphify_version_mismatch' };
+  if (version !== '0.29.1') return { ok: false, error: 'graphify_version_mismatch' };
 
   const entryJs = join(pkgDir, 'dist', 'index.js');
   if (!existsSync(entryJs)) return { ok: false, error: 'graphify_entry_missing' };

@@ -553,15 +553,13 @@ pub(in crate::acp) fn extract_turns_from_messages(messages: &[Message]) -> Vec<H
                     continue;
                 }
                 let is_spill = prev_role == Some("user") && prev_had_no_id && has_no_id;
-                if is_spill {
-                    if let Some(last) = turns.last_mut() {
-                        append_spill_bounded(
-                            &mut last.user_prompt,
-                            &msg.text,
-                            MAX_EXTRACTED_TURN_TEXT_BYTES,
-                        );
-                        continue;
-                    }
+                if is_spill && let Some(last) = turns.last_mut() {
+                    append_spill_bounded(
+                        &mut last.user_prompt,
+                        &msg.text,
+                        MAX_EXTRACTED_TURN_TEXT_BYTES,
+                    );
+                    continue;
                 }
                 if trimmed.is_empty() {
                     continue;
@@ -575,13 +573,12 @@ pub(in crate::acp) fn extract_turns_from_messages(messages: &[Message]) -> Vec<H
             }
             "agent" => {
                 let is_spill = prev_role == Some("agent") && prev_had_no_id && has_no_id;
-                if is_spill {
-                    if let Some(last) = turns.last_mut() {
-                        if let Some(ref mut reply) = last.assistant_reply {
-                            append_spill_bounded(reply, &msg.text, MAX_EXTRACTED_TURN_TEXT_BYTES);
-                            continue;
-                        }
-                    }
+                if is_spill
+                    && let Some(last) = turns.last_mut()
+                    && let Some(ref mut reply) = last.assistant_reply
+                {
+                    append_spill_bounded(reply, &msg.text, MAX_EXTRACTED_TURN_TEXT_BYTES);
+                    continue;
                 }
                 if msg.text.trim().is_empty() {
                     continue;
@@ -738,13 +735,13 @@ fn is_list_item_line(line: &str) -> Option<&str> {
     while digits < bytes.len() && bytes[digits].is_ascii_digit() {
         digits += 1;
     }
-    if digits > 0 && digits <= 3 {
-        if let Some(rest) = trimmed[digits..]
+    if digits > 0
+        && digits <= 3
+        && let Some(rest) = trimmed[digits..]
             .strip_prefix(". ")
             .or_else(|| trimmed[digits..].strip_prefix(") "))
-        {
-            return Some(rest.trim());
-        }
+    {
+        return Some(rest.trim());
     }
     None
 }
@@ -838,10 +835,10 @@ pub(in crate::acp) fn parse_lifecycle_decisions_json(
     if obj.get("state").and_then(Value::as_str) != Some("ready") {
         return None;
     }
-    if let Some(expected) = expected_project_id {
-        if obj.get("projectId").and_then(Value::as_str) != Some(expected) {
-            return None;
-        }
+    if let Some(expected) = expected_project_id
+        && obj.get("projectId").and_then(Value::as_str) != Some(expected)
+    {
+        return None;
     }
     let raw_active = obj.get("active").and_then(Value::as_array)?;
     let raw_superseded = obj.get("superseded").and_then(Value::as_array)?;

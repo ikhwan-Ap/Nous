@@ -581,8 +581,8 @@ pub fn k2_dispatch_once_impl(
     let _sanitized_stderr = sanitize_stderr_excerpt(&stderr, &[]);
     let exit_code = status.code().unwrap_or(1);
 
-    if let Some(first_line) = stdout.lines().find(|l| !l.trim().is_empty()) {
-        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(first_line.trim()) {
+    if let Some(first_line) = stdout.lines().find(|l| !l.trim().is_empty())
+        && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(first_line.trim()) {
             let ver = parsed
                 .get("contractVersion")
                 .and_then(serde_json::Value::as_str)
@@ -621,7 +621,6 @@ pub fn k2_dispatch_once_impl(
                 };
             }
         }
-    }
 
     K2DispatchOnceReplyDto::rejected("dispatch_failed", cred.active_source, exit_code.max(1))
 }

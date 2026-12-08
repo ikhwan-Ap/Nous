@@ -139,13 +139,11 @@ impl AcpRuntime {
                         return false;
                     }
                     // OQ-2: never auto-fallback into `agy` when locked to a `claude-*` model.
-                    if kind == "agy" {
-                        if let Some(agy_cfg) = effective.providers.get("agy") {
-                            if is_third_party_agy_model_id(&agy_cfg.selected_model) {
+                    if kind == "agy"
+                        && let Some(agy_cfg) = effective.providers.get("agy")
+                            && is_third_party_agy_model_id(&agy_cfg.selected_model) {
                                 return false;
                             }
-                        }
-                    }
                     true
                 })
                 .cloned();
