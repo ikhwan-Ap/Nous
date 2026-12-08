@@ -45,6 +45,8 @@ NOUS_HARNESS_CWD=/absolute/path/to/your/repo npm run desktop
 
 ## Running Checks and Tests
 
+For fast local iteration on your branch diff, run `npm run gate` (`node scripts/affected-gate.mjs`, or add `--dry-run` to preview commands). It runs only impacted TypeScript/Rust checks plus the always-on guard, security audit, and `git diff --check` floor; GitHub CI always runs the full suite.
+
 Run the relevant checks before opening a pull request:
 
 ```bash

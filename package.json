@@ -19,6 +19,7 @@
     "test:acceptance": "node scripts/__tests__/run-test-tier.mjs acceptance",
     "test:browser": "node scripts/__tests__/run-test-tier.mjs browser",
     "test:guards": "node scripts/__tests__/run-test-tier.mjs guards",
+    "gate": "node scripts/affected-gate.mjs",
     "security:audit": "tsx scripts/security-audit.ts",
     "security:permissions": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/enforce-file-permissions.ps1",
     "security:permissions:fix": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/enforce-file-permissions.ps1 -Fix",
