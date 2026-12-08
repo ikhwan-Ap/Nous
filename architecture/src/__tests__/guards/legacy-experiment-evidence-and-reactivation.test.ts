@@ -124,7 +124,9 @@ test('the reactivation scan walks the whole tracked tree, not a source subset', 
   // covers, would make every assertion below vacuous.
   assert.ok(TRACKED.length > 500, `expected a populated tracked scan, got ${TRACKED.length}`);
   assert.ok(TRACKED.includes('package.json'), 'package scripts must be in scope');
-  assert.ok(TRACKED.includes('.claude/settings.json'), 'the tracked settings surface must be in scope');
+  assert.ok(TRACKED.includes('.gitignore'), 'ignore rules must be in scope');
+  assert.equal(TRACKED.includes('.claude/settings.json'), false, '.claude/settings.json must stay untracked');
+  assert.equal(TRACKED.includes('.mcp.json'), false, '.mcp.json must stay untracked');
   assert.ok(TRACKED.includes('vite.config.ts'), 'build config must be in scope');
   assert.ok(
     TRACKED.some((rel) => rel.startsWith('architecture/db/migrations/') && rel.endsWith('.sql')),
@@ -157,22 +159,30 @@ test('no tracked file outside the justified allowlist names the retired experime
 
 test('no tracked settings, hook wrapper, or MCP config can reactivate the retired runtime', () => {
   // Read-only: these files are never modified by this guard.
-  let scanned = 0;
+  // Repo-local `.claude/` and `.mcp.json` are untracked/gitignored; if any
+  // path in SETTINGS_PATHS is ever re-tracked, it must still parse cleanly
+  // and carry no retired-runtime references.
+  for (const rel of SETTINGS_PATHS) {
+    assert.equal(TRACKED_SET.has(rel), false, `${rel} must not be tracked in Git`);
+  }
+  for (const rel of ['.claude/settings.json', '.mcp.json']) {
+    const ignored = execFileSync('git', ['check-ignore', '-v', rel], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    });
+    assert.ok(ignored.trim().length > 0, `${rel} must remain git-ignored`);
+  }
   for (const rel of SETTINGS_PATHS) {
     if (!TRACKED_SET.has(rel)) continue;
     const source = readTracked(rel);
     assert.ok(source !== null, `${rel} is tracked and must be readable`);
-    scanned += 1;
     assert.doesNotMatch(source, /omni/i, `${rel} must not reference the retired runtime`);
+    if (rel === '.claude/settings.json') {
+      const parsed = JSON.parse(source) as { hooks?: Record<string, unknown> };
+      const hooks = JSON.stringify(parsed.hooks ?? {});
+      assert.doesNotMatch(hooks, /omni/i, 'no hook may invoke the retired runtime');
+    }
   }
-  assert.ok(scanned > 0, 'at least one tracked settings surface must actually have been scanned');
-  // Hook and permission wrappers live in settings; prove the tracked one parses
-  // as JSON so a malformed file cannot silently pass the text scan above.
-  const tracked = readTracked('.claude/settings.json');
-  assert.ok(tracked !== null, '.claude/settings.json must exist');
-  const parsed = JSON.parse(tracked) as { hooks?: Record<string, unknown> };
-  const hooks = JSON.stringify(parsed.hooks ?? {});
-  assert.doesNotMatch(hooks, /omni/i, 'no hook may invoke the retired runtime');
 });
 
 test('no tracked file cites a retired experiment verdict artifact as authority', () => {

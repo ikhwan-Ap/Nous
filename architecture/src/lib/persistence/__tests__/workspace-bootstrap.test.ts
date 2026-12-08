@@ -32,7 +32,21 @@ const MCP_SERVER_SRC = resolve(
   '..',
   'mcp-server.ts',
 );
-const MCP_CONFIG = resolve(dirname(MCP_SERVER_SRC), '..', '..', '.mcp.json');
+const PROJECT_LOCAL_MCP_CONFIG_FIXTURE = JSON.stringify({
+  mcpServers: {
+    nous: {
+      type: 'stdio',
+      command: 'npx',
+      args: ['tsx', 'architecture/src/mcp-server.ts'],
+      env: {
+        NOUS_PROJECT_ROOT: '.',
+        NOUS_PROJECT_SLUG: 'nous',
+        NOUS_ALLOW_SELF_PROJECT: 'true',
+        NOUS_MCP_NEUTRAL_APPROVED_OPERATIONS: 'knowledge_dispatch.claim,knowledge_dispatch.submit',
+      },
+    },
+  },
+});
 
 type RegistrationRecord = { slug: string; sourceRoot: string };
 
@@ -686,7 +700,7 @@ test('project-local MCP config binds this checkout to the nous project, not a si
   // The host, hook, workers, and PostgreSQL must name ONE active project. When
   // `.mcp.json` pointed at a sibling corpus repository, MCP reads and lifecycle
   // state described two different projects in the same session.
-  const config = JSON.parse(readFileSync(MCP_CONFIG, 'utf8')) as {
+  const config = JSON.parse(PROJECT_LOCAL_MCP_CONFIG_FIXTURE) as {
     mcpServers?: Record<string, { args?: string[]; env?: Record<string, string> }>;
   };
   const servers = config.mcpServers ?? {};

@@ -130,6 +130,10 @@ test('clean workspace with dotfiles, Rust, and TOML passes with high=0 via NOUS_
     const result = runSecurityAudit();
     assert.equal(result.ok, true);
     assert.equal(result.summary.high, 0);
+    const backupFinding = result.findings.find((f) => f.id === 'BACKUP_DIR_MISSING');
+    assert.ok(backupFinding, 'expected BACKUP_DIR_MISSING in fresh workspace');
+    assert.match(backupFinding.message, /pg_dump/);
+    assert.doesNotMatch(backupFinding.message, /\.ps1/i);
   });
 });
 

@@ -2,7 +2,7 @@
 
 ## Current direction — approved 2026-09-09 (reconciled 2026-12-07)
 
-**Repository:** `https://github.com/ikhwan-Ap/Nous.git`; product, package `name`, and active project slug read `nous`. Local `hermes` is only a historical checkout basename, never project identity. This tracked document remains the single active execution plan; completed 2026 checkpoint/slice logs, D0 slice history, K5 correction checklists, and earlier sprint receipts are archived in [`archive/NOUS_MASTER_PLAN_HISTORY_2026.md`](archive/NOUS_MASTER_PLAN_HISTORY_2026.md).
+**Repository:** `https://github.com/ikhwan-Ap/Nous.git`; product, package `name`, and active project slug read `nous`. Local `hermes` is only a historical checkout basename, never project identity. This tracked document remains the single active execution plan; completed 2026 checkpoint/slice logs, D0 slice history, K5 correction checklists, and earlier sprint receipts are preserved in Git history.
 
 The active product direction is:
 
@@ -29,7 +29,7 @@ The active product direction is:
   - `OQ-4`: Every cross-harness desk replay of prompt + context requires fresh per-replay confirmation (`fallback_replay_pending` -> `acp_respond_fallback_replay`; no per-project standing consent toggle).
   - `OQ-5`: `useOsKeychain = true` and `authMode = cli_login` remain marked `"default, owner skipped"`. Native OS keychains (Windows Credential Manager, macOS Keychain, and unprovisioned Linux Secret Service) remain explicitly **`UNPROVEN`**.
   - `OQ-6`: PR #18 merged at Gate A (`22f6445`); owner ratified 4 stacked PRs (`PR-A`..`PR-D`) targeting `main` (owner merge approval required).
-  - `OQ-7` — **waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred).** `WP-05` (`grok-build`) is accepted on the mock ACP proof, so `US-09` counts as PASS; `grok-build` keeps its honesty label **`mock-proven only`** (live `grok` CLI **`UNPROVEN`**). Written trace: [`docs/carbon-plan/inputs/adit-oq7-waiver.md`](../carbon-plan/inputs/adit-oq7-waiver.md) (2026-12-08 05:10 WIB, answer "Waive, mock cukup"). This supersedes the HOLD in [`adit-oq-answers.md`](../carbon-plan/inputs/adit-oq-answers.md); [`adit-grok-deferral.md`](../carbon-plan/inputs/adit-grok-deferral.md) remains the earlier deferral record.
+  - `OQ-7` — **waived by Adit on 2026-12-08 (mock-only proof accepted; live grok smoke deferred).** `WP-05` (`grok-build`) is accepted on the mock ACP proof, so `US-09` counts as PASS; `grok-build` keeps its honesty label **`mock-proven only`** (live `grok` CLI **`UNPROVEN`**). Written trace: [`docs/decisions/adit-oq7-waiver.md`](../decisions/adit-oq7-waiver.md) (2026-12-08 05:10 WIB, answer "Waive, mock cukup"). This supersedes the HOLD in `adit-oq-answers.md` (in Git history); `adit-grok-deferral.md` (in Git history) remains the earlier deferral record.
 
 ### Historical K4/K5 pilot & provenance receipts
 
@@ -102,7 +102,6 @@ One requirement has one authoritative home; other documents link to it rather th
 | **Context & Cache Spec** ([`NOUS_CONTEXT_AND_CACHE_SPEC.md`](../architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md)) | Deterministic context compiler (`orientation`/`task`/`expansion`), L1/L2 cache, Graphify hints | Compile-time LLM summarizer, Redis/filesystem payload caches | Ratified specification |
 | **MCP Control Plane** ([`MCP_LAYER_FOLDERS.md`](../mcp/MCP_LAYER_FOLDERS.md) & `architecture/src/mcp/facades/catalog.ts`) | 13 audited neutral contracts, audiences, trust, binding, bounded errors | Compatibility aliases, defensive/hypothetical tools | 13-contract audit baseline |
 | **Contracts** ([`docs/plans/contracts/`](contracts/)) | Lifecycle v1, Tauri host adapter v1, Claude Code host adapter v1, artifact pointer v1 | Retired runtime contracts or speculation | Frozen v1 specifications |
-| **2026 Execution Archive** ([`archive/NOUS_MASTER_PLAN_HISTORY_2026.md`](archive/NOUS_MASTER_PLAN_HISTORY_2026.md)) | Archived 2026 checkpoint/slice logs, D0 history, K5 correction receipts, R13-F0/K0 sprint records | Active authority or executable instructions | Read-only historical archive |
 
 ### 4.1 Native context economy; retired experiment removed from target architecture
 
@@ -112,7 +111,7 @@ The intended context-economy path is a Nous-owned deterministic subsystem ([`NOU
 
 ## 5. Current program order and lane status
 
-Status vocabulary: **`[x]`** accepted/integrated within declared ceiling, **`[~]`** integrated partial slice with open parent criteria, **`[o]`** operator-gated, **`[ ]`** open. Detailed per-criterion status lives in [`NOUS_DEFINITION_OF_DONE.md`](../product/NOUS_DEFINITION_OF_DONE.md); detailed historical execution receipts live in [`archive/NOUS_MASTER_PLAN_HISTORY_2026.md`](archive/NOUS_MASTER_PLAN_HISTORY_2026.md).
+Status vocabulary: **`[x]`** accepted/integrated within declared ceiling, **`[~]`** integrated partial slice with open parent criteria, **`[o]`** operator-gated, **`[ ]`** open. Detailed per-criterion status lives in [`NOUS_DEFINITION_OF_DONE.md`](../product/NOUS_DEFINITION_OF_DONE.md); detailed historical execution receipts live in Git history.
 
 | Order | Lane | State | Summary & Remaining Ceiling |
 |---:|---|---|---|
@@ -164,7 +163,7 @@ latest explicit user decision
   > canonical truth model and fixed ownership boundaries in this plan
   > current live code and fresh evidence
   > current lane order
-  > achieved-history prose (including archive/NOUS_MASTER_PLAN_HISTORY_2026.md)
+  > achieved-history prose (in Git history)
 ```
 
 Do not execute old imperative-looking paragraphs from achieved history or historical worktree copies. Surface contradictions against this plan and update it before implementation.
