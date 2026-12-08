@@ -8,11 +8,17 @@ import {
   applyContextStatus,
   describeAcpRefusal,
   describeHarnessLoginHint,
+  describeHarnessReadinessBadge,
   dismissFallbackNotice,
+  ensureOpenedThread,
+  filterCompactTopBarHarnesses,
+  isHeldHarnessExplicitlyEnabled,
   mergeHistoricalThreads,
   mergeResumableThreads,
   recordedForExecution,
   replaceThreads,
+  restoreDraftIfEmpty,
+  shouldShowHarnessLoginHint,
   type AgentThread,
 } from './acp-desk';
 
@@ -131,6 +137,18 @@ test('turn idle timeout and cancel-kill reasons render honest plain sentences', 
     describeAcpRefusal('harness_timeout', 'grok-build'),
     'Grok Build timed out before completing the request.',
   );
+  assert.equal(
+    describeAcpRefusal('cancel_pending', 'cursor-agent'),
+    'Cursor is still cancelling the current turn.',
+  );
+  assert.equal(
+    describeAcpRefusal('thread_running', 'agy'),
+    'Stop the running turn before switching harnesses.',
+  );
+  assert.equal(
+    describeAcpRefusal('harness_exited', 'agy'),
+    'Agy exited unexpectedly. Send another message to restart it.',
+  );
   assert.doesNotMatch(
     describeAcpRefusal('turn_idle_timeout', 'cursor-agent') ?? '',
     /did not accept/i,
@@ -139,6 +157,182 @@ test('turn idle timeout and cancel-kill reasons render honest plain sentences', 
     describeAcpRefusal('harness_killed_after_cancel', 'cursor-agent') ?? '',
     /did not accept/i,
   );
+});
+
+test('describeHarnessReadinessBadge renders unverified when signedIn is null and never masks as installed', () => {
+  assert.deepEqual(
+    describeHarnessReadinessBadge({ installed: true, signedIn: null, version: '1.5.26' }),
+    { label: 'unverified', tone: 'unverified' },
+  );
+  assert.deepEqual(
+    describeHarnessReadinessBadge({ installed: true, signedIn: null, version: '' }),
+    { label: 'unverified', tone: 'unverified' },
+  );
+  assert.deepEqual(
+    describeHarnessReadinessBadge({ installed: true, signedIn: false, version: '1.2' }),
+    { label: 'signed out', tone: 'signed_out' },
+  );
+  assert.deepEqual(
+    describeHarnessReadinessBadge({ installed: true, signedIn: true, version: '1.2' }),
+    { label: '1.2', tone: 'ready' },
+  );
+  assert.deepEqual(
+    describeHarnessReadinessBadge({ installed: true, signedIn: true, version: '' }),
+    { label: 'signed in', tone: 'ready' },
+  );
+  assert.deepEqual(
+    describeHarnessReadinessBadge({ installed: false, signedIn: null, version: '' }),
+    { label: 'missing', tone: 'missing' },
+  );
+});
+
+test('filterCompactTopBarHarnesses hides held grok-build and claude-code unless enabled or selected', () => {
+  const all = [
+    { kind: 'cursor-agent', label: 'Cursor' },
+    { kind: 'grok-build', label: 'Grok Build' },
+    { kind: 'agy', label: 'Agy' },
+    { kind: 'claude-code', label: 'Claude' },
+  ];
+
+  // Default untouched settings (even with Rust's default enabled=true and provenance='default') keep only Cursor + Agy.
+  const untouchedSettings = {
+    providers: {
+      'cursor-agent': { enabled: true, binaryPath: '', launchArgs: [], authMode: 'cli_login', apiKey: { kind: 'keychain', configured: false } },
+      agy: { enabled: true, binaryPath: '', launchArgs: [], authMode: 'cli_login', apiKey: { kind: 'keychain', configured: false } },
+      'grok-build': { enabled: true, binaryPath: '', launchArgs: [], authMode: 'cli_login', apiKey: { kind: 'keychain', configured: false } },
+      'claude-code': { enabled: true, binaryPath: '', launchArgs: [], authMode: 'cli_login', apiKey: { kind: 'keychain', configured: false }, claudeApiKeyOnly: false },
+    },
+    fallback: { fallbackOrder: ['cursor-agent', 'agy'] },
+    provenance: {
+      'providers.grok-build.enabled': 'default',
+      'providers.claude-code.enabled': 'default',
+    },
+  };
+  assert.equal(isHeldHarnessExplicitlyEnabled('grok-build', untouchedSettings), false);
+  assert.equal(isHeldHarnessExplicitlyEnabled('claude-code', untouchedSettings), false);
+  assert.deepEqual(
+    filterCompactTopBarHarnesses(all, { selectedHarness: 'cursor-agent', effectiveSettings: untouchedSettings }).map((c) => c.kind),
+    ['cursor-agent', 'agy'],
+  );
+
+  // Selected or active thread harness surfaces that held harness.
+  assert.deepEqual(
+    filterCompactTopBarHarnesses(all, { selectedHarness: 'claude-code', effectiveSettings: untouchedSettings }).map((c) => c.kind),
+    ['cursor-agent', 'agy', 'claude-code'],
+  );
+  assert.deepEqual(
+    filterCompactTopBarHarnesses(all, {
+      selectedHarness: 'cursor-agent',
+      activeThreadHarness: 'grok-build',
+      effectiveSettings: untouchedSettings,
+    }).map((c) => c.kind),
+    ['cursor-agent', 'grok-build', 'agy'],
+  );
+
+  // Explicitly configured/enabled held harness surfaces in the top bar unless disabled.
+  const claudeConfigured = {
+    ...untouchedSettings,
+    providers: {
+      ...untouchedSettings.providers,
+      'claude-code': { ...untouchedSettings.providers['claude-code'], claudeApiKeyOnly: true },
+      'grok-build': { ...untouchedSettings.providers['grok-build'], binaryPath: '/usr/local/bin/grok' },
+    },
+  };
+  assert.equal(isHeldHarnessExplicitlyEnabled('claude-code', claudeConfigured), true);
+  assert.equal(isHeldHarnessExplicitlyEnabled('grok-build', claudeConfigured), true);
+  assert.deepEqual(
+    filterCompactTopBarHarnesses(all, { selectedHarness: 'cursor-agent', effectiveSettings: claudeConfigured }).map((c) => c.kind),
+    ['cursor-agent', 'grok-build', 'agy', 'claude-code'],
+  );
+
+  // Explicitly disabled held harness stays hidden unless currently selected.
+  const grokDisabled = {
+    ...claudeConfigured,
+    providers: {
+      ...claudeConfigured.providers,
+      'grok-build': { ...claudeConfigured.providers['grok-build'], enabled: false },
+    },
+  };
+  assert.equal(isHeldHarnessExplicitlyEnabled('grok-build', grokDisabled), false);
+});
+
+test('shouldShowHarnessLoginHint hides hint when signed in and shows on signed-out, unverified empty, or auth_required', () => {
+  assert.equal(
+    shouldShowHarnessLoginHint({
+      harnessCard: { installed: true, signedIn: true },
+      catalogLoaded: true,
+      threadCount: 0,
+      refusalReason: null,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowHarnessLoginHint({
+      harnessCard: { installed: true, signedIn: true },
+      catalogLoaded: true,
+      threadCount: 0,
+      refusalReason: 'auth_required',
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowHarnessLoginHint({
+      harnessCard: { installed: true, signedIn: false },
+      catalogLoaded: true,
+      threadCount: 2,
+      refusalReason: null,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowHarnessLoginHint({
+      harnessCard: { installed: true, signedIn: null },
+      catalogLoaded: true,
+      threadCount: 0,
+      refusalReason: null,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowHarnessLoginHint({
+      harnessCard: { installed: true, signedIn: null },
+      catalogLoaded: true,
+      threadCount: 1,
+      refusalReason: null,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowHarnessLoginHint({
+      harnessCard: null,
+      catalogLoaded: false,
+      threadCount: 0,
+      refusalReason: null,
+    }),
+    true,
+  );
+});
+
+test('restoreDraftIfEmpty restores only when empty and ensureOpenedThread seeds without duplicating', () => {
+  assert.equal(restoreDraftIfEmpty('', 'original prompt'), 'original prompt');
+  assert.equal(restoreDraftIfEmpty('typed meanwhile', 'original prompt'), 'typed meanwhile');
+
+  const seeded = ensureOpenedThread([], {
+    executionId: 'desktop.exec.draft1',
+    harness: 'agy',
+    status: 'waiting',
+  });
+  assert.equal(seeded.length, 1);
+  assert.equal(seeded[0]?.executionId, 'desktop.exec.draft1');
+  assert.equal(seeded[0]?.harness, 'agy');
+  assert.equal(seeded[0]?.status, 'waiting');
+
+  const deduped = ensureOpenedThread(seeded, {
+    executionId: 'desktop.exec.draft1',
+    harness: 'agy',
+    status: 'waiting',
+  });
+  assert.equal(deduped.length, 1);
 });
 
 test('applyAcpUpdate preserves 92-char agy toolId and settles edited file status', () => {
