@@ -369,6 +369,9 @@ pub(in crate::acp) fn session_load_replay_went_idle(update: &Value) -> bool {
 
 impl AcpRuntime {
     pub fn list_resumable(&self) -> Vec<ResumableThreadRow> {
+        if self.shared.is_poisoned() {
+            return Vec::new();
+        }
         let Ok(rt) = self.shared.lock_runtime() else {
             return Vec::new();
         };

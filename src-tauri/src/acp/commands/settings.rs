@@ -11,7 +11,7 @@ use crate::acp::provider_env::{
 };
 use crate::acp::stderr_ring::sanitize_stderr_excerpt;
 use crate::acp::thread_index::ResumableThreadRow;
-use crate::acp::{AcpReply, AcpRuntime};
+use crate::acp::{AcpReply, AcpRuntime, HOST_STATE_POISONED};
 use crate::contract::Refusal;
 use crate::keychain::{
     SecretString, MACOS_KEYCHAIN_VERIFICATION, PLATFORM_VERIFICATION_UNPROVEN,
@@ -186,6 +186,9 @@ pub fn settings_get_impl(
     runtime: &AcpRuntime,
     project_id: Option<&str>,
 ) -> Result<SettingsViewDto, Refusal> {
+    if runtime.is_state_poisoned() {
+        return Err(Refusal::HostUnavailable);
+    }
     let global = runtime.settings_store().load().map_err(map_settings_error)?;
     let readiness = runtime.harness_readiness_map_for_project(&global, project_id);
     runtime
@@ -286,6 +289,9 @@ pub fn provider_status_impl(
     runtime: &AcpRuntime,
     project_id: Option<&str>,
 ) -> Result<Vec<ProviderStatusDto>, Refusal> {
+    if runtime.is_state_poisoned() {
+        return Err(Refusal::HostUnavailable);
+    }
     let global = runtime.settings_store().load().map_err(map_settings_error)?;
     let entries = runtime.harness_readiness_entries(&global, project_id);
     let readiness: BTreeMap<String, Option<bool>> = entries
@@ -366,6 +372,9 @@ pub fn secret_set_impl(
     provider: &str,
     secret: &str,
 ) -> Result<ProviderStatusDto, Refusal> {
+    if runtime.is_state_poisoned() {
+        return Err(Refusal::HostUnavailable);
+    }
     let trimmed_provider = provider.trim();
     if !PROVIDER_IDS.contains(&trimmed_provider) {
         return Err(Refusal::InvalidRequest);
@@ -392,6 +401,9 @@ pub fn secret_delete_impl(
     runtime: &AcpRuntime,
     provider: &str,
 ) -> Result<ProviderStatusDto, Refusal> {
+    if runtime.is_state_poisoned() {
+        return Err(Refusal::HostUnavailable);
+    }
     let trimmed_provider = provider.trim();
     if !PROVIDER_IDS.contains(&trimmed_provider) {
         return Err(Refusal::InvalidRequest);
@@ -473,6 +485,9 @@ pub fn k2_dispatch_once_impl(
     project_slug: &str,
     holder_id: Option<&str>,
 ) -> K2DispatchOnceReplyDto {
+    if runtime.is_state_poisoned() {
+        return K2DispatchOnceReplyDto::rejected(HOST_STATE_POISONED, ActiveSource::None, 1);
+    }
     let view = match settings_get_impl(runtime, Some(project_slug)) {
         Ok(v) => v,
         Err(_) => return K2DispatchOnceReplyDto::rejected("invalid_args", ActiveSource::None, 2),
@@ -714,10 +729,17 @@ pub async fn acp_k2_dispatch_once(
     }
     let runtime = Arc::clone(acp.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        k2_dispatch_once_impl(&runtime, &project_slug, holder_id.as_deref())
+        if runtime.is_state_poisoned() {
+            return Err(Refusal::HostUnavailable);
+        }
+        Ok(k2_dispatch_once_impl(
+            &runtime,
+            &project_slug,
+            holder_id.as_deref(),
+        ))
     })
     .await
-    .map_err(|_| Refusal::HostUnavailable)
+    .map_err(|_| Refusal::HostUnavailable)?
 }
 
 #[tauri::command]

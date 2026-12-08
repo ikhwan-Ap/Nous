@@ -76,6 +76,18 @@ impl Default for HarnessPolicy {
     }
 }
 
+impl HarnessPolicy {
+    /// Strict fail-closed policy returned when host runtime state is poisoned:
+    /// hides third-party `agy` models and disables OS keychain access.
+    pub fn fail_closed() -> Self {
+        Self {
+            auth_mode: AuthMode::default(),
+            hide_third_party_agy_models: true,
+            use_os_keychain: false,
+        }
+    }
+}
+
 pub fn is_third_party_agy_model_id(model_id: &str) -> bool {
     model_id.trim().to_ascii_lowercase().starts_with("claude-")
 }

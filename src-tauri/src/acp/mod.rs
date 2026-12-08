@@ -380,7 +380,10 @@ pub(in crate::acp) struct Shared {
 
 impl Shared {
     pub(in crate::acp) fn is_poisoned(&self) -> bool {
-        self.runtime.is_poisoned() || self.policy.is_poisoned() || self.stdin.is_poisoned()
+        self.runtime.is_poisoned()
+            || self.policy.is_poisoned()
+            || self.stdin.is_poisoned()
+            || self.stderr.is_poisoned()
     }
 
     pub(in crate::acp) fn check_not_poisoned(&self) -> Result<(), &'static str> {
@@ -616,6 +619,9 @@ impl AcpRuntime {
     }
 
     pub fn active_harness_name(&self) -> String {
+        if self.shared.is_poisoned() {
+            return String::new();
+        }
         self.shared
             .lock_runtime()
             .map(|rt| rt.meta.harness.clone())
@@ -623,6 +629,9 @@ impl AcpRuntime {
     }
 
     pub fn bound_project_id(&self) -> Option<String> {
+        if self.shared.is_poisoned() {
+            return None;
+        }
         self.shared
             .lock_runtime()
             .ok()
@@ -630,6 +639,9 @@ impl AcpRuntime {
     }
 
     pub fn bind_project_id(&self, project_id: Option<String>) {
+        if self.shared.is_poisoned() {
+            return;
+        }
         let clean = project_id.and_then(|raw| {
             let trimmed = raw.trim().to_string();
             is_valid_project_id(&trimmed).then_some(trimmed)
@@ -653,6 +665,9 @@ impl AcpRuntime {
     }
 
     pub fn bind_session_token(&self, session: &str) -> bool {
+        if self.shared.is_poisoned() {
+            return false;
+        }
         let trimmed = session.trim();
         if !usable_id(trimmed) {
             return false;
@@ -665,6 +680,9 @@ impl AcpRuntime {
     }
 
     pub fn session_token(&self) -> String {
+        if self.shared.is_poisoned() {
+            return String::new();
+        }
         self.shared
             .lock_runtime()
             .map(|rt| rt.meta.session_token.clone())
@@ -730,6 +748,9 @@ impl AcpRuntime {
     }
 
     pub fn workspace_cwd(&self) -> PathBuf {
+        if self.shared.is_poisoned() {
+            return PathBuf::new();
+        }
         self.shared
             .lock_runtime()
             .map(|rt| rt.meta.cwd.clone())
@@ -737,6 +758,9 @@ impl AcpRuntime {
     }
 
     pub fn is_child_running(&self) -> bool {
+        if self.shared.is_poisoned() {
+            return false;
+        }
         let Ok(mut rt) = self.shared.lock_runtime() else {
             return false;
         };
@@ -768,6 +792,9 @@ impl AcpRuntime {
     }
 
     pub(in crate::acp) fn harness_policy_for(&self, harness_kind: &str) -> HarnessPolicy {
+        if self.shared.is_poisoned() {
+            return HarnessPolicy::fail_closed();
+        }
         let bound_project = self.bound_project_id();
         let global = self.shared.settings_store.load().unwrap_or_default();
         let empty_readiness = BTreeMap::new();
@@ -881,6 +908,9 @@ impl AcpRuntime {
         global: &GlobalSettings,
         project_id: Option<&str>,
     ) -> BTreeMap<String, HarnessReadinessEntry> {
+        if self.shared.is_poisoned() {
+            return BTreeMap::new();
+        }
         let (active, ready, reason) = match self.shared.lock_runtime() {
             Ok(rt) => (rt.meta.harness.clone(), rt.meta.ready, rt.meta.reason.clone()),
             Err(_) => (String::new(), false, Some(HOST_STATE_POISONED.to_string())),
@@ -974,12 +1004,18 @@ impl AcpRuntime {
     }
 
     pub fn set_permission_policy(&self, policy: PermissionPolicy) {
+        if self.shared.is_poisoned() {
+            return;
+        }
         if let Ok(mut state) = self.shared.lock_policy() {
             state.permission_policy = policy;
         }
     }
 
     pub fn permission_policy(&self) -> PermissionPolicy {
+        if self.shared.is_poisoned() {
+            return PermissionPolicy::fail_closed();
+        }
         self.shared
             .lock_policy()
             .map(|state| state.permission_policy)
@@ -1042,6 +1078,9 @@ impl AcpRuntime {
     }
 
     pub fn pending_permissions(&self, execution_id: Option<&str>) -> Vec<PendingPermissionDto> {
+        if self.shared.is_poisoned() {
+            return Vec::new();
+        }
         let Ok(policy_state) = self.shared.lock_policy() else {
             return Vec::new();
         };
@@ -1104,12 +1143,18 @@ impl AcpRuntime {
     }
 
     pub fn bind_app(self: &Arc<Self>, app: AppHandle) {
+        if self.shared.is_poisoned() {
+            return;
+        }
         if let Ok(mut rt) = self.shared.lock_runtime() {
             rt.app = Some(app);
         }
     }
 
     pub fn set_grok_permission_watchdog_timeout(&self, timeout: Duration) {
+        if self.shared.is_poisoned() {
+            return;
+        }
         if let Ok(mut rt) = self.shared.lock_runtime() {
             rt.grok_watchdog_timeout = timeout;
         }
@@ -1157,6 +1202,9 @@ impl AcpRuntime {
     }
 
     pub fn threads(self: &Arc<Self>) -> Vec<ThreadSnapshot> {
+        if self.shared.is_poisoned() {
+            return Vec::new();
+        }
         let Ok(rt) = self.shared.lock_runtime() else {
             return Vec::new();
         };
@@ -1990,6 +2038,9 @@ impl AcpRuntime {
     }
 
     pub fn catalog(self: &Arc<Self>) -> Vec<HarnessCard> {
+        if self.shared.is_poisoned() {
+            return Vec::new();
+        }
         let bound_project = self.bound_project_id();
         let global = self.shared.settings_store.load().unwrap_or_default();
         let readiness = self.harness_readiness_map_for_project(&global, bound_project.as_deref());
@@ -2050,6 +2101,12 @@ impl AcpRuntime {
     }
 
     pub fn model_state(&self) -> ModelState {
+        if self.shared.is_poisoned() {
+            return ModelState {
+                current: "default".into(),
+                options: Vec::new(),
+            };
+        }
         let Ok(rt) = self.shared.lock_runtime() else {
             return ModelState {
                 current: "default".into(),
@@ -2309,6 +2366,9 @@ impl AcpRuntime {
     }
 
     pub fn context_status(&self, execution_id: Option<&str>) -> ContextStatusDto {
+        if self.shared.is_poisoned() {
+            return ContextStatusDto::absent(execution_id.unwrap_or(""));
+        }
         let Ok(rt) = self.shared.lock_runtime() else {
             return ContextStatusDto::absent(execution_id.unwrap_or(""));
         };
@@ -2378,6 +2438,9 @@ impl AcpRuntime {
     }
 
     pub fn stderr_excerpt(&self) -> String {
+        if self.shared.is_poisoned() {
+            return String::new();
+        }
         self.shared
             .stderr
             .lock()

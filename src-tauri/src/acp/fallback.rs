@@ -40,6 +40,9 @@ fn classify_fallback_reason_code(err_reason: &str) -> &'static str {
 
 impl AcpRuntime {
     pub fn set_fallback_replay_timeout(&self, timeout: Duration) {
+        if self.shared.is_poisoned() {
+            return;
+        }
         if let Ok(mut policy) = self.shared.lock_policy() {
             policy.fallback_replay_timeout = timeout;
         }

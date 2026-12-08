@@ -1042,6 +1042,10 @@ fn thread_context(
     runtime: &AcpRuntime,
     execution_id: &str,
 ) -> Result<(PathBuf, Option<String>, String), Refusal> {
+    runtime
+        .shared
+        .check_not_poisoned()
+        .map_err(|_| Refusal::HostUnavailable)?;
     if !usable_id(execution_id) {
         return Err(Refusal::InvalidInput);
     }
