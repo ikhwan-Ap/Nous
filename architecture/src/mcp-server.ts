@@ -1,15 +1,22 @@
 #!/usr/bin/env tsx
 /**
- * Nous MCP Server — exposes Nous governance and evidence to compatible agents.
+ * Nous MCP Server — exposes the 13 neutral Nous governance, lifecycle, and
+ * evidence contracts to compatible coding-agent hosts over stdio
+ * (line-delimited JSON-RPC 2.0, MCP-compatible).
  *
- * Read-only. Stdio transport (line-delimited JSON-RPC 2.0, MCP-compatible).
- * No project source mutation. PM final gate. NOUS_AUTONOMOUS_ENABLED stays false.
+ * Project binding is resolved once at startup via `bootstrapWorkspace`; caller
+ * arguments cannot select project scope, audience, trust, or approval.
  *
- * Tools exposed:
- *   classify_project_context(question, manualOverride?)
- *   reconcile_high_risk(question, evidenceHits?)
- *   task_index()
- *   retrieval_failure_message(ctx)
+ * Neutral contracts (13 total, audience-filtered via NOUS_MCP_NEUTRAL_AUDIENCE):
+ *   route_request (diagnostic), authorize_action, workspace, authority,
+ *   answer_guard, repo, graph, evidence, memory, orchestrate,
+ *   submit_result (host_adapter), job_status, knowledge_dispatch.
+ *
+ * Mutating facade modes (`workspace.ensure`, `evidence.promote`,
+ * `memory.checkpoint`, `knowledge_dispatch.claim`, `knowledge_dispatch.submit`)
+ * fail closed unless explicitly granted at startup via
+ * NOUS_MCP_NEUTRAL_APPROVED_OPERATIONS. Read-only by default; no direct
+ * project source mutation.
  *
  * Tested via stdin/stdout JSON lines (one request per line, one response per line).
  */

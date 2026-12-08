@@ -84,7 +84,6 @@ const startReadiness = createStartReadiness();
  */
 const configuredProjectSlug = env.NOUS_PROJECT_SLUG;
 const sessionBindings = createSessionProjectBindingStore();
-const n8nStatusCache = { at: 0, ttlMs: 10_000, value: null as null | object };
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 function isValidAbsPath(p: string | undefined): p is string {
@@ -173,12 +172,9 @@ function extractSessionToken(req: import('http').IncomingMessage, body?: { sessi
 
 function inferEventSource(req: import('http').IncomingMessage, body?: { source?: unknown } | null): EventSource {
   const bodySource = body && typeof body.source === 'string' ? body.source.toLowerCase() : '';
-  if (bodySource === 'n8n' || bodySource === 'openwebui' || bodySource === 'cli') return bodySource as EventSource;
+  if (bodySource === 'cli') return 'cli';
   const headerSource = String(req.headers['x-nous-source'] || '').toLowerCase();
-  if (headerSource === 'n8n' || headerSource === 'openwebui' || headerSource === 'cli') return headerSource as EventSource;
-  const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
-  if (userAgent.includes('n8n')) return 'n8n';
-  if (userAgent.includes('open-webui') || userAgent.includes('openwebui')) return 'openwebui';
+  if (headerSource === 'cli') return 'cli';
   return 'unknown';
 }
 
@@ -220,7 +216,7 @@ async function resolveSession(
     }
   }
 
-  // Auto-init for HTTP sources (n8n / Dashboard / OpenWebUI). Best-effort.
+  // Auto-init for HTTP sources (Dashboard / CLI). Best-effort.
   if (options.autoInit !== false) {
     try {
       const session = await initWorkspaceSession({
@@ -658,12 +654,8 @@ const server = createServer((req, res) => {
     nousRoot: env.NOUS_ROOT,
     databaseUrl: env.NOUS_DATABASE_URL,
     activeProjectSlug: requestProject,
-    n8nBaseUrl: env.N8N_BASE_URL,
-    n8nApiKey: env.N8N_API_KEY,
-    n8nStatusCache,
     controlRoomHealth,
     backupStatus,
-    controlRoomDbUnavailable,
   })) return;
   if (await routeBrowser(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.NOUS_DATABASE_URL, nousRoot: env.NOUS_ROOT, projectSlug: requestProject, maxBodyBytes: MAX_BODY_BYTES })) return;
   if (await routeBrowserTasks(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.NOUS_DATABASE_URL, maxBodyBytes: MAX_BODY_BYTES, projectSlug: requestProject })) return;

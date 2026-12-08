@@ -16,7 +16,6 @@ export const DEFAULTS = {
   PROJECT_SLUG:       'nous',
   V2_PORT:            '4500',
   V2_BIND:            '127.0.0.1',
-  N8N_BASE_URL:       'http://127.0.0.1:5678',
   V2_RATE_LIMIT_PER_MINUTE: '120',
   MAX_BODY_BYTES:     '262144',
   MAX_MESSAGE_CHARS:  '16000',
@@ -40,8 +39,6 @@ export const sharedEnvSchema = z.object({
   // means "not mapped", which the resolver already fails closed on. It is NOT a
   // UUID and carries no projects.id semantics.
   NOUS_PROJECT_ID:                 z.string().min(1).optional(),
-  N8N_BASE_URL:                      z.string().optional().default(DEFAULTS.N8N_BASE_URL),
-  N8N_API_KEY:                       z.string().optional().default(''),
 });
 
 // ── Server-specific env schema ──────────────────────────────────────────

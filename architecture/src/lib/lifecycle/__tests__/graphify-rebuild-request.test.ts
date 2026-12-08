@@ -265,12 +265,173 @@ test('an outage from the registry resolver surfaces as authority_unavailable, a 
   assert.deepEqual(missing, { ok: false, reason: 'unregistered_project' });
 });
 
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'in', 'of', 'typeof', 'void', 'delete', 'new', 'else', 'do', 'yield', 'await',
+]);
+
+/**
+ * Strip `//` and `/* ... *\/` comments from TypeScript source without
+ * corrupting string, template, or regex literals (e.g., `'/api/*'`).
+ */
+function stripTsComments(source: string): string {
+  let out = '';
+  let i = 0;
+  const n = source.length;
+  const templateDepths: number[] = [];
+  let canStartRegex = true;
+
+  const scanTemplateTail = () => {
+    while (i < n) {
+      const tc = source[i];
+      out += tc;
+      if (tc === '\\' && i + 1 < n) {
+        out += source[i + 1];
+        i += 2;
+        continue;
+      }
+      if (tc === '`') {
+        i += 1;
+        canStartRegex = false;
+        return;
+      }
+      if (tc === '$' && source[i + 1] === '{') {
+        out += '{';
+        i += 2;
+        templateDepths.push(0);
+        canStartRegex = true;
+        return;
+      }
+      i += 1;
+    }
+  };
+
+  while (i < n) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (ch === '}' && templateDepths.length > 0 && templateDepths[templateDepths.length - 1] === 0) {
+      templateDepths.pop();
+      out += ch;
+      i += 1;
+      scanTemplateTail();
+      continue;
+    }
+
+    if (ch === '{' && templateDepths.length > 0) {
+      templateDepths[templateDepths.length - 1] += 1;
+      out += ch;
+      canStartRegex = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '}' && templateDepths.length > 0) {
+      templateDepths[templateDepths.length - 1] -= 1;
+      out += ch;
+      canStartRegex = true;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < n && source[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i + 1 < n && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
+      i = Math.min(n, i + 2);
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < n) {
+        const sc = source[i];
+        out += sc;
+        if (sc === '\\' && i + 1 < n) {
+          out += source[i + 1];
+          i += 2;
+          continue;
+        }
+        i += 1;
+        if (sc === quote) break;
+      }
+      canStartRegex = false;
+      continue;
+    }
+
+    if (ch === '`') {
+      out += ch;
+      i += 1;
+      scanTemplateTail();
+      continue;
+    }
+
+    if (ch === '/' && canStartRegex) {
+      out += ch;
+      i += 1;
+      let inCharClass = false;
+      while (i < n) {
+        const rc = source[i];
+        out += rc;
+        if (rc === '\\' && i + 1 < n) {
+          out += source[i + 1];
+          i += 2;
+          continue;
+        }
+        if (rc === '[') inCharClass = true;
+        else if (rc === ']') inCharClass = false;
+        else if (rc === '/' && !inCharClass) {
+          i += 1;
+          while (i < n && /[a-z]/i.test(source[i])) {
+            out += source[i];
+            i += 1;
+          }
+          break;
+        }
+        i += 1;
+      }
+      canStartRegex = false;
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < n && /[A-Za-z0-9_$]/.test(source[end])) end += 1;
+      const word = source.slice(i, end);
+      out += word;
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(word);
+      i = end;
+      continue;
+    }
+
+    if (/[0-9]/.test(ch)) {
+      let end = i + 1;
+      while (end < n && /[0-9a-fA-FxXoObBn._]/.test(source[end])) end += 1;
+      out += source.slice(i, end);
+      canStartRegex = false;
+      i = end;
+      continue;
+    }
+
+    out += ch;
+    if (!/\s/.test(ch)) {
+      canStartRegex = '([,;:!?=&|{~+-*^%<>{'.includes(ch);
+    }
+    i += 1;
+  }
+  return out;
+}
+
 test('the server wires the registry resolver through the outage translator', async () => {
   const { readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const source = readFileSync(join(import.meta.dirname, '..', '..', '..', 'server.ts'), 'utf8')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/(^|[^:])\/\/.*$/gm, '$1');
+  const source = stripTsComments(
+    readFileSync(join(import.meta.dirname, '..', '..', '..', 'server.ts'), 'utf8'),
+  );
   const start = source.indexOf('requestGraphifyRebuild: env.NOUS_DATABASE_URL');
   assert.ok(start > 0, 'the rebuild seam wiring must exist');
   const block = source.slice(start, start + 900);
@@ -289,9 +450,9 @@ test('the rebuild request module neither prepares, publishes, nor writes graph f
   const { join } = await import('node:path');
   // Strip comments: the header legitimately NAMES the lanes it defers to. The
   // guard is about what the module executes, not what it explains.
-  const source = readFileSync(join(import.meta.dirname, '..', 'graphify-rebuild-request.ts'), 'utf8')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/(^|[^:])\/\/.*$/gm, '$1');
+  const source = stripTsComments(
+    readFileSync(join(import.meta.dirname, '..', 'graphify-rebuild-request.ts'), 'utf8'),
+  );
   for (const forbidden of [
     'writeFileSync', 'renameSync', 'mkdirSync', 'copyFileSync', 'rmSync',
     'spawn', 'execFile', 'Worker',

@@ -519,18 +519,14 @@ test('routes: governance data sessions and audit handlers preserve responses', a
   assert.match(auditRes.body, /accepted/);
 });
 
-test('routes: control-room health handler preserves response', async () => {
+test('routes: control-room health handler preserves response and drops retired n8n status', async () => {
   const ctx = {
     allowedOrigins: [],
     nousRoot: 'root',
     databaseUrl: 'postgres://local',
     activeProjectSlug: 'nous',
-    n8nBaseUrl: 'http://127.0.0.1:1',
-    n8nApiKey: '',
-    n8nStatusCache: { at: 0, ttlMs: 10_000, value: null },
     controlRoomHealth: () => ({ ok: true }),
     backupStatus: () => ({ ok: true }),
-    controlRoomDbUnavailable: () => false,
   };
 
   const healthRes = new MockResponse();
@@ -538,6 +534,10 @@ test('routes: control-room health handler preserves response', async () => {
   assert.equal(healthHandled, true);
   assert.equal(healthRes.statusCode, 200);
   assert.match(healthRes.body, /backup/);
+
+  const retiredRes = new MockResponse();
+  const retiredHandled = await routeControlRoom(mockRequest('GET', '/api/n8n/status'), retiredRes as never, ctx);
+  assert.equal(retiredHandled, false);
 });
 
 test('routes: project import handlers preserve list and preview responses', async () => {
