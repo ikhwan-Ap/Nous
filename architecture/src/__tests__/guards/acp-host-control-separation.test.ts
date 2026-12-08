@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, normalize } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, normalize, relative, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -14,7 +14,7 @@ import { CLAUDE_HOST_CONTROL_CONTROLS } from '../../lib/integrations/claude/host
  *
  * Ensures Explicit Separation Over Shared Identity between:
  *  - `HostControlAdapter` / `createHostControlService` (unbound `connected: false` in web/dev), and
- *  - Rust `AcpRuntime` (`src-tauri/src/acp/mod.rs`), which mints identity via
+ *  - Rust `AcpRuntime` (`src-tauri/src/acp/session_lifecycle.rs`), which mints identity via
  *    `LocalAdmissionAuthority::start_session` and never exposes an inbound webhook server.
  */
 const REPO_ROOT = normalize(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..'));
@@ -122,25 +122,52 @@ test('server.ts keeps createHostControlService unbound (connected: false) while 
   }
 });
 
+function walkAcpProdRustFiles(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (entry.name === 'tests') continue;
+      walkAcpProdRustFiles(join(dir, entry.name), out);
+    } else if (entry.isFile() && entry.name.endsWith('.rs') && entry.name !== 'tests.rs') {
+      out.push(join(dir, entry.name));
+    }
+  }
+  return out.sort();
+}
+
+function stripRustTestModules(source: string): string {
+  const marker = source.search(/^#\[cfg\(test\)\]\s*\r?\n\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+/m);
+  return marker >= 0 ? source.slice(0, marker) : source;
+}
+
 test('AcpRuntime::open delegates session admission exclusively to LocalAdmissionAuthority::start_session without an inbound HTTP server', () => {
-  const acpMod = readFileSync(join(REPO_ROOT, 'src-tauri', 'src', 'acp', 'mod.rs'), 'utf8');
+  const acpDir = join(REPO_ROOT, 'src-tauri', 'src', 'acp');
+  const sessionLifecycle = readFileSync(join(acpDir, 'session_lifecycle.rs'), 'utf8');
   const bridgeRs = readFileSync(join(REPO_ROOT, 'src-tauri', 'src', 'bridge.rs'), 'utf8');
 
   const openFn = sliceBetween(
-    acpMod,
+    sessionLifecycle,
     'pub fn open(self: &Arc<Self>, session: &str) -> AcpReply',
     'pub fn prompt(',
-    'src-tauri/src/acp/mod.rs open()',
+    'src-tauri/src/acp/session_lifecycle.rs open()',
   );
   assert.match(openFn, /LocalAdmissionAuthority::default\(\)\.start_session\(session\)/);
   assert.match(openFn, /"executionId"/);
   assert.match(openFn, /"session_started"/);
 
-  assert.doesNotMatch(
-    acpMod,
-    /\bTcpListener\b|\baxum\b|\bhyper\b|\bwarp\b|\bactix\b/,
-    'AcpRuntime must not run an inbound HTTP listener for Node callbacks',
+  const acpRustFiles = walkAcpProdRustFiles(acpDir);
+  assert.ok(
+    acpRustFiles.length >= 20,
+    `expected at least 20 production Rust files under src-tauri/src/acp, got ${acpRustFiles.length}`,
   );
+  for (const abs of acpRustFiles) {
+    const rel = `src-tauri/src/acp/${relative(acpDir, abs).split(sep).join('/')}`;
+    const prodSrc = stripRustTestModules(readFileSync(abs, 'utf8'));
+    assert.doesNotMatch(
+      prodSrc,
+      /\bTcpListener\b|\baxum\b|\bhyper\b|\bwarp\b|\bactix\b/,
+      `${rel}: AcpRuntime must not run an inbound HTTP listener for Node callbacks`,
+    );
+  }
 
   assert.ok(bridgeRs.includes('"/api/host-control/session/start"'));
   assert.ok(bridgeRs.includes('"/api/host-control/acp-activity"'));

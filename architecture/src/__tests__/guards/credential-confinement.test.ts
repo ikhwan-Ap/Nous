@@ -37,7 +37,6 @@ const ALLOWED_HARNESS_KEY_RUST = new Set([
   'acp/integrations/grok/mod.rs',
   'acp/integrations/cursor/mod.rs',
   'acp/integrations/antigravity/mod.rs',
-  'acp/integrations/antigravity/policy.rs',
   'acp/integrations/claude/mod.rs',
   'acp/provider_env.rs',
 ]);
