@@ -24,7 +24,7 @@
 /// Exact paths, deliberately. A prefix match on `/api/project` would also admit
 /// `/api/project/switch`, turning a read into the power to re-scope the
 /// operator's active project. Every entry here must be a GET that only reads.
-const DESKTOP_READ_PATHS: [&str; 15] = [
+const DESKTOP_READ_PATHS: [&str; 14] = [
     "/api/project",
     "/api/session",
     "/api/lifecycle/recent-work",
@@ -39,7 +39,6 @@ const DESKTOP_READ_PATHS: [&str; 15] = [
     "/api/lifecycle/workspace-projection",
     "/api/host-control/admission-status",
     "/api/artifacts",
-    "/api/knowledge/overview",
     "/api/projects",
     "/api/graphify/status",
     "/api/graphify/view",
@@ -131,10 +130,6 @@ mod tests {
             "/api/lifecycle/decisions",
             "/api/lifecycle/decisions/",
             "/api/lifecycle/decision",
-            // Knowledge overview is exact too; sibling/write paths stay refused.
-            "/api/knowledge",
-            "/api/knowledge/overview/",
-            "/api/knowledge/publish",
         ] {
             assert!(!is_desktop_read_path(path), "{path}");
         }

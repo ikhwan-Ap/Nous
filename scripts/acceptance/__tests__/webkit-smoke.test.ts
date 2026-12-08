@@ -11,21 +11,13 @@ import {
   type WebkitSmokeProbeResult,
 } from '../webkit-smoke.js';
 
-test('parseWebkitSmokeArgs handles defaults, --help, flags, and rejects unknown options', () => {
-  assert.deepEqual(parseWebkitSmokeArgs([]), {
-    ok: true,
-    help: false,
-    binaryPath: undefined,
-    localAppData: undefined,
-    requireWorkspace: true,
-  });
+test('parseWebkitSmokeArgs handles defaults, --help, --binary, and rejects unknown options', () => {
+  assert.deepEqual(parseWebkitSmokeArgs([]), { ok: true, help: false, binaryPath: undefined });
   assert.equal(parseWebkitSmokeArgs(['--help']).ok, true);
-  assert.deepEqual(parseWebkitSmokeArgs(['--binary', 'target/debug/nous-host', '--allow-no-workspace']), {
+  assert.deepEqual(parseWebkitSmokeArgs(['--binary', 'target/debug/nous-host']), {
     ok: true,
     help: false,
     binaryPath: 'target/debug/nous-host',
-    localAppData: undefined,
-    requireWorkspace: false,
   });
   assert.equal(parseWebkitSmokeArgs(['--binary']).ok, false);
   assert.equal(parseWebkitSmokeArgs(['--unknown']).ok, false);
@@ -99,7 +91,7 @@ test('validateWebkitSmokeResult passes clean mount and fails on JS exceptions, b
     errors: [],
     elapsedMs: 600,
   };
-  assert.doesNotThrow(() => validateWebkitSmokeResult(clean, { requireWorkspace: true }));
+  assert.doesNotThrow(() => validateWebkitSmokeResult(clean));
 
   assert.throws(
     () => validateWebkitSmokeResult({
@@ -128,7 +120,7 @@ test('validateWebkitSmokeResult passes clean mount and fails on JS exceptions, b
   );
 
   assert.throws(
-    () => validateWebkitSmokeResult({ ...clean, workspaceReady: false, serviceUnavailable: true }, { requireWorkspace: true }),
-    /workspace shell did not settle/,
+    () => validateWebkitSmokeResult({ ...clean, workspaceReady: false, serviceUnavailable: true }),
+    /Workspace shell did not settle/,
   );
 });

@@ -484,6 +484,58 @@ export async function stopOwnedPostgres(opts: {
   }
 }
 
+export const DEFAULT_PG_SHUTDOWN_WAIT_MS = 5_000;
+
+export function isPostgresShuttingDownError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; message?: unknown; errors?: unknown; cause?: unknown };
+  if (e.code === 'ECONNREFUSED') return true;
+  const msg = typeof e.message === 'string' ? e.message : '';
+  if (e.code === '57P03') return !/starting up/i.test(msg);
+  if (/the database system is shutting down/i.test(msg)) return true;
+  if (Array.isArray(e.errors) && e.errors.some((inner) => isPostgresShuttingDownError(inner))) {
+    return true;
+  }
+  return e.cause !== undefined && e.cause !== err && isPostgresShuttingDownError(e.cause);
+}
+
+/**
+ * Probes an apparently-running managed cluster; if an immediate restart races a
+ * shutting-down postmaster (ECONNREFUSED or SQLSTATE 57P03), waits up to 5 s
+ * for it to exit so the caller can start an owned cluster instead of aborting.
+ */
+export async function waitForShuttingDownPostgres(opts: {
+  ensureDatabaseExists: () => Promise<void>;
+  isRunning: () => boolean;
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  log?: DesktopLogger;
+}): Promise<'reused' | 'exited'> {
+  try {
+    await opts.ensureDatabaseExists();
+    return 'reused';
+  } catch (err) {
+    if (!isPostgresShuttingDownError(err)) throw err;
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_PG_SHUTDOWN_WAIT_MS;
+    const pollIntervalMs = opts.pollIntervalMs ?? 100;
+    const sleep = opts.sleep ?? delay;
+    const now = opts.now ?? Date.now;
+    opts.log?.info(
+      'pg',
+      `postmaster is shutting down; waiting up to ${timeoutMs}ms for exit before starting owned PostgreSQL`,
+    );
+    const deadline = now() + timeoutMs;
+    while (opts.isRunning()) {
+      const remaining = deadline - now();
+      if (remaining <= 0) throw err;
+      await sleep(Math.min(pollIntervalMs, remaining));
+    }
+    return 'exited';
+  }
+}
+
 export async function startManagedPostgres(opts: {
   dataDir: string;
   port: number;
@@ -555,18 +607,24 @@ export async function startManagedPostgres(opts: {
       );
     }
     opts.log?.info('pg', `reusing already-running cluster at ${dataDir} on 127.0.0.1:${opts.port}`);
-    await ensureDatabaseExists();
-    return {
-      databaseUrl,
-      dataDir,
-      port: opts.port,
-      pid: runningInfo?.pid ?? null,
-      owned: false,
-      isAlive: () => (runningInfo?.pid ? isPidAlive(runningInfo.pid) : isRunning()),
-      stop: async () => {
-        opts.log?.info('pg', 'leaving pre-existing cluster running');
-      },
-    };
+    const clusterState = await waitForShuttingDownPostgres({
+      ensureDatabaseExists,
+      isRunning,
+      log: opts.log,
+    });
+    if (clusterState === 'reused') {
+      return {
+        databaseUrl,
+        dataDir,
+        port: opts.port,
+        pid: runningInfo?.pid ?? null,
+        owned: false,
+        isAlive: () => (runningInfo?.pid ? isPidAlive(runningInfo.pid) : isRunning()),
+        stop: async () => {
+          opts.log?.info('pg', 'leaving pre-existing cluster running');
+        },
+      };
+    }
   }
 
   if (!existsSync(join(dataDir, 'PG_VERSION'))) {
