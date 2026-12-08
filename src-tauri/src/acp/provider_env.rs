@@ -192,11 +192,10 @@ pub fn apply_agy_third_party_model_policy(
 /// `cursor-agent`, `agy`, `claude-code`, `jev`). Uses `HarnessDriver::api_key_env()`
 /// first so harness modules remain authoritative once wired.
 pub fn default_api_key_env(provider_id: &str) -> Option<&'static str> {
-    if let Ok(driver) = driver_named(provider_id) {
-        if let Some(env_name) = driver.api_key_env() {
+    if let Ok(driver) = driver_named(provider_id)
+        && let Some(env_name) = driver.api_key_env() {
             return Some(env_name);
         }
-    }
     match provider_id {
         "grok-build" => Some("XAI_API_KEY"),
         "cursor-agent" => Some("CURSOR_API_KEY"),
@@ -331,27 +330,22 @@ where
 
     // 1. Canonical provider env var (non-empty trimmed only).
     let mut env_secret: Option<(String, SecretString)> = None;
-    if let Some(canonical_var) = default_api_key_env(provider_id) {
-        if let Some(val) = non_empty_trimmed_env(canonical_var, &mut env_lookup) {
-            if let Some(sec) = SecretString::new(val) {
+    if let Some(canonical_var) = default_api_key_env(provider_id)
+        && let Some(val) = non_empty_trimmed_env(canonical_var, &mut env_lookup)
+            && let Some(sec) = SecretString::new(val) {
                 env_secret = Some((canonical_var.to_string(), sec));
             }
-        }
-    }
 
     // 2. Explicit `EnvRef` custom variable when canonical env var was absent/blank.
-    if env_secret.is_none() {
-        if let SecretSetting::EnvRef { ref env_var_name } = settings.api_key {
+    if env_secret.is_none()
+        && let SecretSetting::EnvRef { ref env_var_name } = settings.api_key {
             let custom = env_var_name.trim();
-            if !custom.is_empty() {
-                if let Some(val) = non_empty_trimmed_env(custom, &mut env_lookup) {
-                    if let Some(sec) = SecretString::new(val) {
+            if !custom.is_empty()
+                && let Some(val) = non_empty_trimmed_env(custom, &mut env_lookup)
+                    && let Some(sec) = SecretString::new(val) {
                         env_secret = Some((custom.to_string(), sec));
                     }
-                }
-            }
         }
-    }
 
     if let Some((winning_var, secret)) = env_secret {
         return EffectiveCredential {
@@ -378,8 +372,8 @@ where
 
     // 3. OS keychain secret (when `useOsKeychain == true` and `LiteralRef` mode).
     let allows_keychain_mode = matches!(settings.api_key, SecretSetting::LiteralRef { .. });
-    if use_os_keychain && allows_keychain_mode {
-        if let Some(secret) = keychain_secret {
+    if use_os_keychain && allows_keychain_mode
+        && let Some(secret) = keychain_secret {
             let prefer_cli_login = provider_id != "jev"
                 && !(provider_id == "claude-code" && settings.claude_api_key_only)
                 && effective_auth_mode == AuthMode::CliLogin
@@ -397,7 +391,6 @@ where
                 };
             }
         }
-    }
 
     // 4. Native CLI login (desk harnesses only; excluded for `claude-code` when
     //    `claudeApiKeyOnly` is enabled because `--hide-claude-auth` blocks CLI logins).
@@ -636,13 +629,12 @@ where
     // mode, even if a Nous secret exists. Inject it ONLY when `claudeApiKeyOnly` is
     // true AND the key comes from Nous's secret mechanism (`effective.secret()`).
     let allow_secret_inject = harness_kind != "claude-code" || settings.claude_api_key_only;
-    if allow_secret_inject {
-        if let (Some(own_env), Some(secret)) =
+    if allow_secret_inject
+        && let (Some(own_env), Some(secret)) =
             (default_api_key_env(harness_kind), effective.secret())
         {
             env_set.push((own_env.to_string(), secret.clone()));
         }
-    }
 
     if harness_kind == "claude-code" {
         let claude_exec =
@@ -754,16 +746,14 @@ where
     if let Some(val) = SecretString::new(&adapter_str) {
         env_set.push((K2_ADAPTER_ENV.to_string(), val));
     }
-    if !endpoint_str.is_empty() {
-        if let Some(val) = SecretString::new(&endpoint_str) {
+    if !endpoint_str.is_empty()
+        && let Some(val) = SecretString::new(&endpoint_str) {
             env_set.push((K2_JEV_ENDPOINT_ENV.to_string(), val));
         }
-    }
-    if !model_str.is_empty() {
-        if let Some(val) = SecretString::new(&model_str) {
+    if !model_str.is_empty()
+        && let Some(val) = SecretString::new(&model_str) {
             env_set.push((K2_MODEL_ENV.to_string(), val));
         }
-    }
     if let Some(secret) = effective.secret() {
         env_set.push((K2_JEV_TOKEN_ENV.to_string(), secret.clone()));
     }

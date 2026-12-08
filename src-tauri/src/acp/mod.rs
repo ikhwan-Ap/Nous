@@ -194,11 +194,10 @@ impl<R: Read> Read for StderrTap<R> {
                 }
                 self.tail.drain(..start);
             }
-            if stderr_indicates_interactive_prompt(&self.tail) {
-                if let Some(runtime) = self.runtime.upgrade() {
+            if stderr_indicates_interactive_prompt(&self.tail)
+                && let Some(runtime) = self.runtime.upgrade() {
                     runtime.check_stderr_hint(&self.tail);
                 }
-            }
         }
         Ok(count)
     }
@@ -743,18 +742,16 @@ impl AcpRuntime {
             .check_not_poisoned()
             .map_err(|_| crate::contract::Refusal::HostUnavailable)?;
         let (status, body) = self.admission_authority().bootstrap_session(session)?;
-        if (200..300).contains(&status) {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+        if (200..300).contains(&status)
+            && let Ok(parsed) = serde_json::from_str::<Value>(&body) {
                 if let Some(token) = parsed
                     .get("sessionToken")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| usable_id(s))
-                {
-                    if !self.bind_session_token(token) {
+                    && !self.bind_session_token(token) {
                         return Err(crate::contract::Refusal::HostUnavailable);
                     }
-                }
                 if let Some(project_id) = parsed
                     .get("projectId")
                     .and_then(Value::as_str)
@@ -762,8 +759,8 @@ impl AcpRuntime {
                     .filter(|id| is_valid_project_id(id))
                 {
                     self.bind_project_id(Some(project_id.to_string()));
-                } else if self.bound_project_id().is_none() {
-                    if let Some(slug) = parsed
+                } else if self.bound_project_id().is_none()
+                    && let Some(slug) = parsed
                         .get("projectSlug")
                         .and_then(Value::as_str)
                         .map(str::trim)
@@ -771,9 +768,7 @@ impl AcpRuntime {
                     {
                         self.bind_project_id(Some(slug.to_string()));
                     }
-                }
             }
-        }
         Ok((status, body))
     }
 
@@ -840,11 +835,10 @@ impl AcpRuntime {
     pub(in crate::acp) fn session_load_timeout_for(&self, harness_kind: &str) -> Duration {
         #[cfg(test)]
         {
-            if let Ok(rt) = self.shared.lock_runtime() {
-                if !rt.session_load_timeout.is_zero() {
+            if let Ok(rt) = self.shared.lock_runtime()
+                && !rt.session_load_timeout.is_zero() {
                     return rt.session_load_timeout;
                 }
-            }
         }
         self.with_driver(harness_kind, |driver| driver.session_load_timeout())
             .unwrap_or(Duration::from_secs(30))
@@ -1734,8 +1728,8 @@ impl AcpRuntime {
 
         // Guarded 1-hop ACP desk auto-fallback (`OQ-1`, `OQ-2`, `OQ-4`, `OQ-7` / v2.4 `H4`).
         // A user Stop is never eligible for auto-fallback.
-        if !is_user_stop {
-            if let Err(ref err_reason) = result {
+        if !is_user_stop
+            && let Err(ref err_reason) = result {
                 match self.try_auto_fallback_turn(
                     execution_id,
                     &thread_harness,
@@ -1779,7 +1773,6 @@ impl AcpRuntime {
                     }
                 }
             }
-        }
 
         turn_guard.disarm();
         self.finalize_prompt_turn(
@@ -1928,8 +1921,8 @@ impl AcpRuntime {
         } else {
             cwd
         };
-        if already_ready {
-            if let Some(fp) = live_fp {
+        if already_ready
+            && let Some(fp) = live_fp {
                 let binary = match self.resolve_provider_binary(&kind, Some(&p_settings)) {
                     Some(bin) => bin,
                     None => {
@@ -1976,7 +1969,6 @@ impl AcpRuntime {
                     }
                 }
             }
-        }
         let binary = self
             .resolve_provider_binary(&kind, Some(&p_settings))
             .ok_or_else(|| "harness_missing".to_string())?;
@@ -2356,9 +2348,9 @@ impl AcpRuntime {
                 return AcpReply::failure("model_rejected");
             }
         }
-        if !chosen.is_empty() {
-            if let Some(session_id) = session_id {
-                if let Err(err) = self.request(
+        if !chosen.is_empty()
+            && let Some(session_id) = session_id
+                && let Err(err) = self.request(
                     "session/set_config_option",
                     json!({
                         "sessionId": session_id,
@@ -2372,8 +2364,6 @@ impl AcpRuntime {
                     }
                     return AcpReply::failure("model_rejected");
                 }
-            }
-        }
         {
             let Ok(mut rt) = self.shared.lock_runtime() else {
                 return AcpReply::failure(HOST_STATE_POISONED);
@@ -3363,8 +3353,7 @@ impl AcpRuntime {
                     .or_else(|| entry.get("status"))
                     .and_then(|value| value.as_str())
                     .map(|s| s.trim().to_ascii_lowercase())
-                {
-                    if !thread.watchdog_tripped {
+                    && !thread.watchdog_tripped {
                         let mapped = match activity.as_str() {
                             "idle" => Some("idle"),
                             "waiting" | "ready" => Some("waiting"),
@@ -3392,7 +3381,6 @@ impl AcpRuntime {
                             }));
                         }
                     }
-                }
             }
             for id in touch_ids {
                 if let Some(entry) = rt.grok_watchdogs.get_mut(&id) {
@@ -3681,8 +3669,8 @@ impl AcpRuntime {
                             "harness": thread_harness,
                         }),
                     );
-                    if edits_files {
-                        if let Some(path) = file_path {
+                    if edits_files
+                        && let Some(path) = file_path {
                             self.record(
                                 &execution_id,
                                 "file_changed",
@@ -3694,7 +3682,6 @@ impl AcpRuntime {
                                 }),
                             );
                         }
-                    }
                 }
             }
             "state_update" => {
@@ -3912,15 +3899,14 @@ impl AcpRuntime {
                     drop(rt);
                     let normalized =
                         self.normalize_options_for_harness(&thread_harness, &raw_snapshot);
-                    if let Ok(mut rt) = self.shared.lock_runtime() {
-                        if let Some(t) = rt
+                    if let Ok(mut rt) = self.shared.lock_runtime()
+                        && let Some(t) = rt
                             .threads
                             .iter_mut()
                             .find(|t| t.execution_id == execution_id)
                         {
                             t.config_options = normalized.clone();
                         }
-                    }
                     self.emit_config_options(&execution_id, &normalized, &status);
                 }
             }

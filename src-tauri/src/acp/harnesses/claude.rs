@@ -180,11 +180,10 @@ pub(crate) fn unwrap_windows_claude_shim_with(
     let use_backslash = trimmed.contains('\\');
     let shim_dir = dirname_str(trimmed)?;
     let mut search_bases = vec![shim_dir];
-    if let Some(parent_dir) = dirname_str(shim_dir) {
-        if parent_dir != shim_dir {
+    if let Some(parent_dir) = dirname_str(shim_dir)
+        && parent_dir != shim_dir {
             search_bases.push(parent_dir);
         }
-    }
     for base in &search_bases {
         for entry_segments in WINDOWS_PACKAGE_ENTRY_CANDIDATES {
             let candidate_str = join_platform_path(base, entry_segments, use_backslash);
@@ -194,14 +193,13 @@ pub(crate) fn unwrap_windows_claude_shim_with(
             }
         }
     }
-    if let Some(contents) = read_text(Path::new(trimmed)) {
-        if let Some(target_str) = parse_pnpm_launcher_target(trimmed, &contents) {
+    if let Some(contents) = read_text(Path::new(trimmed))
+        && let Some(target_str) = parse_pnpm_launcher_target(trimmed, &contents) {
             let target = PathBuf::from(&target_str);
             if exists(&target) {
                 return Some(target);
             }
         }
-    }
     None
 }
 
@@ -224,11 +222,10 @@ where
 {
     if let Some(explicit) = env_lookup(CLAUDE_CODE_EXECUTABLE_ENV) {
         let trimmed = explicit.trim();
-        if !trimmed.is_empty() && !trimmed.contains('\0') {
-            if let Some(resolved) = unwrap_windows_claude_shim_with(trimmed, exists, read_text) {
+        if !trimmed.is_empty() && !trimmed.contains('\0')
+            && let Some(resolved) = unwrap_windows_claude_shim_with(trimmed, exists, read_text) {
                 return Some(resolved);
             }
-        }
     }
 
     let path_var = env_lookup("PATH").unwrap_or_default();
@@ -236,11 +233,10 @@ where
         return None;
     }
 
-    if let Ok(found) = discovery::resolve_from_path(&path_var, exists) {
-        if !is_windows_claude_launcher_shim(&found) {
+    if let Ok(found) = discovery::resolve_from_path(&path_var, exists)
+        && !is_windows_claude_launcher_shim(&found) {
             return Some(found);
         }
-    }
 
     let separator = if cfg!(windows) { ';' } else { ':' };
     for entry in path_var.split(separator).take(MAX_PATH_ENTRIES) {
@@ -256,15 +252,14 @@ where
             }
             for shim_name in ["claude.cmd", "claude.bat", "claude.ps1"] {
                 let shim_path = dir.join(shim_name);
-                if exists(&shim_path) {
-                    if let Some(unwrapped) = unwrap_windows_claude_shim_with(
+                if exists(&shim_path)
+                    && let Some(unwrapped) = unwrap_windows_claude_shim_with(
                         &shim_path.to_string_lossy(),
                         exists,
                         read_text,
                     ) {
                         return Some(unwrapped);
                     }
-                }
             }
         } else {
             let native = dir.join("claude");

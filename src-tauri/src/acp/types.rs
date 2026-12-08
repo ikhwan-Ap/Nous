@@ -430,8 +430,8 @@ pub(in crate::acp) fn parse_session_config_options(created: &Value) -> Vec<Confi
         })
         .unwrap_or_default();
 
-    if !parsed.iter().any(|opt| opt.id == "mode") {
-        if let Some(modes) = created.get("modes").and_then(Value::as_object) {
+    if !parsed.iter().any(|opt| opt.id == "mode")
+        && let Some(modes) = created.get("modes").and_then(Value::as_object) {
             let current_value = modes
                 .get("currentModeId")
                 .and_then(Value::as_str)
@@ -459,7 +459,6 @@ pub(in crate::acp) fn parse_session_config_options(created: &Value) -> Vec<Confi
                 });
             }
         }
-    }
 
     parsed
 }

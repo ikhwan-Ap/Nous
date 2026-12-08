@@ -259,7 +259,7 @@ mod tests {
         }
     }
 
-    fn fs(paths: &[PathBuf]) -> impl Fn(&Path) -> bool {
+    fn fs(paths: &[PathBuf]) -> impl Fn(&Path) -> bool + use<> {
         let set: HashSet<PathBuf> = paths.iter().cloned().collect();
         move |p: &Path| set.contains(p)
     }

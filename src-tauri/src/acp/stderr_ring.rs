@@ -61,16 +61,14 @@ impl StderrRing {
         let home = std::env::var("HOME").ok();
         let userprofile = std::env::var("USERPROFILE").ok();
         let mut dirs = Vec::new();
-        if let Some(ref value) = home {
-            if value.len() > 1 {
+        if let Some(ref value) = home
+            && value.len() > 1 {
                 dirs.push(value.as_str());
             }
-        }
-        if let Some(ref value) = userprofile {
-            if value.len() > 1 && !dirs.contains(&value.as_str()) {
+        if let Some(ref value) = userprofile
+            && value.len() > 1 && !dirs.contains(&value.as_str()) {
                 dirs.push(value.as_str());
             }
-        }
         self.as_sanitized_string(&dirs)
     }
 
@@ -244,13 +242,12 @@ pub fn sanitize_stderr_excerpt(text: &str, home_dirs: &[&str]) -> String {
             .as_bytes()
             .last()
             .is_none_or(|&byte| !byte.is_ascii_alphanumeric());
-        if alpha_boundary {
-            if let Some((consumed, replacement)) = match_url_redaction(rest) {
+        if alpha_boundary
+            && let Some((consumed, replacement)) = match_url_redaction(rest) {
                 out.push_str(replacement);
                 i += consumed;
                 continue;
             }
-        }
         if boundary_before(&out) {
             if let Some((consumed, replacement)) = match_auth_header_or_bearer(rest) {
                 out.push_str(replacement);

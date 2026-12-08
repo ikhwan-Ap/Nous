@@ -100,8 +100,8 @@ impl OutputBuffer {
             let size = self.bytes.len().min(limits::MAX_OUTPUT_CHUNK_BYTES);
             signals.push(PtySignal::Output(self.bytes.drain(..size).collect()));
         }
-        if let Some(end) = self.end {
-            if !self.end_delivered {
+        if let Some(end) = self.end
+            && !self.end_delivered {
                 signals.push(match end {
                     ReaderEnd::Eof => PtySignal::Eof,
                     ReaderEnd::Overflow => PtySignal::Overflow,
@@ -109,7 +109,6 @@ impl OutputBuffer {
                 });
                 self.end_delivered = true;
             }
-        }
         signals
     }
 }

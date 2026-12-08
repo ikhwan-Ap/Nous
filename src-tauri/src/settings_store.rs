@@ -869,33 +869,28 @@ fn validate_project_patch(
             p_patch.selected_model = Some(validate_selected_model(model)?);
         }
     }
-    if let Some(ref perms) = patch.permissions {
-        if let Some(ref sfp) = perms.sensitive_file_policy {
-            if sfp.trim() != SENSITIVE_FILE_POLICY_ASK {
+    if let Some(ref perms) = patch.permissions
+        && let Some(ref sfp) = perms.sensitive_file_policy
+            && sfp.trim() != SENSITIVE_FILE_POLICY_ASK {
                 return Err(SettingsError::InvalidPolicy(
                     "sensitive_file_policy_must_be_ask",
                 ));
             }
-        }
-    }
     if let Some(ref mut fb) = patch.fallback {
-        if let Some(ref confirm) = fb.cross_harness_replay_confirmation {
-            if confirm.trim() != CROSS_HARNESS_REPLAY_ALWAYS_CONFIRM {
+        if let Some(ref confirm) = fb.cross_harness_replay_confirmation
+            && confirm.trim() != CROSS_HARNESS_REPLAY_ALWAYS_CONFIRM {
                 return Err(SettingsError::InvalidPolicy(
                     "cross_harness_replay_confirmation_must_be_always_confirm",
                 ));
             }
-        }
-        if let Some(hops) = fb.max_hops {
-            if hops == 0 || hops > MAX_FALLBACK_HOPS {
+        if let Some(hops) = fb.max_hops
+            && (hops == 0 || hops > MAX_FALLBACK_HOPS) {
                 return Err(SettingsError::InvalidPolicy("max_hops_exceeds_bound"));
             }
-        }
-        if let Some(cd) = fb.cooldown_seconds {
-            if cd == 0 || cd > 86_400 {
+        if let Some(cd) = fb.cooldown_seconds
+            && (cd == 0 || cd > 86_400) {
                 return Err(SettingsError::InvalidPolicy("cooldown_out_of_range"));
             }
-        }
         if let Some(ref order) = fb.fallback_order {
             fb.fallback_order = Some(validate_fallback_order(order)?);
         }
@@ -1198,8 +1193,8 @@ where
     );
 
     // Layer 2: Project override (when present).
-    if let Some(pid) = project_id {
-        if let Some(proj) = global.projects.get(pid) {
+    if let Some(pid) = project_id
+        && let Some(proj) = global.projects.get(pid) {
             if let Some(hide) = proj.hide_third_party_agy_models {
                 hide_third_party_agy_models = hide;
                 provenance.insert("hideThirdPartyAgyModels".into(), SettingProvenance::Project);
@@ -1259,33 +1254,28 @@ where
                 }
             }
         }
-    }
 
     // Layer 3: Badged non-empty environment overrides (`OQ-5` + Dissent Mitigation 1).
     // Empty or whitespace-only env strings NEVER override or shadow.
     if let Some(raw_disable) = env_lookup("NOUS_KEYCHAIN_DISABLE") {
         let trimmed = raw_disable.trim();
-        if !trimmed.is_empty() {
-            if let Some(disabled) = parse_bool_env(trimmed) {
-                if disabled {
+        if !trimmed.is_empty()
+            && let Some(disabled) = parse_bool_env(trimmed)
+                && disabled {
                     use_os_keychain = false;
                     provenance.insert("useOsKeychain".into(), SettingProvenance::Env);
                     env_overrides.insert("useOsKeychain".into(), "NOUS_KEYCHAIN_DISABLE".into());
                 }
-            }
-        }
     }
     if let Some(raw_agy_mode) = env_lookup("NOUS_AGY_AUTH_MODE") {
         let trimmed = raw_agy_mode.trim();
-        if !trimmed.is_empty() {
-            if let Some(mode) = AuthMode::parse_trimmed(trimmed) {
-                if let Some(agy_prov) = providers.get_mut("agy") {
+        if !trimmed.is_empty()
+            && let Some(mode) = AuthMode::parse_trimmed(trimmed)
+                && let Some(agy_prov) = providers.get_mut("agy") {
                     agy_prov.auth_mode = mode;
                     provenance.insert("providers.agy.authMode".into(), SettingProvenance::Env);
                     env_overrides.insert("providers.agy.authMode".into(), "NOUS_AGY_AUTH_MODE".into());
                 }
-            }
-        }
     }
 
     let effective_fallback_order = compute_effective_fallback_order(
@@ -1369,11 +1359,10 @@ impl SettingsStore {
         let pretty = serde_json::to_vec_pretty(&serialized_val)
             .map_err(|_| SettingsError::MalformedJson)?;
 
-        if let Ok(meta) = symlink_metadata(&self.path) {
-            if meta.file_type().is_symlink() {
+        if let Ok(meta) = symlink_metadata(&self.path)
+            && meta.file_type().is_symlink() {
                 return Err(SettingsError::Io("symlink_or_non_file_rejected"));
             }
-        }
         let Some(parent) = self.path.parent() else {
             return Err(SettingsError::Io("missing_parent_dir"));
         };
@@ -1589,11 +1578,10 @@ impl SettingsStore {
     where
         F: FnMut(&str) -> Option<String>,
     {
-        if let Some(pid) = project_id {
-            if !is_valid_project_id(pid) {
+        if let Some(pid) = project_id
+            && !is_valid_project_id(pid) {
                 return Err(SettingsError::InvalidProjectId);
             }
-        }
         let global = self.load()?;
         let project_override = project_id.and_then(|pid| global.projects.get(pid).cloned());
         let effective =

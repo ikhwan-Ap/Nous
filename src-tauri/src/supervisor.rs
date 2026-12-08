@@ -403,8 +403,8 @@ impl Supervisor {
         // A close that outlives its deadline is a reported failure, never an
         // escalation: the process is still owned and still alive.
         let watch = self.watches.entry(key(identity)).or_default();
-        if let Some(since) = watch.closing_since {
-            if !watch.close_failure_reported && now.duration_since(since) > CLOSE_REAP_DEADLINE {
+        if let Some(since) = watch.closing_since
+            && !watch.close_failure_reported && now.duration_since(since) > CLOSE_REAP_DEADLINE {
                 watch.close_failure_reported = true;
                 if let Some(process) = host.registry().get(identity) {
                     out.push(Emission::Event(event(
@@ -417,15 +417,14 @@ impl Supervisor {
                     )));
                 }
             }
-        }
 
         // An interrupt whose confirmation deadline expires reports exactly
         // that: no confirmation was observed. Expiry is not success and is
         // never escalated into a kill or a close: the process stays owned so
         // the user can still close it deliberately. Already-completed side
         // effects are not undone by anything here.
-        if let Some(since) = watch.interrupted_since {
-            if !watch.interrupt_unconfirmed_reported
+        if let Some(since) = watch.interrupted_since
+            && !watch.interrupt_unconfirmed_reported
                 && now.duration_since(since) > INTERRUPT_DEADLINE
             {
                 // Two exclusions, for two different reasons.
@@ -439,8 +438,8 @@ impl Supervisor {
                 // contract points them to, and the close path owns reporting
                 // from there. This matches the startup deadline directly
                 // below, which excludes `Closing` for the same reason.
-                if let Some(process) = host.registry().get(identity) {
-                    if !reaped && process.state != crate::state::TransportState::Closing {
+                if let Some(process) = host.registry().get(identity)
+                    && !reaped && process.state != crate::state::TransportState::Closing {
                         watch.interrupt_unconfirmed_reported = true;
                         out.push(Emission::Event(event(
                             epoch,
@@ -451,16 +450,14 @@ impl Supervisor {
                             Some(EventDetail::DeadlineExpired),
                         )));
                     }
-                }
             }
-        }
 
         // A startup that outlives its deadline is reported once and only says
         // that nothing was observed: an unanswered terminal query looks
         // identical to a hung CLI, so this never escalates into a close.
-        if let Some(since) = watch.launched_since {
-            if !watch.startup_timeout_reported && now.duration_since(since) > STARTUP_DEADLINE {
-                if let Some(process) = host.registry().get(identity) {
+        if let Some(since) = watch.launched_since
+            && !watch.startup_timeout_reported && now.duration_since(since) > STARTUP_DEADLINE
+                && let Some(process) = host.registry().get(identity) {
                     // Readiness ends the deadline; only a still-starting
                     // process can time out.
                     if process.state == crate::state::TransportState::Starting {
@@ -475,8 +472,6 @@ impl Supervisor {
                         )));
                     }
                 }
-            }
-        }
     }
 }
 

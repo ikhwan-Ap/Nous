@@ -77,13 +77,12 @@ fn answer_cursor_query(transport: &mut PtyTransport, id: &HostControlIdentity) {
     while Instant::now() < deadline {
         if let Some(signals) = transport.drain_signals(id) {
             for signal in signals {
-                if let PtySignal::Output(bytes) = signal {
-                    if String::from_utf8_lossy(&bytes).contains("\u{1b}[6n") {
+                if let PtySignal::Output(bytes) = signal
+                    && String::from_utf8_lossy(&bytes).contains("\u{1b}[6n") {
                         // Report row 1, column 1.
                         transport.write_input(id, "\u{1b}[1;1R").expect("cpr reply");
                         return;
                     }
-                }
             }
         }
         std::thread::sleep(Duration::from_millis(20));

@@ -210,20 +210,16 @@ impl TurnWatchdogConfig {
         let mut cfg = Self::default();
         #[cfg(not(test))]
         {
-            if let Ok(raw) = std::env::var("NOUS_TURN_IDLE_TIMEOUT_SECS") {
-                if let Ok(secs) = raw.trim().parse::<u64>() {
-                    if secs >= 1 {
+            if let Ok(raw) = std::env::var("NOUS_TURN_IDLE_TIMEOUT_SECS")
+                && let Ok(secs) = raw.trim().parse::<u64>()
+                    && secs >= 1 {
                         cfg.idle_timeout = Duration::from_secs(secs);
                     }
-                }
-            }
-            if let Ok(raw) = std::env::var("NOUS_TURN_MAX_DURATION_SECS") {
-                if let Ok(secs) = raw.trim().parse::<u64>() {
-                    if secs >= 1 {
+            if let Ok(raw) = std::env::var("NOUS_TURN_MAX_DURATION_SECS")
+                && let Ok(secs) = raw.trim().parse::<u64>()
+                    && secs >= 1 {
                         cfg.max_turn_duration = Some(Duration::from_secs(secs));
                     }
-                }
-            }
         }
         cfg
     }
@@ -398,11 +394,10 @@ pub(in crate::acp) fn merge_tool_call_update(
         if let Some(title) = raw_title {
             existing.title = clip(title, 80);
         }
-        if let Some(status) = raw_status {
-            if !is_terminal_tool_status(&existing.status) || is_terminal_tool_status(status) {
+        if let Some(status) = raw_status
+            && (!is_terminal_tool_status(&existing.status) || is_terminal_tool_status(status)) {
                 existing.status = status.to_string();
             }
-        }
         if !target.is_empty() {
             existing.target = target;
         }
@@ -516,11 +511,10 @@ pub(in crate::acp) fn settle_thread_thinking(thread: &mut Thread) {
 
 fn record_closed_turn_ids(ts: &mut ThreadTurnState, thread: &Thread) {
     for tool in &thread.tools {
-        if let Some(norm_id) = normalize_explicit_tool_id(Some(&tool.id)) {
-            if norm_id != TOOL_ID_FALLBACK {
+        if let Some(norm_id) = normalize_explicit_tool_id(Some(&tool.id))
+            && norm_id != TOOL_ID_FALLBACK {
                 ts.closed_tool_ids.insert(norm_id, MAX_CLOSED_TURN_IDS);
             }
-        }
     }
     for msg in &thread.messages {
         if let Some(ref mid) = msg.message_id {
@@ -540,21 +534,19 @@ pub(in crate::acp) fn close_accepting_updates_for_rpc_in_rt(rt: &mut RuntimeStat
         .iter()
         .find(|thread| thread.active_prompt_rpc_id == Some(rpc_id))
         .map(|thread| thread.execution_id.clone());
-    if let Some(execution_id) = exec_id {
-        if let Some(ts) = rt.turn_states.get_mut(&execution_id) {
+    if let Some(execution_id) = exec_id
+        && let Some(ts) = rt.turn_states.get_mut(&execution_id) {
             ts.accepting_updates = false;
         }
-    }
 }
 
 /// Refresh a thread's active-turn `last_activity_at` timestamp using `rt.turn_clock`.
 pub(in crate::acp) fn touch_turn_activity_in_rt(rt: &mut RuntimeState, execution_id: &str) {
     let now = rt.turn_clock.now();
-    if let Some(ts) = rt.turn_states.get_mut(execution_id) {
-        if let Some(ref mut active) = ts.active {
+    if let Some(ts) = rt.turn_states.get_mut(execution_id)
+        && let Some(ref mut active) = ts.active {
             active.last_activity_at = now;
         }
-    }
 }
 
 /// Returns true if an inbound `session/request_permission` belongs to a turn that
@@ -610,27 +602,22 @@ pub(in crate::acp) fn allow_and_touch_session_update(
         if matches!(kind, "tool_call" | "tool_call_update") {
             if let Some(norm_id) =
                 normalize_explicit_tool_id(update.get("toolCallId").and_then(Value::as_str))
-            {
-                if norm_id != TOOL_ID_FALLBACK && ts.closed_tool_ids.contains(&norm_id) {
+                && norm_id != TOOL_ID_FALLBACK && ts.closed_tool_ids.contains(&norm_id) {
                     return false;
                 }
-            }
         } else if matches!(
             kind,
             "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"
-        ) {
-            if let Some(mid) = extract_message_id(update) {
-                if ts.closed_message_ids.contains(&mid) {
+        )
+            && let Some(mid) = extract_message_id(update)
+                && ts.closed_message_ids.contains(&mid) {
                     return false;
                 }
-            }
-        }
     }
-    if ts.accepting_updates {
-        if let Some(ref mut active) = ts.active {
+    if ts.accepting_updates
+        && let Some(ref mut active) = ts.active {
             active.last_activity_at = now;
         }
-    }
     true
 }
 
@@ -737,15 +724,14 @@ impl AcpRuntime {
     }
 
     pub(in crate::acp) fn clear_session_recovery_flag(&self, execution_id: &str) {
-        if let Ok(mut rt) = self.shared.lock_runtime() {
-            if let Some(ts) = rt.turn_states.get_mut(execution_id) {
+        if let Ok(mut rt) = self.shared.lock_runtime()
+            && let Some(ts) = rt.turn_states.get_mut(execution_id) {
                 ts.needs_session_recovery = false;
                 // Fresh `session/new` has its own session ID namespace, so
                 // closed IDs from the replaced session cannot collide.
                 ts.closed_tool_ids.clear();
                 ts.closed_message_ids.clear();
             }
-        }
     }
 
     pub(in crate::acp) fn touch_turn_activity(&self, execution_id: &str) {
@@ -1309,21 +1295,17 @@ impl AcpRuntime {
                     Err(RecvTimeoutError::Timeout) => {
                         // Guard against host OS suspend/wake clock jumps (e.g.
                         // Windows Modern Standby QPC advance) on real host clocks.
-                        if let Ok(mut rt) = self.shared.lock_runtime() {
-                            if rt.turn_clock.guards_host_sleep_overrun() {
+                        if let Ok(mut rt) = self.shared.lock_runtime()
+                            && rt.turn_clock.guards_host_sleep_overrun() {
                                 let after = rt.turn_clock.now();
                                 let overrun = after.saturating_sub(slice_started_at);
-                                if overrun > step.saturating_add(HOST_SLEEP_OVERRUN_TOLERANCE) {
-                                    if let Some(ts) = rt.turn_states.get_mut(execution_id) {
-                                        if let Some(ref mut active) = ts.active {
-                                            if matches!(active.stage, PromptStage::AwaitingResponse) {
+                                if overrun > step.saturating_add(HOST_SLEEP_OVERRUN_TOLERANCE)
+                                    && let Some(ts) = rt.turn_states.get_mut(execution_id)
+                                        && let Some(ref mut active) = ts.active
+                                            && matches!(active.stage, PromptStage::AwaitingResponse) {
                                                 active.last_activity_at = after;
                                             }
-                                        }
-                                    }
-                                }
                             }
-                        }
                         continue;
                     }
                     Err(RecvTimeoutError::Disconnected) => {
@@ -1382,12 +1364,11 @@ impl AcpRuntime {
             }) {
                 thread.active_prompt_rpc_id = None;
             }
-            if let Some(ts) = rt.turn_states.get_mut(execution_id) {
-                if let Some(ref mut active) = ts.active {
+            if let Some(ts) = rt.turn_states.get_mut(execution_id)
+                && let Some(ref mut active) = ts.active {
                     active.prompt_written = false;
                     active.stage = PromptStage::Preparing;
                 }
-            }
         }
         outcome
     }

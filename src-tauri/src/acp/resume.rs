@@ -962,16 +962,14 @@ impl AcpRuntime {
             "toHarness": harness,
             "activeSource": active_source.as_str(),
         });
-        if let Some(ref base) = handoff_meta.base_sha {
-            if is_sha40(base) {
+        if let Some(ref base) = handoff_meta.base_sha
+            && is_sha40(base) {
                 record_body["baseSha"] = json!(base.trim().to_ascii_lowercase());
             }
-        }
-        if let Some(ref head) = handoff_meta.head_sha {
-            if is_sha40(head) {
+        if let Some(ref head) = handoff_meta.head_sha
+            && is_sha40(head) {
                 record_body["headSha"] = json!(head.trim().to_ascii_lowercase());
             }
-        }
         if handoff_meta.edited_paths_count > 0 {
             record_body["filesChangedCount"] =
                 json!(handoff_meta.edited_paths_count.min(10_000));
