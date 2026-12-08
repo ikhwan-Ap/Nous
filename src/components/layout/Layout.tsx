@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Outlet, useLocation } from 'react-router-dom';
+import { Outlet, useLocation } from 'react-router';
 import { MonitorUp } from 'lucide-react';
 import { Sidebar } from './Sidebar';
 import { ShellWorkColumn } from './ShellWorkColumn';

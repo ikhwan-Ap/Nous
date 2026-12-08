@@ -11,17 +11,17 @@ import { runGraphifyBuild } from '../graphify.js';
 // staged by the Graphify schedule worker and read later by the publication worker.
 // This test pins the isolation invariant: an ad-hoc build must never clean content it does not own.
 
-// Locate the pinned @sentropic/graphify CLI in an ancestor node_modules (worktrees reuse the
-// primary checkout's tree, so cwd is not a reliable root).
+// Locate the pinned @sentropic/engram (Graphify successor) CLI in an ancestor node_modules
+// (worktrees reuse the primary checkout's tree, so cwd is not a reliable root).
 function resolveNousRootWithCli(): string {
   let dir = dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 10; i += 1) {
-    if (existsSync(join(dir, 'node_modules', '@sentropic', 'graphify', 'dist', 'cli.js'))) return dir;
+    if (existsSync(join(dir, 'node_modules', '@sentropic', 'engram', 'dist', 'cli.js'))) return dir;
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
-  throw new Error('@sentropic/graphify CLI not found in any ancestor node_modules');
+  throw new Error('@sentropic/engram CLI not found in any ancestor node_modules');
 }
 
 const PREPARED_FINGERPRINT = 'a'.repeat(64);

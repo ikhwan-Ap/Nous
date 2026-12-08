@@ -63,7 +63,7 @@ export const GRAPHIFY_BUILD_LOCK_PREFIX = 'nous:graphify-build:v1:' as const;
 export const GRAPHIFY_PREPARE_CONTRACT_VERSION = 'graphify-prepare/v1' as const;
 export const GRAPHIFY_MAX_ATTEMPTS = 3;
 export const GRAPHIFY_STALE_IN_FLIGHT_MS = 5 * 60 * 1000;
-export const GRAPHIFY_VERSION_PIN = '0.17.1';
+export const GRAPHIFY_VERSION_PIN = '0.29.1';
 
 const CLAMP_MIN = 1;
 const CLAMP_MAX = 500;

@@ -17,7 +17,7 @@
 // which is not wired. The composer states that instead of offering a control.
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { useLocation, useOutletContext } from 'react-router-dom';
+import { useLocation, useOutletContext } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ArrowUp, Globe, Loader, Maximize2, MessagesSquare, Minimize2, PanelRight, PanelRightClose, Play } from 'lucide-react';
 import { isTauri } from '@tauri-apps/api/core';

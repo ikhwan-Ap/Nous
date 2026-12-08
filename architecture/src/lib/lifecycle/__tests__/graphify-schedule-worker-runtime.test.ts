@@ -153,7 +153,7 @@ test('a worktree without node_modules resolves the primary checkout package', as
   const box = mkdtempSync(join(tmpdir(), 'g2-reuse-anc-'));
   const primary = fakeCheckout(join(box, 'hermes'));
   const worktree = fakeLinkedWorktree(primary, 'agent-x');
-  const expected = fakeGraphifyPackage(primary, '0.17.1');
+  const expected = fakeGraphifyPackage(primary, '0.29.1');
 
   const found = resolveGraphifyPackageDirIn(deriveTrustedRoots(join(worktree, 'architecture', 'src')));
   assert.equal(found, expected);
@@ -182,7 +182,7 @@ test('a worktree whose admin directory has no reverse gitdir pointer is not trus
   // A stray or copied `.git` file is far likelier than a real attack; without
   // the reverse pointer it must not confer trust on the claimed primary.
   const worktree = fakeLinkedWorktree(primary, 'agent-x', { reversePointsTo: null });
-  fakeGraphifyPackage(primary, '0.17.1');
+  fakeGraphifyPackage(primary, '0.29.1');
 
   assert.deepEqual(deriveTrustedRoots(join(worktree, 'architecture', 'src')), [worktree]);
   rmSync(box, { recursive: true, force: true });
@@ -193,7 +193,7 @@ test('a checkout claiming an unrelated primary is rejected by the reverse pointe
   const box = mkdtempSync(join(tmpdir(), 'g2-hijack-'));
   const victim = fakeCheckout(join(box, 'hermes'));
   const attacker = fakeCheckout(join(box, 'attacker'));
-  fakeGraphifyPackage(attacker, '0.17.1');
+  fakeGraphifyPackage(attacker, '0.29.1');
   // The attacker's admin dir has the right SHAPE and a reverse pointer, but the
   // reverse pointer names a different worktree — so the claim does not match.
   const worktree = fakeLinkedWorktree(victim, 'agent-x');
@@ -217,7 +217,7 @@ test('a traversal gitdir pointer without the worktrees admin shape is rejected',
   const box = mkdtempSync(join(tmpdir(), 'g2-traverse-'));
   const primary = fakeCheckout(join(box, 'hermes'));
   const worktree = fakeCheckout(join(primary, '.claude', 'worktrees', 'agent-x'));
-  fakeGraphifyPackage(box, '0.17.1');
+  fakeGraphifyPackage(box, '0.29.1');
   // `..` segments aimed at the shared parent: three-levels-up would name `box`
   // as primary. The admin-shape requirement must reject it before that.
   writeFileSync(join(worktree, '.git'), 'gitdir: ../../../../.git/elsewhere/agent-x\n');
@@ -230,7 +230,7 @@ test('a same-version Graphify above the trust boundary is rejected, never execut
   const { deriveTrustedRoots, resolveGraphifyPackageDirIn } = await import('../graphify-prepare-worker.js');
   const box = mkdtempSync(join(tmpdir(), 'g2-outside-'));
   // Version-pin parity is deliberate: the pin must not be what saves us here.
-  const intruder = fakeGraphifyPackage(box, '0.17.1');
+  const intruder = fakeGraphifyPackage(box, '0.29.1');
   assert.ok(existsSync(join(intruder, 'package.json')), 'fixture must plant a same-version package');
   const primary = fakeCheckout(join(box, 'hermes'));
 

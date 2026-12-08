@@ -8,7 +8,7 @@ import test from 'node:test';
 import React, { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, Outlet, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
 import { AgentThreadSidebar, shortExecutionId } from '../components/workspace/AgentThreadSidebar';
 import {
   AgentDesk,

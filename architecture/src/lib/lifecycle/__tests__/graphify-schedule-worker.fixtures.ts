@@ -121,9 +121,9 @@ export function stateRow(overrides: Record<string, unknown> = {}) {
 }
 
 export function fakeGraphifyPackage(root: string, version: string): string {
-  const dir = join(root, 'node_modules', '@sentropic', 'graphify');
+  const dir = join(root, 'node_modules', '@sentropic', 'engram');
   mkdirSync(join(dir, 'dist'), { recursive: true });
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@sentropic/graphify', version }));
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@sentropic/engram', version }));
   writeFileSync(join(dir, 'dist', 'index.js'), 'export const detect = () => ({ files: {} });\n');
   return dir;
 }
