@@ -92,6 +92,5 @@ jobs:
       - name: Clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
-      # Remove `--skip discovery::tests` once US-20 lands cross-platform discovery tests.
       - name: Test
-        run: cargo test --manifest-path src-tauri/Cargo.toml -- --skip discovery::tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
