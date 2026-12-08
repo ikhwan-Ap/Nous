@@ -45,6 +45,20 @@ impl Default for PermissionPolicy {
     }
 }
 
+impl PermissionPolicy {
+    /// Strictest fail-closed policy used when runtime policy state cannot be read
+    /// (for example after an internal mutex is poisoned): disables workspace
+    /// auto-allow and requires explicit operator approval for pathless commands
+    /// and writes.
+    pub const fn fail_closed() -> Self {
+        Self {
+            auto_allow_workspace: false,
+            ask_pathless_commands: true,
+            ask_all_writes: true,
+        }
+    }
+}
+
 /// Closed reason-code/decision/label triple recorded when operator policy changes.
 pub fn policy_change_fact(
     prev: PermissionPolicy,

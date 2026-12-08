@@ -37,7 +37,7 @@ use crate::acp::permissions::{
     classify_workspace_path, is_sensitive_workspace_path, WorkspacePathCheck,
 };
 use crate::acp::protocol::{clip, is_forbidden_control_or_format_char};
-use crate::acp::{usable_id, AcpReply, AcpRuntime};
+use crate::acp::{usable_id, AcpReply, AcpRuntime, HOST_STATE_POISONED};
 use crate::contract::Refusal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1042,12 +1042,19 @@ fn thread_context(
     runtime: &AcpRuntime,
     execution_id: &str,
 ) -> Result<(PathBuf, Option<String>, String), Refusal> {
+    runtime
+        .shared
+        .check_not_poisoned()
+        .map_err(|_| Refusal::HostUnavailable)?;
     if !usable_id(execution_id) {
         return Err(Refusal::InvalidInput);
     }
-    let cwd = runtime.shared.meta.lock().expect("acp meta").cwd.clone();
-    let threads = runtime.shared.threads.lock().expect("acp threads");
-    let Some(thread) = threads.iter().find(|t| t.execution_id == execution_id) else {
+    let rt = runtime
+        .shared
+        .lock_runtime()
+        .map_err(|_| Refusal::HostUnavailable)?;
+    let cwd = rt.meta.cwd.clone();
+    let Some(thread) = rt.threads.iter().find(|t| t.execution_id == execution_id) else {
         return Err(Refusal::UnknownExecution);
     };
     Ok((cwd, thread.base_sha.clone(), thread.harness.clone()))
@@ -1063,8 +1070,11 @@ pub fn git_snapshot_impl(
 
     let mut updated_sha = false;
     {
-        let mut threads = runtime.shared.threads.lock().expect("acp threads");
-        if let Some(thread) = threads.iter_mut().find(|t| t.execution_id == execution_id) {
+        let mut rt = runtime
+            .shared
+            .lock_runtime()
+            .map_err(|_| Refusal::HostUnavailable)?;
+        if let Some(thread) = rt.threads.iter_mut().find(|t| t.execution_id == execution_id) {
             if thread.base_sha.is_none() && snapshot.base_sha.is_some() {
                 thread.base_sha = snapshot.base_sha.clone();
                 updated_sha = true;
@@ -1100,17 +1110,23 @@ pub fn file_diff_impl(
 }
 
 pub fn record_git_sha_impl(runtime: &AcpRuntime, execution_id: &str) -> AcpReply {
+    if runtime.shared.is_poisoned() {
+        return AcpReply::failure(HOST_STATE_POISONED);
+    }
     let (cwd, existing_base_sha, harness) = match thread_context(runtime, execution_id) {
         Ok(ctx) => ctx,
         Err(Refusal::UnknownExecution) => return AcpReply::failure("unknown_thread"),
+        Err(Refusal::HostUnavailable) => return AcpReply::failure(HOST_STATE_POISONED),
         Err(_) => return AcpReply::failure("invalid_input"),
     };
     let Ok(snapshot) = inspect_git_snapshot(&cwd, existing_base_sha.as_deref()) else {
         return AcpReply::failure("git_unavailable");
     };
     {
-        let mut threads = runtime.shared.threads.lock().expect("acp threads");
-        if let Some(thread) = threads.iter_mut().find(|t| t.execution_id == execution_id) {
+        let Ok(mut rt) = runtime.shared.lock_runtime() else {
+            return AcpReply::failure(HOST_STATE_POISONED);
+        };
+        if let Some(thread) = rt.threads.iter_mut().find(|t| t.execution_id == execution_id) {
             if thread.base_sha.is_none() {
                 thread.base_sha = snapshot.base_sha.clone();
             }
@@ -1239,8 +1255,9 @@ mod tests {
         let index = ThreadIndexStore::new(scratch.path().join("threads.json"));
         let keychain = Arc::new(InMemoryKeychain::new());
         let runtime = AcpRuntime::with_stores(settings, index, keychain);
-        runtime.shared.meta.lock().expect("meta").cwd = cwd.to_path_buf();
-        runtime.shared.threads.lock().expect("threads").push(Thread {
+        let mut rt = runtime.shared.runtime.lock().expect("runtime");
+        rt.meta.cwd = cwd.to_path_buf();
+        rt.threads.push(Thread {
             execution_id: execution_id.to_string(),
             prior_execution_id: None,
             pending_continuity_handoff: None,
@@ -1274,6 +1291,7 @@ mod tests {
             watchdog_tripped: false,
             loading_session: false,
         });
+        drop(rt);
         (scratch, runtime)
     }
 
