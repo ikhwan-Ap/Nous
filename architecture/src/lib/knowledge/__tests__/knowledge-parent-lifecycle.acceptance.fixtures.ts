@@ -341,26 +341,6 @@ export async function newProject(observer: pg.Client, name: string): Promise<{ p
   return { projectId, projectSlug, suffix };
 }
 
-export function aliasFor(projectId: string, targetKnowledgeId: string, overrides: Record<string, unknown> = {}) {
-  return {
-    projectId,
-    contextId: 'ordering-domain',
-    knowledgeKind: 'glossary_term',
-    term: 'Settlement Period',
-    targetKnowledgeId,
-    reviewState: 'accepted',
-    aliasVersion: 1,
-    sourcePointer: POINTER,
-    sourceDigest: SOURCE_DIGEST,
-    tier: 'B',
-    reviewerId: 'k3p-alias-reviewer',
-    reviewerClearance: 'user',
-    proposerId: 'k3p-alias-proposer',
-    operationId: 'k3p-alias-op-1',
-    ...overrides,
-  };
-}
-
 /** Drain the EXISTING E5 worker to quiescence. */
 export async function drainInvalidation(observer: pg.Client, projectSlug: string): Promise<void> {
   for (let pass = 0; pass < 10; pass += 1) {
