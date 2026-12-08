@@ -1,6 +1,6 @@
 # Nous Documentation
 
-Current product documentation. The root [README](../README.md) carries setup, status, and the delivery-wave summary; this index lists the supporting documents. The 2026 execution history is kept as a read-only archive and is not authoritative.
+Current product documentation. The root [README](../README.md) carries setup and a short status table; the detailed status and delivery-wave log is in [`STATUS.md`](STATUS.md); this index lists the supporting documents. The 2026 execution history is kept as a read-only archive and is not authoritative.
 
 ## Product
 
@@ -8,6 +8,7 @@ Current product documentation. The root [README](../README.md) carries setup, st
 |---|---|
 | `product/NOUS_LIVING_PRD.md` | Product intent, boundaries, moat hypothesis, success measures |
 | `product/NOUS_DEFINITION_OF_DONE.md` | Acceptance contract and evidence ladder |
+| `STATUS.md` | Detailed checkpoint/SHA status log and delivery-wave record (moved from the top of the root README) |
 
 ## Architecture
 
