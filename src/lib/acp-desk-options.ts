@@ -58,7 +58,7 @@ export interface HarnessReadinessBadge {
 
 /**
  * Honest compact status badge for a harness card.
- * `signedIn === null` always renders `'unverified'` (never `'installed'` or
+ * `signedIn === null` always renders `'sign-in not checked'` (never `'installed'` or
  * masked behind a version number).
  */
 export function describeHarnessReadinessBadge(card: {
@@ -73,7 +73,7 @@ export function describeHarnessReadinessBadge(card: {
     return { label: 'signed out', tone: 'signed_out' };
   }
   if (card.signedIn === null) {
-    return { label: 'unverified', tone: 'unverified' };
+    return { label: 'sign-in not checked', tone: 'unverified' };
   }
   const version = card.version?.trim();
   return { label: version || 'signed in', tone: 'ready' };

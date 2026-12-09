@@ -766,9 +766,11 @@ test('AgentRecordedPanel renders K5 badge, activeSource only when present, links
   assert.match(html, /title="Task context capsule: cap-abcdef1234567890"/);
   assert.doesNotMatch(html, /K5 Task Capsule Active/);
   assert.doesNotMatch(html, /V1 Identity Only/);
-  assert.match(html, /source: keychain/);
+  assert.match(html, /data-recorded-active-source="keychain"/);
+  assert.match(html, /OS Keychain/);
   assert.match(html, /1111111→2222222/);
-  assert.match(html, /continued from prior99/);
+  assert.match(html, /data-continued-from="desktop\.exec\.prior99"/);
+  assert.match(html, /Continue from prior session/);
   assert.match(html, new RegExp(TWO_CHANNEL_EXPLAINER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/&/g, '&amp;')));
   assert.doesNotMatch(html, /href="\/(?:evidence|checks)"/);
   assert.match(html, /sha256:cccccccccc/);
@@ -801,6 +803,7 @@ test('AgentRecordedPanel renders K5 badge, activeSource only when present, links
   assert.match(continuedHtml, /Context carried from Cursor \(task, 3 turns, 2 decisions\)/);
   assert.match(continuedHtml, /title="Context carried from Cursor · Capsule: cap-abcdef1234567890"/);
   assert.match(continuedHtml, /data-k5-status="carried"/);
+  assert.match(continuedHtml, /Continue from Cursor/);
 
   // Stale/superseded decisions, open items, and files are reflected honestly in the chip wording.
   const richChip = describeContextCapsuleChip({
@@ -877,6 +880,9 @@ test('XSS and consent-toggle source guards hold across all US-08 UI components',
     'src/components/workspace/AgentPromptComposer.tsx',
     'src/components/workspace/AgentConfigOptionsPicker.tsx',
     'src/components/workspace/AgentThreadSidebar.tsx',
+    'src/components/workspace/AgentTimeline.tsx',
+    'src/components/workspace/AgentMarkdown.tsx',
+    'src/components/workspace/WorkspaceFolderChip.tsx',
     'src/integrations/antigravity/AgySettingsFields.tsx',
     'src/integrations/claude/ClaudeLoginNotice.tsx',
     'src/integrations/claude/ClaudeSettingsFields.tsx',

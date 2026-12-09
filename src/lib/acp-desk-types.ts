@@ -57,6 +57,8 @@ export interface AgentTool {
 export interface AgentPermission {
   title: string;
   decision: string;
+  status?: string;
+  reasonCode?: string;
 }
 
 /** Transient Channel-1 pending interactive permission request (RAM/IPC only). */

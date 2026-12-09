@@ -3,6 +3,7 @@
 
 import * as React from 'react';
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Check,
   Copy,
@@ -28,9 +29,7 @@ export interface AgentThreadToolbarProps {
   readonly usageSummary: ContextUsageSummary | null;
   readonly gitSnapshot: GitSnapshot | null;
   readonly activeHeadSha: string | null;
-  readonly activeBaseSha: string | null;
   readonly copiedSha: boolean;
-  readonly commitsOpen: boolean;
   readonly changedCount: number;
   readonly threadConfigOptions: readonly AcpConfigOption[];
   readonly hideThirdPartyAgyModels: boolean;
@@ -43,7 +42,6 @@ export interface AgentThreadToolbarProps {
   readonly continueTargets: readonly ContinueTargetOption[];
   readonly continuingHarness: string | null;
   readonly onCopyActiveSha: () => void;
-  readonly onToggleCommits: () => void;
   readonly onOpenDiff: () => void;
   readonly onSelectConfigOption: (configId: string, value: string) => void;
   readonly onSelectLegacyModel: (modelId: string) => void;
@@ -58,9 +56,7 @@ export function AgentThreadToolbar({
   usageSummary,
   gitSnapshot,
   activeHeadSha,
-  activeBaseSha,
   copiedSha,
-  commitsOpen,
   changedCount,
   threadConfigOptions,
   hideThirdPartyAgyModels,
@@ -73,7 +69,6 @@ export function AgentThreadToolbar({
   continueTargets,
   continuingHarness,
   onCopyActiveSha,
-  onToggleCommits,
   onOpenDiff,
   onSelectConfigOption,
   onSelectLegacyModel,
@@ -82,6 +77,7 @@ export function AgentThreadToolbar({
   onContinueInHarness,
 }: AgentThreadToolbarProps): React.ReactElement | null {
   if (!selected) return null;
+  const sensitiveFiles = !selected.historical ? (gitSnapshot?.sensitiveChangedFiles ?? []) : [];
 
   return (
     <>
@@ -115,8 +111,9 @@ export function AgentThreadToolbar({
           <div className="relative inline-flex items-center gap-1.5">
             <button
               type="button"
+              data-branch-chip="true"
               onClick={onCopyActiveSha}
-              title={activeHeadSha ? `Copy commit SHA ${activeHeadSha}` : 'Git branch'}
+              title={activeHeadSha ? `Copy HEAD commit SHA ${activeHeadSha}` : 'Git branch'}
               className="inline-flex h-6 items-center gap-1 rounded-full border border-border bg-card px-2 font-mono text-[11px] text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <GitBranch aria-hidden="true" className="h-3 w-3 text-muted-foreground" />
@@ -124,11 +121,7 @@ export function AgentThreadToolbar({
               {activeHeadSha ? (
                 <>
                   <span className="text-muted-foreground">@</span>
-                  <span>
-                    {activeBaseSha && activeBaseSha !== activeHeadSha
-                      ? `${activeBaseSha.slice(0, 7)}→${activeHeadSha.slice(0, 7)}`
-                      : activeHeadSha.slice(0, 7)}
-                  </span>
+                  <span>{activeHeadSha.slice(0, 7)}</span>
                   {copiedSha ? (
                     <Check aria-hidden="true" className="h-3 w-3 text-emerald-500" />
                   ) : (
@@ -141,36 +134,6 @@ export function AgentThreadToolbar({
               <span role="status" className="text-[10px] text-emerald-600 dark:text-emerald-400">
                 Copied
               </span>
-            ) : null}
-            {gitSnapshot && gitSnapshot.aheadCommits.length > 0 ? (
-              <div className="relative">
-                <button
-                  type="button"
-                  aria-expanded={commitsOpen}
-                  onClick={onToggleCommits}
-                  className="h-6 rounded-full border border-border bg-background px-2 font-mono text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
-                >
-                  +{gitSnapshot.aheadCommits.length} {gitSnapshot.aheadCommits.length === 1 ? 'commit' : 'commits'}
-                </button>
-                {commitsOpen ? (
-                  <div
-                    role="region"
-                    aria-label="Ahead commits"
-                    className="absolute left-0 top-7 z-20 w-72 rounded-[var(--radius)] border border-border bg-popover p-2 shadow-md"
-                  >
-                    <ul className="space-y-1 text-[11px]">
-                      {gitSnapshot.aheadCommits.map((commit) => (
-                        <li key={commit.sha} className="flex items-baseline gap-1.5">
-                          <span className="shrink-0 font-mono text-[10px] text-primary">
-                            {commit.shortSha}
-                          </span>
-                          <span className="truncate text-foreground">{commit.subject || '(no subject)'}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : null}
-              </div>
             ) : null}
           </div>
         ) : null}
@@ -278,6 +241,33 @@ export function AgentThreadToolbar({
           </div>
         ) : null}
       </div>
+
+      {sensitiveFiles.length > 0 ? (
+        <section
+          role="alert"
+          aria-label="Sensitive files modified"
+          data-sensitive-files-banner="true"
+          className="flex flex-none flex-wrap items-center gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-[12px] text-foreground"
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium text-amber-800 dark:text-amber-200">
+            <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+            Sensitive {sensitiveFiles.length === 1 ? 'file' : 'files'} modified ({sensitiveFiles.length})
+          </span>
+          <ul aria-label="Sensitive file names" className="flex flex-wrap items-center gap-1">
+            {sensitiveFiles.map((filePath) => (
+              <li
+                key={filePath}
+                className="rounded border border-amber-500/40 bg-background/80 px-1.5 py-px font-mono text-[11px] text-foreground"
+              >
+                {filePath}
+              </li>
+            ))}
+          </ul>
+          <span className="text-[11px] text-muted-foreground">
+            Inspect locally — contents are never displayed or recorded in Nous.
+          </span>
+        </section>
+      ) : null}
 
       {selected.resumable && selected.historical ? (
         <section

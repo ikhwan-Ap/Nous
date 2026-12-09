@@ -334,7 +334,7 @@ function ProviderCard({
                   ? 'signed in'
                   : status.signedIn === false
                     ? 'signed out'
-                    : 'unverified'
+                    : 'sign-in not checked'
                 : 'not installed'}
             </span>
           ) : null}
@@ -399,7 +399,7 @@ function ProviderCard({
               }}
               className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-foreground"
             >
-              <option value="cli_login">CLI login</option>
+              <option value="cli_login">CLI sign-in</option>
               <option value="api_key">API key</option>
             </select>
           </div>

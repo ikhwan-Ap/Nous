@@ -167,14 +167,14 @@ test('turn idle timeout and cancel-kill reasons render honest plain sentences', 
   );
 });
 
-test('describeHarnessReadinessBadge renders unverified when signedIn is null and never masks as installed', () => {
+test('describeHarnessReadinessBadge renders sign-in not checked when signedIn is null and never masks as installed', () => {
   assert.deepEqual(
     describeHarnessReadinessBadge({ installed: true, signedIn: null, version: '1.5.26' }),
-    { label: 'unverified', tone: 'unverified' },
+    { label: 'sign-in not checked', tone: 'unverified' },
   );
   assert.deepEqual(
     describeHarnessReadinessBadge({ installed: true, signedIn: null, version: '' }),
-    { label: 'unverified', tone: 'unverified' },
+    { label: 'sign-in not checked', tone: 'unverified' },
   );
   assert.deepEqual(
     describeHarnessReadinessBadge({ installed: true, signedIn: false, version: '1.2' }),

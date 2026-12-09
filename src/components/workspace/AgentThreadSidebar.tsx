@@ -4,6 +4,10 @@
 import React, { type KeyboardEvent } from 'react';
 import { Plus } from 'lucide-react';
 import { HISTORY_RESUME_NOTE, type AgentThread } from '@/lib/acp-desk';
+import {
+  formatContinueFromLabel,
+  formatCredentialSourceLabel,
+} from '@/lib/settings-logic';
 
 export type ThreadDotStatus =
   | 'running'
@@ -28,12 +32,15 @@ const DOT_CLASS: Record<ThreadDotStatus, string> = {
   idle: 'bg-muted-foreground/40',
 };
 
-export function visibleThreadTitle(thread: Pick<AgentThread, 'title' | 'executionId' | 'historical'>): string {
+export function visibleThreadTitle(
+  thread: Pick<AgentThread, 'title' | 'executionId' | 'historical' | 'handoffContext'>,
+  priorHarness?: string | null,
+): string {
   const title = thread.title.trim();
   if (!title || title === thread.executionId || RAW_EXECUTION_ID.test(title)) {
     return thread.historical ? 'Recorded work' : 'New thread';
   }
-  return title;
+  return formatContinueFromLabel(title, thread.handoffContext?.fromHarness ?? priorHarness);
 }
 
 export function harnessPill(harness: string): string | null {
@@ -78,6 +85,7 @@ function moveFocus(current: HTMLButtonElement, key: 'ArrowDown' | 'ArrowUp'): vo
 export function AgentThreadSidebar({
   threads,
   selectedId,
+  priorHarnessByExecutionId,
   onSelect,
   onCreate,
   onOpenHistory,
@@ -86,6 +94,7 @@ export function AgentThreadSidebar({
 }: {
   threads: readonly AgentThread[];
   selectedId: string | null;
+  priorHarnessByExecutionId?: Readonly<Record<string, string>>;
   onSelect: (executionId: string) => void;
   onCreate: () => void;
   onOpenHistory: (executionId: string) => void;
@@ -123,7 +132,10 @@ export function AgentThreadSidebar({
           <li className="px-3 py-3 text-[12px] text-muted-foreground">No thread yet.</li>
         )}
         {threads.map((thread) => {
-          const title = visibleThreadTitle(thread);
+          const priorHarness = thread.priorExecutionId
+            ? priorHarnessByExecutionId?.[thread.priorExecutionId]
+            : undefined;
+          const title = visibleThreadTitle(thread, priorHarness);
           const live = !thread.historical;
           const isResumable = thread.historical === true && thread.resumable === true;
           const pill = (live || isResumable) ? harnessPill(thread.harness) : null;
@@ -177,8 +189,11 @@ export function AgentThreadSidebar({
                     </span>
                   ) : null}
                   {isResumable && thread.activeSource ? (
-                    <span className="font-mono text-[10px] text-muted-foreground">
-                      {thread.activeSource}
+                    <span
+                      data-active-source={thread.activeSource}
+                      className="font-mono text-[10px] text-muted-foreground"
+                    >
+                      {formatCredentialSourceLabel(thread.activeSource)}
                     </span>
                   ) : null}
                   {thread.historical && !isResumable ? (

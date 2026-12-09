@@ -17,7 +17,7 @@ Nous exposes two host-execution tracks built for different runtime shapes:
    - `CLAUDE_HOST_CONTROL_CONTROLS` stays frozen (`Object.freeze({ start: true, stop: false, liveInput: false, nativeResume: false })`), and web/dev never fakes PTY process control.
 
 2. **`AcpRuntime` (`src-tauri/src/acp/mod.rs`, `src-tauri/src/acp/session_lifecycle.rs`, `src-tauri/src/acp/integrations/{cursor,antigravity,claude,grok}/`, `src-tauri/src/bridge.rs`):**
-   - Runs directly inside the Tauri/Rust desktop host process, managing local ACP stdio child sessions for **`grok-build`**, **`cursor-agent`**, and **`agy`** (`claude-code` is refused by the ACP desk), including host-side workspace permission decisions (`src-tauri/src/acp/protocol.rs` / `permissions.rs` / `permission_broker.rs` per [`NOUS_TAURI_HOST_ADAPTER_V1.md`](./NOUS_TAURI_HOST_ADAPTER_V1.md) §7b).
+   - Runs directly inside the Tauri/Rust desktop host process, managing local ACP stdio child sessions for **`cursor-agent`** and **`agy`** (with **`claude-code`** via `claude-agent-acp` and **`grok-build`** implemented as ACP desk drivers held from auto-fallback via `HELD_FALLBACK_HARNESSES` and hidden by default in the UI; the official `claude` CLI PTY lane under `HostControlAdapter` stays separate), including host-side workspace permission decisions (`src-tauri/src/acp/protocol.rs` / `permissions.rs` / `permission_broker.rs` per [`NOUS_TAURI_HOST_ADAPTER_V1.md`](./NOUS_TAURI_HOST_ADAPTER_V1.md) §7b).
 
 Without an explicit separation contract, connecting both to the desktop `WorkPage` produces two defects: (a) tempting contributors to wire a Node-to-Tauri callback/webhook adapter into `server.ts`, or (b) leaving the Tauri UI mounting both `AgentDesk` and the legacy `HostSessionPane` / `Work composer` (`HOST_NOT_CONNECTED` / `NOT_ADMITTED` clutter).
 
@@ -44,7 +44,7 @@ Without an explicit separation contract, connecting both to the desktop `WorkPag
 
 ```text
 Tauri Desktop Window (WebView)
-  ├─ primarySurface = 'acp_desk' (Tauri chat) ──▶ window-scoped Tauri IPC ──▶ Rust AcpRuntime (grok-build / cursor-agent / agy stdio)
+  ├─ primarySurface = 'acp_desk' (Tauri chat) ──▶ window-scoped Tauri IPC ──▶ Rust AcpRuntime (cursor-agent / agy stdio; claude-code & grok-build held)
   └─ Web Preview / optional PTY Diagnostics ──▶ read-only capabilities/recent-work (connected: false)
 
 Rust AcpRuntime ──[outbound loopback + local handoff token, Origin absent]──▶ Node /api/host-control/*:

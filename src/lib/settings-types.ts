@@ -19,6 +19,30 @@ export type ActiveCredentialSource = (typeof ACTIVE_CREDENTIAL_SOURCES)[number];
 export const AUTH_MODES = ['cli_login', 'api_key'] as const;
 export type AuthMode = (typeof AUTH_MODES)[number];
 
+export const WORKSPACE_CWD_SOURCES = ['env', 'settings', 'default'] as const;
+export type WorkspaceCwdSource = (typeof WORKSPACE_CWD_SOURCES)[number];
+
+export const WORKSPACE_CWD_ERROR_CODES = [
+  'unauthorized_window',
+  'host_unavailable',
+  'thread_running',
+  'invalid_path',
+  'relative_path',
+  'not_found',
+  'not_a_directory',
+  'filesystem_root',
+  'home_directory',
+  'sensitive_directory',
+  'invalid_project_id',
+  'settings_io_failed',
+] as const;
+export type WorkspaceCwdErrorCode = (typeof WORKSPACE_CWD_ERROR_CODES)[number];
+
+export interface WorkspaceCwdDto {
+  readonly cwd: string;
+  readonly source: WorkspaceCwdSource;
+}
+
 export const SETTING_PROVENANCE_LAYERS = ['project', 'global', 'env', 'default'] as const;
 export type SettingProvenanceLayer = (typeof SETTING_PROVENANCE_LAYERS)[number];
 
@@ -125,6 +149,7 @@ export interface FallbackSettingsPatchDto {
 
 export interface ProjectSettingsPatchDto {
   readonly hideThirdPartyAgyModels?: boolean;
+  readonly workspaceCwd?: string;
   readonly providers?: Readonly<Partial<Record<ProviderId, ProviderSettingsPatchDto>>>;
   readonly permissions?: PermissionSettingsPatchDto;
   readonly fallback?: FallbackSettingsPatchDto;
@@ -134,6 +159,7 @@ export interface GlobalSettingsDto {
   readonly schemaVersion: number;
   readonly useOsKeychain: boolean;
   readonly hideThirdPartyAgyModels: boolean;
+  readonly workspaceCwd?: string;
   readonly providers: Readonly<Record<ProviderId, ProviderSettingsDto>>;
   readonly permissions: PermissionSettingsDto;
   readonly fallback: FallbackSettingsDto;
@@ -144,6 +170,7 @@ export interface GlobalSettingsDto {
 export interface EffectiveSettingsDto {
   readonly useOsKeychain: boolean;
   readonly hideThirdPartyAgyModels: boolean;
+  readonly workspaceCwd?: string;
   readonly providers: Readonly<Record<ProviderId, ProviderSettingsDto>>;
   readonly permissions: PermissionSettingsDto;
   readonly fallback: FallbackSettingsDto;
@@ -165,6 +192,7 @@ export interface SettingsUpdateInputDto {
   readonly clearProjectOverrides?: boolean;
   readonly useOsKeychain?: boolean;
   readonly hideThirdPartyAgyModels?: boolean;
+  readonly workspaceCwd?: string;
   readonly providers?: Readonly<Partial<Record<ProviderId, ProviderSettingsPatchDto>>>;
   readonly permissions?: PermissionSettingsPatchDto;
   readonly fallback?: FallbackSettingsPatchDto;
